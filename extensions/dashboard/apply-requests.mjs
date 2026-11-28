@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Applies change requests written by the dashboard page: status and note strictly through set-status.mjs;
-// why and retouche only in the dossier store {DATA_ROOT}/data/dossiers.json, never in the tracker.
+// why, retouche, valider and devalider only in the dossier store {DATA_ROOT}/data/dossiers.json, never in the tracker.
 // Usage: node apply-requests.mjs --in <file> [--dry-run]
 //   <file> is the output of `db_query requests` (or `db_list requests`): one JSON object per line,
 //   {id, data, version, updatedAt}; lines that are not such an object (the summary, a wrapper) are ignored.
@@ -10,7 +10,8 @@
 //   ops      every write-back, as db_write ops: merge of the result fields only, with ifVersion
 //   batches  the same ops cut into db_write calls of at most 50 ops (one call per batch, in order)
 // Only entries whose data.state is exactly "pending" are considered. They run in created_at order, then id.
-// The why / retouche requests of one run change one in-memory store, written once at the end (not in --dry-run).
+// The dossier requests of one run (why, retouche, valider, devalider) change one in-memory store, written once at the
+// end (not in --dry-run).
 import { readFileSync, existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -19,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { getCareerOpsRoot, resolveTrackerPath } from '../../path-resolver.mjs';
 import { trackerStatusByNum } from '../../stats.mjs';
 import { parseDbLines } from './lib/db-lines.mjs';
-import { readDossiers, writeDossiers, setWhy, addRetouche, normalizeText } from '../agents/lib/dossiers.mjs';
+import { readDossiers, writeDossiers, setWhy, addRetouche, setValidated, clearValidated, normalizeText } from '../agents/lib/dossiers.mjs';
 
 const execFileP = promisify(execFile);
 const PROJECT_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -29,8 +30,15 @@ const MAX_OPS = 50; // db_write: 1 to 50 ops per call
 
 export const CANONICAL_STATUSES = ['Evaluated', 'Speculative', 'Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected', 'Discarded', 'SKIP'];
 const CONTROL_CHARS = /[\u0000-\u001F\u007F]/;
-// Request types that change a dossier: type → the dossiers.mjs function that applies the text.
-const DOSSIER_UPDATES = { why: setWhy, retouche: addRetouche };
+// Request types that change a dossier: type → how dossiers.mjs applies the request data to the store.
+// why / retouche carry a text; valider (« Valider pour envoi », at = created_at) and devalider carry none.
+const DOSSIER_UPDATES = {
+  why: (store, d) => setWhy(store, d.ref, d.text, d.created_at),
+  retouche: (store, d) => addRetouche(store, d.ref, d.text, d.created_at),
+  valider: (store, d) => setValidated(store, d.ref, d.created_at),
+  devalider: (store, d) => clearValidated(store, d.ref),
+};
+const TEXT_TYPES = new Set(['why', 'retouche']);
 const isDossierType = (type) => typeof type === 'string' && Object.hasOwn(DOSSIER_UPDATES, type);
 
 const short = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 300) || 'set-status failed';
@@ -53,10 +61,12 @@ export function validate(data) {
     if (data.note.length > 500) return 'note exceeds 500 characters';
     if (CONTROL_CHARS.test(data.note)) return 'note contains control characters';
   }
-  if (isDossierType(data.type)) {
+  if (TEXT_TYPES.has(data.type)) {
     if (typeof data.text !== 'string') return 'text must be a string';
     if (CONTROL_CHARS.test(data.text)) return 'text contains control characters (line breaks included)';
     if (normalizeText(data.text) === null) return 'text must be 1 to 500 characters with no control character';
+  } else if (isDossierType(data.type)) {
+    // valider / devalider: no text to check
   } else if (data.type === 'status') {
     if (!CANONICAL_STATUSES.includes(data.to_status)) return 'to_status is not a canonical status';
     if (!CANONICAL_STATUSES.includes(data.from_status)) {
@@ -85,14 +95,14 @@ function lastJson(stdout) {
   try { return i >= 0 ? JSON.parse(s.slice(i + 1)) : null; } catch { return null; }
 }
 
-// The dossier store of one run, read on the first why / retouche request and written with writeStore(root, store).
+// The dossier store of one run, read on its first dossier request and written with writeStore(root, store).
 function dossierSession(writeStore = writeDossiers) {
   let root = null;
   let store = null;
   let readError = null;
   let changed = false;
   return {
-    /** Applies one valid why / retouche request to the in-memory store: null, or the reason it was refused. */
+    /** Applies one valid dossier request to the in-memory store: null, or the reason it was refused. */
     apply(data) {
       if (!store && !readError) {
         try {
@@ -103,7 +113,7 @@ function dossierSession(writeStore = writeDossiers) {
         }
       }
       if (readError) return readError;
-      const res = DOSSIER_UPDATES[data.type](store, data.ref, data.text, data.created_at);
+      const res = DOSSIER_UPDATES[data.type](store, data);
       if (!res.ok) return res.reason;
       changed = true;
       return null;
@@ -182,7 +192,7 @@ export async function applyRequests(entries, { dryRun = false, writeStore = writ
   for (const entry of pending) out.push({ result: await applyOne(entry, dryRun, dossiers), version: entry.version });
   const writeError = dryRun ? null : dossiers.save();
   if (writeError) {
-    // Nothing of this run reached dossiers.json: its why / retouche requests were not applied after all.
+    // Nothing of this run reached dossiers.json: its dossier requests were not applied after all.
     out.forEach((a, i) => {
       if (a.result.state === 'applied' && isDossierType(pending[i].data.type)) a.result = { id: a.result.id, state: 'rejected', reason: writeError, applied_at: null };
     });

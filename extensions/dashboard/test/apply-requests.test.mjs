@@ -397,3 +397,87 @@ test('a throwing dossier writer rejects the why / retouche results; status resul
     }
   }
 });
+
+// ---- valider / devalider: « Valider pour envoi » and its undo, in the dossier store only ----
+const valider = (id, ref, extra = {}) => req(id, { type: 'valider', ref, ...extra });
+const devalider = (id, ref, extra = {}) => req(id, { type: 'devalider', ref, ...extra });
+
+test('a valider request sets validated_at = created_at on a ready dossier, without set-status', () => {
+  const t = readTracker(), l = readStatusLog();
+  const { results, ops } = run([valider('v1', 1, { created_at: '2026-11-28T08:30:00Z' })]);
+  assert.equal(results[0].state, 'applied', results[0].reason);
+  assert.equal(results[0].reason, null);
+  assert.ok(results[0].applied_at);
+  const store = readStore();
+  assert.equal(store.dossiers['1'].validated_at, '2026-11-28T08:30:00Z');
+  assert.equal(store.dossiers['1'].state, 'pret');
+  assert.equal(validateDossier(store.dossiers['1']), null);
+  assert.equal(store.dossiers['6'].validated_at, undefined, 'the other dossier is untouched');
+  assert.equal(readTracker(), t);
+  assert.equal(readStatusLog(), l);
+  assert.deepEqual(Object.keys(ops[0].data).sort(), ['applied_at', 'reason', 'state']);
+});
+
+test('a valider request is refused for a dossier that is not ready, or an application without a dossier', () => {
+  const before = readFileSync(dossiersFile(), 'utf8');
+  const { results } = run([valider('nr', 6), valider('nd', 2), valider('bad', 0), req('typ', { type: 'Valider', ref: 1 })]);
+  assert.deepEqual(results.map((r) => [r.id, r.state, r.reason]), [
+    ['bad', 'rejected', 'ref must be a positive integer'],
+    ['nd', 'rejected', 'no dossier for this application'],
+    ['nr', 'rejected', 'dossier not ready'],
+    ['typ', 'rejected', 'unknown request type'],
+  ]);
+  assert.equal(readFileSync(dossiersFile(), 'utf8'), before);
+});
+
+test('a devalider request sets validated_at back to null', () => {
+  run([valider('v1', 1, { created_at: '2026-11-28T08:30:00Z' })]);
+  const { results } = run([devalider('u1', 1, { created_at: '2026-11-28T09:00:00Z' })]);
+  assert.equal(results[0].state, 'applied', results[0].reason);
+  const d = readStore().dossiers['1'];
+  assert.equal(d.validated_at, null);
+  assert.equal(d.state, 'pret');
+  assert.equal(validateDossier(d), null);
+  assert.deepEqual(run([devalider('u2', 2)]).results.map((r) => [r.state, r.reason]), [['rejected', 'no dossier for this application']]);
+});
+
+test('one run: valider then retouche leaves the dossier unvalidated; retouche then valider refuses the validation', () => {
+  const { results } = run([
+    retouche('o-r', 1, 'Raccourcir le message.', { created_at: '2026-11-28T08:01:00Z' }),
+    valider('o-v', 1, { created_at: '2026-11-28T08:00:00Z' }),
+  ]);
+  assert.deepEqual(results.map((r) => [r.id, r.state]), [['o-v', 'applied'], ['o-r', 'applied']]);
+  let d = readStore().dossiers['1'];
+  assert.deepEqual([d.state, d.validated_at], ['a_refaire', null]);
+  const again = run([valider('o-v2', 1, { created_at: '2026-11-28T08:02:00Z' })]).results[0];
+  assert.deepEqual([again.state, again.reason], ['rejected', 'dossier not ready']);
+  d = readStore().dossiers['1'];
+  assert.equal(d.validated_at, null);
+  const leftovers = readdirSync(join(root(), 'data')).filter((f) => f.endsWith('.tmp'));
+  assert.deepEqual(leftovers, []);
+});
+
+test('--dry-run: valider / devalider give would_apply and write nothing', () => {
+  const before = readFileSync(dossiersFile(), 'utf8');
+  const res = run([valider('d1', 1), devalider('d2', 1, { created_at: '2026-11-26T18:01:00Z' }), valider('d3', 6, { created_at: '2026-11-26T18:02:00Z' })], ['--dry-run']);
+  assert.deepEqual(res.results.map((r) => [r.id, r.state, r.reason]), [['d1', 'would_apply', null], ['d2', 'would_apply', null], ['d3', 'rejected', 'dossier not ready']]);
+  assert.deepEqual(res.ops, []);
+  assert.equal(readFileSync(dossiersFile(), 'utf8'), before);
+});
+
+// Contract with the page: the exact objects CapData.requestValidate / requestUnvalidate write ({type, ref, created_at,
+// state: 'pending'}, no text), read back through db_query.
+test('contract: the valider / devalider bodies CapData.requestValidate / requestUnvalidate write are accepted by apply-requests', async () => {
+  const written = await pageBodies(async (CapData) => {
+    await CapData.requestValidate(1);
+    await CapData.requestUnvalidate(1);
+    await CapData.requestValidate(1);
+  });
+  assert.deepEqual(written.map((w) => w.body.type), ['valider', 'devalider', 'valider']);
+  for (const w of written) assert.deepEqual(Object.keys(w.body).sort(), ['created_at', 'ref', 'state', 'type']);
+  const stamps = written.map((w) => w.body.created_at);
+  assert.ok(stamps[0] < stamps[1] && stamps[1] < stamps[2], `strictly increasing created_at: ${stamps}`);
+  const res = run(lines(written.map((w) => ({ id: w.id, data: w.body }))));
+  assert.deepEqual(res.results.map((r) => [r.id, r.state]), written.map((w) => [w.id, 'applied']), JSON.stringify(res.results));
+  assert.equal(readStore().dossiers['1'].validated_at, stamps[2]);
+});

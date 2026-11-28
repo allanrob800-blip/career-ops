@@ -337,6 +337,8 @@ svg text { paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-lin
 .followup-box .btn { white-space: normal; }
 /* « À envoyer » */
 .send-note { font-size: .85rem; font-weight: 700; color: var(--warn); }
+.send-flag { font-size: .85rem; font-weight: 700; color: var(--muted); }
+.send-flag.is-ok { color: var(--good); }
 /* « À confirmer » */
 .card-note { margin-top: 6px; font-size: .9rem; color: var(--muted); }
 .prop-list { display: grid; margin-top: 8px; }
@@ -459,6 +461,10 @@ table.apps { width: 100%; border-collapse: collapse; }
 .msg-box .strat-h { margin: 0; }
 .msg-text { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--field); user-select: text; }
 .req-done { font-weight: 600; color: var(--good); }
+/* « Valider pour envoi » */
+.validate-state { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.validated-badge { width: max-content; max-width: 100%; }
+.validate-help { overflow-wrap: anywhere; }
 .refuse { margin-top: 18px; display: grid; gap: 8px; }
 .refuse-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .detail-pending { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }

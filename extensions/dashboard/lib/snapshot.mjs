@@ -123,6 +123,7 @@ function dossierFor(store, num, sheets, assetEntry, hashes) {
     check_ok: d.check.ok,
     check_reasons: d.check.reasons.slice(0, REASONS_MAX).map((r) => clip(r, REASON_MAX)),
     retouche_pending: d.retouches.some((r) => r.done_at === null),
+    validated_at: typeof d.validated_at === 'string' ? d.validated_at : null, // ISO (validateDossier), set by « Valider pour envoi »
     letter_url: letter.url,
     letter_pages: letter.pages,
     letter_stale: letter.stale,

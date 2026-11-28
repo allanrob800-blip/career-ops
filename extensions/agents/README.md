@@ -47,7 +47,8 @@ Tous sous la racine des données (`node doctor.mjs --json` → `data_root`), dan
   "answers": [ { "q": "…", "a": "…" } ],
   "strategy": "output/003-…-strategie.json",
   "check": { "ok": true, "reasons": [] },
-  "retouches": [ { "text": "…", "at": "ISO", "done_at": "ISO ou null" } ]
+  "retouches": [ { "text": "…", "at": "ISO", "done_at": "ISO ou null" } ],
+  "validated_at": "ISO ou null"
 } } }
 ```
 
@@ -55,7 +56,8 @@ Tous sous la racine des données (`node doctor.mjs --json` → `data_root`), dan
 - `a_verifier` : le contrôle a encore échoué après deux corrections ; `check.reasons` dit pourquoi.
 - `a_refaire` : le candidat a demandé une retouche ; l'Expert refait le dossier à la routine suivante.
 - Lettre `a_completer` tant que `why` (réponse à « Pourquoi cette entreprise ? ») manque ou que la lettre n'est pas écrite ; `prete` ensuite.
-- Chemins relatifs à la racine des données, sans `..`. Lecture, validation et écriture : `extensions/agents/lib/dossiers.mjs` (`readDossiers`, `validateDossier`, `writeDossiers`). `apply-requests.mjs` y écrit `why` et les retouches.
+- `validated_at` (facultatif) : le candidat a relu le dossier `pret` sur le tableau de bord et cliqué « Valider pour envoi » ; « postule » le remplit alors sans question. `null` ou absent : pas validé. Une retouche demandée (`a_refaire`) ou un dossier refait par l'Expert (`validated_at: null`) l'efface : le candidat valide de nouveau.
+- Chemins relatifs à la racine des données, sans `..`. Lecture, validation et écriture : `extensions/agents/lib/dossiers.mjs` (`readDossiers`, `validateDossier`, `writeDossiers`, `setValidated`, `clearValidated`). `apply-requests.mjs` y écrit `why`, les retouches et les validations (`valider`, `devalider`).
 
 **Écrire un dossier.** L'agent écrit l'entrée complète dans un fichier JSON (outil de fichiers, hors du dépôt), puis, depuis le dossier career-ops :
 
@@ -171,7 +173,7 @@ CV : `asset_id`, `file`, `sha256`, `pages` ; lettre : `letter_asset_id`, `letter
 | `node extensions/agents/check-strategy.mjs --sheet <fiche.json> --cv-html <cv.html>` | `{ok, reasons}` ; code 1 si `ok` est faux. Chemins relatifs : depuis la racine des données. |
 | `node extensions/agents/render-pages.mjs --pdf <fichier.pdf> --out <dossier>` | Une image PNG par page (A4, 150 dpi) : `{pages: […]}`. |
 | `node extensions/agents/record-assets.mjs --num N --kind cv\|letter --pdf <fichier.pdf> --upload <résultat upload_asset>` | Inscrit les ids d'un CV ou d'une lettre dans `data/dashboard.json`. Un asset à la fois (lecture puis écriture du fichier sans verrou). |
-| `node extensions/dashboard/apply-requests.mjs --in <fichier>` | Applique les demandes de la page (statut, note, `why`, retouche). |
+| `node extensions/dashboard/apply-requests.mjs --in <fichier>` | Applique les demandes de la page (statut, note, `why`, retouche, `valider`, `devalider`). |
 | `node extensions/dashboard/export.mjs --sync-plan --current <fichier>` | Plan d'envoi de l'instantané. |
 
 ## Environnement cloud
@@ -192,7 +194,7 @@ CV : `asset_id`, `file`, `sha256`, `pages` ; lettre : `letter_asset_id`, `letter
 Lancée par une tâche programmée (nouvelle session à chaque fois, avec les dépôts `career-ops` et `career-data`, connecteurs Microsoft 365, Firecrawl et Indeed). Instruction de la tâche : exécuter la procédure « Routine quotidienne » de `modes/_custom.md` du candidat, qui renvoie ici et fixe ses choix (heure, plafonds). Personne ne répond pendant la routine : `modes/_shared.md` › « Unattended runs » s'applique à chaque étape. Dans l'ordre de la spec, § 6.2 :
 
 1. **Vérifications.** `node doctor.mjs --json`. `dataRootError` ou `onboardingNeeded` : arrêter et notifier l'échec. `node update-system.mjs check` ne donne lieu à rien : aucune mise à jour en mode non surveillé.
-2. **Synchronisation, étape 1** : appliquer les demandes de la page (refus, confirmations de statut, notes, `why`, retouches), selon `extensions/dashboard/README.md` › « Synchronisation » › « 1. Appliquer les demandes de la page ». Les `db_write` se font un à la fois, 2 secondes d'attente après chaque appel.
+2. **Synchronisation, étape 1** : appliquer les demandes de la page (refus, confirmations de statut, notes, `why`, retouches, validations pour envoi), selon `extensions/dashboard/README.md` › « Synchronisation » › « 1. Appliquer les demandes de la page ». Les `db_write` se font un à la fois, 2 secondes d'attente après chaque appel.
 3. **Suivi** : appeler `suivi`. Il écrit `data/proposals.json` et `data/relances.json`.
 4. **Éclaireur** : appeler `eclaireur`. Il rend la liste des offres `PASS` ; une offre du même employeur (ou d'une marque du même groupe) pour un poste déjà au tracker, sous une autre URL, y porte la note `republication de #NNN` (n° de la ligne du tracker).
 5. **Évaluateur**, au plus **8 nouvelles offres par jour** : compter les rapports du jour (`reports/*-AAAA-MM-JJ.md`, date de Paris) ; pour les places restantes, appeler `evaluateur` une fois par offre, dans l'ordre de la liste de l'Éclaireur, puis les autres lignes « Pending » de `data/pipeline.md`. Les appels se suivent, jamais en parallèle (chaque Évaluateur réserve son numéro de rapport). Donner à chaque Évaluateur la capture `jds/` de son offre, la note `republication de #NNN` si l'Éclaireur l'a mise et, pour LinkedIn, dire que l'Éclaireur l'a déjà tentée : l'Évaluateur ne relit jamais la page. Une republication dont le texte change une donnée de notation (rémunération, niveau, lieu, missions, contrat) est réévaluée sur la ligne existante du tracker, jamais ajoutée en deuxième ligne ; sans changement, c'est un doublon (`- [x] #-- | {URL} | {Entreprise} | {Poste} | doublon de #NNN`). Règle et champs de la TSV : `.claude/agents/evaluateur.md`, étape 5. Une réévaluation compte dans le plafond du jour (elle écrit un rapport). Une ligne `- [!] {URL} — JD unavailable; paste text or provide employer URL` n'est pas confiée à l'Évaluateur ; elle attend le texte collé par le candidat ou l'URL de l'employeur.
@@ -216,15 +218,18 @@ Le candidat ouvre l'application Claude, onglet Code, sur le dossier `career-ops`
 La session principale suit elle-même `.claude/agents/candidature.md` : elle doit attendre la connexion du candidat et lui demander s'il a envoyé, ce qu'un sous-agent ne peut pas faire.
 
 1. `git -C <data_root> pull --ff-only`. Échec : s'arrêter et le dire (pas de fusion forcée).
-2. Si les outils d'artifact sont disponibles : synchronisation, étape 1 (les réponses « Pourquoi cette entreprise ? » et les retouches arrivent ainsi).
+2. Si les outils d'artifact sont disponibles : synchronisation, étape 1 (les réponses « Pourquoi cette entreprise ? », les retouches et les validations « Valider pour envoi » arrivent ainsi).
 3. Lettres : `node extensions/agents/select-for-prep.mjs --letters` ; pour chaque numéro, appeler `expert-cv-lettre` (écrire la lettre), puis montrer la lettre au candidat.
-4. Dossiers prêts : les entrées `state: "pret"` de `data/dossiers.json` dont la ligne du tracker est encore `Evaluated`, de la plus ancienne (`prepared_at`) à la plus récente. Tous, sans validation préalable : la relecture se fait devant le formulaire rempli.
+4. Dossiers à traiter : les entrées `state: "pret"` de `data/dossiers.json` dont la ligne du tracker est encore `Evaluated`.
+   - **Au moins une a un `validated_at`** : uniquement les dossiers validés, `validated_at` le plus ancien d'abord, l'un après l'autre dans un seul passage. Le candidat les a relus sur le tableau de bord : aucune question, sauf la connexion au site quand elle est demandée et, après chaque formulaire, « envoyé » / « pas maintenant ». Les dossiers prêts non validés attendent sa validation.
+   - **Aucune** : tous les dossiers prêts, du plus ancien (`prepared_at`) au plus récent ; la relecture se fait devant le formulaire rempli.
 5. Pour chacun, selon `candidature.md` :
    - ouvrir l'URL canonique dans la fenêtre visible (`node apply-scope.mjs launch-options`) ;
-   - si une connexion est demandée, attendre que le candidat se connecte ;
-   - remplir avec les fichiers et réponses du dossier ; montrer les réponses rédigées pour des questions imprévues ;
-   - **s'arrêter avant le bouton d'envoi** ;
-   - demander au candidat s'il a envoyé : oui, `node set-status.mjs --row <num> Applied --expect-status Evaluated` ; non ou plus tard, rien ;
+   - si une connexion est demandée, attendre que le candidat se connecte lui-même : ne jamais saisir d'identifiant, de mot de passe ni de code ;
+   - remplir avec les fichiers et réponses du dossier. Dossier validé : tout remplir selon `modes/_custom.md` › « Remplissage sans blocage » (case de consentement au traitement des données pour ce recrutement cochée ; champs facultatifs sans source laissés vides ; champs obligatoires remplis depuis les sources, une réponse rédigée faute de source étant signalée). Dossier non validé : montrer les réponses rédigées pour des questions imprévues ;
+   - **s'arrêter avant le bouton d'envoi** : ne jamais cliquer sur « Envoyer » (ni « Postuler », « Submit », « Apply »), même pour un dossier validé. Le candidat clique lui-même (`AGENTS.md` › « Ethical Use ») ;
+   - dossier validé : un récapitulatif d'une ligne (« Pluxee — formulaire rempli, 1 réponse rédigée : <question> → <réponse courte> »), puis attendre « envoyé » / « pas maintenant » ; dossier non validé : lui demander s'il a envoyé ;
+   - « envoyé » (ou oui) : `node set-status.mjs --row <num> Applied --expect-status Evaluated`, sans rien effacer d'autre ; « pas maintenant » (non, ou plus tard) : rien ; puis le dossier suivant ;
    - site qui refuse le remplissage : la liste numérotée des réponses et les fichiers à joindre, pour son navigateur habituel.
 6. `git -C <data_root> add -A`, commit, push ; puis, si les outils d'artifact sont disponibles, l'envoi des lettres écrites à l'étape 3 (`upload_asset`, `record-assets.mjs --kind letter`) et la synchronisation, étape 2. Sinon, la routine suivante s'en charge.
 

@@ -51,6 +51,7 @@ Ta fonction : adapter le CV et la lettre au poste, et dire pourquoi. Le chef d'o
    - `prepared_at` : maintenant (ISO) ; `report_num` ; `cv` : `{pdf, html}` relatifs à la racine des données ; `strategy` : le chemin de la fiche ;
    - `letter` : `{state: "a_completer", why: null, why_at: null, pdf: null}` pour un nouveau dossier ; pour un dossier refait, garder `why` et `why_at`, et réécrire la lettre (section suivante) si `why` est rempli ;
    - `message`, `answers`, `check` (le dernier résultat du contrôle), `retouches` (avec `done_at` = maintenant pour chaque remarque traitée).
+   - `validated_at` : `null`. Un dossier refait n'est plus celui que le candidat a validé (« Valider pour envoi ») : il le relit et le valide de nouveau sur le tableau de bord.
 
 ## Écrire la lettre
 

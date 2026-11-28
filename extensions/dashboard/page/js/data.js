@@ -285,6 +285,32 @@
   const requestWhy = (ref, raw) => requestText('why', ref, raw);
   const requestRetouche = (ref, raw) => requestText('retouche', ref, raw);
 
+  // « Valider pour envoi » (valider) and « Annuler la validation » (devalider): no text; Claude sets or clears the
+  // dossier's validated_at (refused when the dossier is not ready).
+  function requestValidation(type, ref) {
+    try { checkRef(ref); } catch (e) { return Promise.reject(e); }
+    return getDb().then((d) => writeRequest(d, { type, ref, created_at: stamp(), state: 'pending' }));
+  }
+  const requestValidate = (ref) => requestValidation('valider', ref);
+  const requestUnvalidate = (ref) => requestValidation('devalider', ref);
+
+  // The latest still-pending valider / devalider request of a row, this page's own included: 'valider' (with its
+  // created_at), 'devalider', or null when nothing is asked.
+  function pendingValidation(ref) {
+    let best = null;
+    const seen = new Set();
+    const consider = (id, b) => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      if (!isObj(b) || b.state !== 'pending' || (b.type !== 'valider' && b.type !== 'devalider') || b.ref !== ref) return;
+      const t = str(b.created_at) || '';
+      if (!best || t > best.at || (t === best.at && id > best.id)) best = { at: t, id, type: b.type };
+    };
+    for (const [id, b] of reqDocs) consider(id, b);
+    for (const [id, b] of ownReqs) consider(id, b);
+    return best ? { type: best.type, at: best.at } : null;
+  }
+
   function savePrefs(partial) {
     try {
       if (!isObj(partial)) throw new Error('Préférences invalides');
@@ -347,5 +373,6 @@
     onChange = null;
   }
 
-  globalThis.CapData = { start, stop, getState: currentState, requestStatus, requestNote, requestWhy, requestRetouche, expectedStatus, savePrefs, markHandled, handledIds, encodeSeg, STATUSES };
+  globalThis.CapData = { start, stop, getState: currentState, requestStatus, requestNote, requestWhy, requestRetouche,
+    requestValidate, requestUnvalidate, pendingValidation, expectedStatus, savePrefs, markHandled, handledIds, encodeSeg, STATUSES };
 })();

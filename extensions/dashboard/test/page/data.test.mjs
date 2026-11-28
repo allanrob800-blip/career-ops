@@ -412,3 +412,53 @@ test('created_at is strictly increasing within the page, even in the same millis
     assert.equal(out.expected, 'Offer');
   } finally { await p.close(); }
 });
+
+// ---- « Valider pour envoi »: valider / devalider requests ----
+test('requestValidate / requestUnvalidate write {type, ref, created_at, state} (no text); pendingValidation follows the latest', async () => {
+  const p = await open({ ...withApps(APPS),
+    'requests/old-v': { type: 'valider', ref: 4, created_at: '2026-11-25T08:00:00Z', state: 'pending' },
+    'requests/done-u': { type: 'devalider', ref: 5, created_at: '2026-11-25T09:00:00Z', state: 'applied', applied_at: '2026-11-25T10:00:00Z' },
+  });
+  try {
+    await settle(p);
+    const out = await p.page.evaluate(async () => {
+      const RealDate = Date;
+      const FIXED = RealDate.parse('2026-11-27T10:00:00.000Z');
+      class Frozen extends RealDate {
+        constructor(...a) { if (a.length) super(...a); else super(FIXED); }
+        static now() { return FIXED; }
+      }
+      globalThis.Date = Frozen;
+      // right after the writes, before the listener delivers: pendingValidation already sees the page's own requests
+      let during;
+      try {
+        await Promise.all([CapData.requestValidate(3), CapData.requestUnvalidate(3), CapData.requestValidate(3)]);
+        during = CapData.pendingValidation(3);
+      } finally { globalThis.Date = RealDate; }
+      const reqs = (await (await claude.use('db')).collection('requests').get()).docs.map((d) => ({ id: d.id, ...d.data() }));
+      return { reqs, during, v3: CapData.pendingValidation(3), v4: CapData.pendingValidation(4), v5: CapData.pendingValidation(5), v9: CapData.pendingValidation(9) };
+    });
+    const mine = out.reqs.filter((r) => r.ref === 3).sort((a, b) => a.created_at.localeCompare(b.created_at));
+    assert.deepEqual(mine.map((r) => r.type), ['valider', 'devalider', 'valider']);
+    for (const r of mine) {
+      assert.deepEqual(Object.keys(r).sort(), ['created_at', 'id', 'ref', 'state', 'type']);
+      assert.equal(r.state, 'pending');
+    }
+    assert.ok(mine[0].created_at < mine[1].created_at && mine[1].created_at < mine[2].created_at, 'strictly increasing created_at');
+    assert.deepEqual(out.during, { type: 'valider', at: mine[2].created_at });
+    assert.deepEqual(out.v3, { type: 'valider', at: mine[2].created_at });
+    assert.deepEqual(out.v4, { type: 'valider', at: '2026-11-25T08:00:00Z' });
+    assert.equal(out.v5, null, 'an applied request is no longer pending');
+    assert.equal(out.v9, null);
+    const bad = await p.page.evaluate(async () => {
+      const out = [];
+      for (const f of [() => CapData.requestValidate(0), () => CapData.requestValidate('3'), () => CapData.requestUnvalidate(1.5), () => CapData.requestUnvalidate(null)]) {
+        try { await f(); out.push('ok'); } catch (e) { out.push(e instanceof Error ? 'error' : 'other'); }
+      }
+      return out;
+    });
+    assert.deepEqual(bad, Array(4).fill('error'));
+    await settle(p);
+    assert.deepEqual((await last(p)).pending.filter((r) => r.ref === 3).map((r) => r.type), ['valider', 'devalider', 'valider']);
+  } finally { await p.close(); }
+});

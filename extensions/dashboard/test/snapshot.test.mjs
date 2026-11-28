@@ -344,6 +344,20 @@ test('dossier: has_why, letter_state, retouche_pending, check reasons; answers c
   assert.equal(by(5).retouche_pending, false);
 });
 
+test('dossier: validated_at is the ISO date of « Valider pour envoi », else null', () => {
+  const s = buildSnapshot(withDossiers({
+    1: DOSSIER({ report_num: 1, validated_at: '2026-11-28T08:30:00Z' }),
+    3: DOSSIER({ validated_at: null }),
+    4: DOSSIER(),
+    5: DOSSIER({ validated_at: 'hier' }), // invalid: the whole dossier is dropped
+  }));
+  const by = (n) => s.apps.find((a) => a.num === n).dossier;
+  assert.equal(by(1).validated_at, '2026-11-28T08:30:00Z');
+  assert.equal(by(3).validated_at, null);
+  assert.equal(by(4).validated_at, null);
+  assert.equal(by(5), null);
+});
+
 // letter_url / letter_pages / letter_stale follow the cv_url / cv_pages / cv_stale rules, from the letter_* fields.
 test('dossier: letter_url, letter_pages and letter_stale follow the CV rules; CV fields untouched', () => {
   const input = withDossiers({ 1: DOSSIER({ report_num: 1 }), 3: DOSSIER(), 4: DOSSIER(), 5: DOSSIER() });

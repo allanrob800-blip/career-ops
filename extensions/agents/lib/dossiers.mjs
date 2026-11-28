@@ -1,7 +1,9 @@
 // The per-application dossier store, {DATA_ROOT}/data/dossiers.json:
 //   { schema: 1, dossiers: { "<tracker num>": Dossier } }
 // See extensions/docs/plans/2026-11-27-agents.md, "Contrats de fichiers", for the Dossier shape.
-// setWhy and addRetouche change the store in memory; only writeDossiers touches the disk.
+// setWhy, addRetouche, setValidated and clearValidated change the store in memory; only writeDossiers touches the disk.
+// validated_at (optional, ISO or null): the candidate validated this ready dossier for sending (« Valider pour envoi »).
+// A dossier sent back to a_refaire (addRetouche) or prepared again (the Expert writes validated_at: null) loses it.
 import { readFileSync, writeFileSync, renameSync, mkdirSync, rmSync } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -12,6 +14,7 @@ const MESSAGE_MAX = 1200;
 const STATES = new Set(['pret', 'a_verifier', 'a_refaire']);
 const LETTER_STATES = new Set(['a_completer', 'prete']);
 const NO_DOSSIER = 'no dossier for this application';
+const NOT_READY = 'dossier not ready';
 const CONTROL = /\p{Cc}/u;
 const ISO = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/;
 
@@ -88,6 +91,7 @@ export function validateDossier(d) {
     || !d.check.reasons.every((r) => typeof r === 'string')) return 'check must be {ok: boolean, reasons: [string]}';
   if (!Array.isArray(d.retouches) || !d.retouches.every((r) => isObj(r) && isText(r.text) && isIso(r.at)
     && (r.done_at === null || isIso(r.done_at)))) return 'retouches must be [{text, at, done_at}]';
+  if (d.validated_at !== undefined && d.validated_at !== null && !isIso(d.validated_at)) return 'validated_at must be an ISO date or null';
   return null;
 }
 
@@ -126,5 +130,27 @@ export function addRetouche(store, num, text, at) {
   if (!Array.isArray(p.d.retouches)) p.d.retouches = [];
   p.d.retouches.push({ text: p.text, at, done_at: null });
   p.d.state = 'a_refaire';
+  p.d.validated_at = null;
+  return { ok: true };
+}
+
+/**
+ * « Valider pour envoi »: sets validated_at, only on a dossier in state pret. A dossier already validated keeps its
+ * first date (postule takes the validated dossiers oldest validated_at first).
+ */
+export function setValidated(store, num, at) {
+  const d = dossierFor(store, num);
+  if (!d) return { ok: false, reason: NO_DOSSIER };
+  if (!isIso(at)) return { ok: false, reason: 'at must be an ISO date' };
+  if (d.state !== 'pret') return { ok: false, reason: NOT_READY };
+  if (!isIso(d.validated_at)) d.validated_at = at;
+  return { ok: true };
+}
+
+/** « Annuler la validation »: validated_at becomes null, whatever the state. */
+export function clearValidated(store, num) {
+  const d = dossierFor(store, num);
+  if (!d) return { ok: false, reason: NO_DOSSIER };
+  d.validated_at = null;
   return { ok: true };
 }

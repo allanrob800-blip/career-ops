@@ -5,7 +5,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import {
-  readDossiers, writeDossiers, validateDossier, normalizeText, setWhy, addRetouche,
+  readDossiers, writeDossiers, validateDossier, normalizeText, setWhy, addRetouche, setValidated, clearValidated,
 } from '../lib/dossiers.mjs';
 
 const FIXTURE_ROOT = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'root');
@@ -174,6 +174,9 @@ test('validateDossier names the first problem', () => {
     dossier({ retouches: [{ text: 'T', at: AT }] }),
     dossier({ retouches: [{ text: '', at: AT, done_at: null }] }),
     dossier({ retouches: null }),
+    dossier({ validated_at: 'hier' }),
+    dossier({ validated_at: 42 }),
+    dossier({ validated_at: '' }),
   ];
   for (const d of bad) {
     const r = validateDossier(d);
@@ -181,4 +184,71 @@ test('validateDossier names the first problem', () => {
     assert.ok(r.length > 0);
   }
   assert.equal(validateDossier(dossier({ message: 'x'.repeat(1200) })), null);
+});
+
+// ---- validated_at: the candidate's « Valider pour envoi » ----
+test('validateDossier: validated_at may be absent, null or an ISO date', () => {
+  assert.equal(validateDossier(dossier()), null);
+  assert.equal(validateDossier(dossier({ validated_at: null })), null);
+  assert.equal(validateDossier(dossier({ validated_at: AT })), null);
+  assert.match(validateDossier(dossier({ validated_at: 'demain' })), /validated_at/);
+});
+
+test('setValidated on a ready dossier sets validated_at, nothing else', () => {
+  const store = storeWith();
+  const before = structuredClone(store.dossiers['3']);
+  assert.deepEqual(setValidated(store, 3, AT), { ok: true });
+  assert.deepEqual(store.dossiers['3'], { ...before, validated_at: AT });
+  assert.equal(validateDossier(store.dossiers['3']), null);
+  assert.deepEqual(setValidated(store, '3', AT), { ok: true }, 'the number as a string key too');
+});
+
+test('setValidated on an already validated dossier keeps the first date', () => {
+  const store = storeWith(dossier({ validated_at: '2026-11-26T09:00:00Z' }));
+  assert.deepEqual(setValidated(store, 3, AT), { ok: true });
+  assert.equal(store.dossiers['3'].validated_at, '2026-11-26T09:00:00Z');
+});
+
+test('setValidated refuses a dossier that is not ready, an unknown number or a bad date, and changes nothing', () => {
+  for (const state of ['a_verifier', 'a_refaire']) {
+    const store = storeWith(dossier({ state }));
+    const before = structuredClone(store);
+    assert.deepEqual(setValidated(store, 3, AT), { ok: false, reason: 'dossier not ready' });
+    assert.deepEqual(store, before);
+  }
+  const store = storeWith();
+  const before = structuredClone(store);
+  assert.deepEqual(setValidated(store, 99, AT), { ok: false, reason: 'no dossier for this application' });
+  assert.deepEqual(setValidated(store, 'abc', AT), { ok: false, reason: 'no dossier for this application' });
+  assert.equal(setValidated(store, 3, 'hier').ok, false);
+  assert.equal(setValidated(store, 3, null).ok, false);
+  assert.deepEqual(store, before);
+});
+
+test('clearValidated sets validated_at to null, whatever the state; unknown number refused', () => {
+  for (const state of ['pret', 'a_verifier', 'a_refaire']) {
+    const store = storeWith(dossier({ state, validated_at: AT }));
+    assert.deepEqual(clearValidated(store, 3), { ok: true });
+    assert.equal(store.dossiers['3'].validated_at, null);
+    assert.equal(store.dossiers['3'].state, state);
+    assert.equal(validateDossier(store.dossiers['3']), null);
+  }
+  const plain = storeWith();
+  assert.deepEqual(clearValidated(plain, 3), { ok: true }, 'never validated: still ok');
+  assert.equal(plain.dossiers['3'].validated_at, null);
+  const before = structuredClone(plain);
+  assert.deepEqual(clearValidated(plain, 99), { ok: false, reason: 'no dossier for this application' });
+  assert.deepEqual(plain, before);
+});
+
+test('addRetouche drops the validation: a dossier sent back to a_refaire must be validated again', () => {
+  const store = storeWith(dossier({ validated_at: AT }));
+  assert.deepEqual(addRetouche(store, 3, 'Raccourcir le message.', '2026-11-27T09:00:00Z'), { ok: true });
+  assert.equal(store.dossiers['3'].state, 'a_refaire');
+  assert.equal(store.dossiers['3'].validated_at, null);
+  assert.equal(validateDossier(store.dossiers['3']), null);
+  // a refused retouche keeps it
+  const kept = storeWith(dossier({ validated_at: AT }));
+  assert.equal(addRetouche(kept, 3, '   ', AT).ok, false);
+  assert.equal(kept.dossiers['3'].validated_at, AT);
 });

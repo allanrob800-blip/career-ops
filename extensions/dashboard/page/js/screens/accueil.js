@@ -41,17 +41,29 @@
   // The status a row will have once the pending requests are applied (CapData), else its status in the snapshot.
   const expected = (num, fallback) => (globalThis.CapData && CapData.expectedStatus(num)) || fallback;
 
-  // « À envoyer »: the applications whose dossier is ready and that are not sent (nor closed, nor asked to be), oldest
-  // prepared first. A dossier with a retouche asked for (in the snapshot, or a request still pending) is not ready.
+  // When the candidate validated the dossier for sending (« Valider pour envoi »): the latest pending valider /
+  // devalider request of the row decides (this page's own included), else the snapshot's validated_at. A time in ms, or null.
+  function validatedAt(a) {
+    const p = globalThis.CapData && CapData.pendingValidation ? CapData.pendingValidation(a.num) : null;
+    const iso = p ? (p.type === 'valider' ? p.at : null) : a.dossier.validated_at;
+    if (typeof iso !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return p && p.type === 'valider' ? Date.now() : null;
+    const t = Date.parse(iso);
+    return Number.isNaN(t) ? null : t;
+  }
+
+  // « À envoyer »: the applications whose dossier is ready and that are not sent (nor closed, nor asked to be): the
+  // validated ones first (oldest validation first, the order « postule » follows), then the others, oldest prepared
+  // first. A dossier with a retouche asked for (in the snapshot, or a request still pending) is not ready.
   function toSend(apps, pending) {
     const at = (a) => { const t = Date.parse(a.dossier.prepared_at); return Number.isNaN(t) ? Infinity : t; };
+    const val = (a) => { const v = validatedAt(a); return v === null ? Infinity : v; };
     const retouche = new Set((Array.isArray(pending) ? pending : []).filter((p) => p.type === 'retouche' && p.state === 'pending').map((p) => p.ref));
     return apps.filter((a) => {
       if (!isObj(a) || !Number.isInteger(a.num) || !isObj(a.dossier) || a.dossier.state !== 'pret') return false;
       if (a.dossier.retouche_pending === true || retouche.has(a.num)) return false;
       const st = expected(a.num, a.status);
       return !CapUI.isoDay(a.applied_on) && !CapUI.SENT.has(st) && !CapUI.CLOSED.has(st);
-    }).sort((a, b) => (at(a) - at(b)) || a.num - b.num);
+    }).sort((a, b) => (val(a) - val(b)) || (at(a) - at(b)) || a.num - b.num);
   }
 
   // « À confirmer »: the well-formed proposals not handled yet, whose target is not already the expected status.
@@ -76,9 +88,10 @@
       const t = Date.parse(a.dossier.prepared_at);
       const when = Number.isNaN(t) ? '' : ` · prêt le ${CapUI.fmtDay(parisDay.format(new Date(t)))}`;
       const letter = a.dossier.letter_state === 'a_completer' ? '<span class="send-note">lettre à compléter</span>' : '';
+      const flag = validatedAt(a) !== null ? '<span class="send-flag is-ok">validé</span>' : '<span class="send-flag">à valider</span>';
       return `<li class="todo-item" data-send="${esc(a.num)}"><span class="todo-ico">${CapUI.ICON.send}</span>
         <button type="button" class="todo-link" data-open="${esc(a.num)}"><span><strong>${esc(txt(a.company) || 'Entreprise non précisée')}</strong></span>
-          <span class="todo-sub">${esc(txt(a.role))}${esc(when)}</span>${letter}</button></li>`;
+          <span class="todo-sub">${esc(txt(a.role))}${esc(when)}</span>${flag}${letter}</button></li>`;
     }).join('');
     return `<section class="card glass rise" style="--i:6" id="to-send" aria-labelledby="to-send-title"><h2 id="to-send-title" class="card-title">À envoyer</h2>
       <ul class="todo-list">${rows}</ul></section>`;
@@ -211,7 +224,7 @@
     // both lists also depend on the handled/ store and on requests written here (CapData), not only on `state`
     const lists = { send: toSend(apps, state.pending), confirm: toConfirm(snap) };
     const sig = JSON.stringify([snap.generation, state.pending.map((p) => p.id + p.state), state.prefs.weekly_goal, outlookSig(ctx.outlook), today, state.stale, h1 && h1.textContent,
-      lists.send.map((a) => a.num), lists.confirm.map((p) => p.id)]);
+      lists.send.map((a) => [a.num, validatedAt(a)]), lists.confirm.map((p) => p.id)]);
     CapUI.rebuild(root, 'accueil', sig, () => paint(root, state, ctx, today, lists));
   }
 

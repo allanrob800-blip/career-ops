@@ -2,7 +2,8 @@
  * Candidatures: status filters, table (stacked cards on phones), columns by status above 1100px,
  * detail sheet with « Changer le statut » / « Ajouter une note » (written as requests, applied by Claude),
  * « Voir le CV » / « Voir la lettre »: the PDF's pages as images, shown in the same sheet (« ← Retour » or Escape
- * goes back), and the « Espace CV » of a prepared dossier: strategy, downloads, message, why, retouche, refusal.
+ * goes back), and the « Espace CV » of a prepared dossier: strategy, downloads, message, why, « Valider pour envoi »,
+ * retouche, refusal.
  */
 (() => {
   'use strict';
@@ -17,7 +18,7 @@
 
   const pendingFor = (state, num) => state.pending.filter((p) => p.ref === num && (p.state === 'pending' || p.state === 'rejected'));
 
-  const REQ_LABEL = { note: 'note', why: 'pourquoi cette entreprise', retouche: 'retouche' };
+  const REQ_LABEL = { note: 'note', why: 'pourquoi cette entreprise', retouche: 'retouche', valider: 'validation pour envoi', devalider: 'annulation de la validation' };
   function pendingHtml(list) {
     const { esc } = CapUI;
     return list.map((p) => {
@@ -44,6 +45,9 @@
   const txt = (v) => (typeof v === 'string' ? v.trim() : '');
   const texts = (v) => (Array.isArray(v) ? v.map(txt).filter(Boolean) : []);
   const pairs = (v, k1, k2) => (Array.isArray(v) ? v.filter(isObj).map((x) => [txt(x[k1]), txt(x[k2])]).filter(([x]) => x) : []);
+  // An ISO date string (validated_at, a request's created_at), else null.
+  const isoStamp = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+(?:Z|[+-]\d{2}:\d{2})?)?$/.test(v) && !Number.isNaN(Date.parse(v)) ? v : null);
+  const parisDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' });
   function dossierOf(a) {
     const d = a && a.dossier;
     if (!isObj(d) || !Object.hasOwn(DOSSIER_STATES, d.state)) return null;
@@ -51,6 +55,8 @@
     return {
       state: d.state,
       letter_state: d.letter_state, has_why: d.has_why === true,
+      retouche_pending: d.retouche_pending === true,
+      validated_at: d.state === 'pret' ? isoStamp(d.validated_at) : null,
       message: txt(d.message),
       check_reasons: d.state === 'a_verifier' ? texts(d.check_reasons) : [],
       strategy: s && {
@@ -61,7 +67,41 @@
       letter_url: CapUI.blobHref(d.letter_url), letter_pages: blobPages(d.letter_pages), letter_stale: d.letter_stale === true,
     };
   }
-  const dossierBadge = (d) => (d ? `<span class="badge ${DOSSIER_STATES[d.state][1]} dossier-badge">${CapUI.esc(DOSSIER_STATES[d.state][0])}</span>` : '');
+
+  // « Valider pour envoi »: the latest pending valider / devalider request of the row (this page's own included) decides,
+  // else the snapshot's validated_at. {on, at}: at is the ISO date of the validation (or of its pending request).
+  function validationOf(num, d) {
+    const p = globalThis.CapData && CapData.pendingValidation ? CapData.pendingValidation(num) : null;
+    if (p) return p.type === 'valider' ? { on: true, at: isoStamp(p.at) } : { on: false, at: null };
+    return { on: !!d.validated_at, at: d.validated_at };
+  }
+  // The dossier badge; a ready dossier the candidate validated says « Validée ».
+  function dossierBadge(d, num) {
+    if (!d) return '';
+    const [label, cls] = d.state === 'pret' && num != null && validationOf(num, d).on ? ['Validée', 'badge-good'] : DOSSIER_STATES[d.state];
+    return `<span class="badge ${cls} dossier-badge">${CapUI.esc(label)}</span>`;
+  }
+  // The block is offered only for a ready dossier, with no retouche asked for (snapshot or pending request), of an
+  // application that is (and will stay, given the pending requests) Evaluated.
+  function canValidate(a, d, state) {
+    if (d.state !== 'pret' || d.retouche_pending) return false;
+    if (pendingFor(state, a.num).some((p) => p.type === 'retouche' && p.state === 'pending')) return false;
+    const st = (globalThis.CapData && CapData.expectedStatus && CapData.expectedStatus(a.num)) || a.status;
+    return st === 'Evaluated';
+  }
+  function validateHtml(v) {
+    const { esc } = CapUI;
+    if (v.on) {
+      const t = v.at ? Date.parse(v.at) : NaN;
+      const when = Number.isNaN(t) ? '' : `<span class="muted small validate-date">le ${esc(CapUI.fmtDay(parisDay.format(new Date(t))))}</span>`;
+      return `<p class="validate-state"><span class="badge badge-good validated-badge">Validé pour envoi</span>${when}</p>
+        <div class="req-row"><button type="button" class="btn btn-soft" id="unvalidate-btn">Annuler la validation</button></div>
+        <p class="req-err" id="err-validate" role="alert" hidden></p>`;
+    }
+    return `<div class="req-row"><button type="button" class="btn btn-acc" id="validate-btn">Valider pour envoi</button></div>
+      <p class="muted small validate-help">Sur le Mac, « postule » remplira ce formulaire sans question ; vous cliquerez vous-même sur « Envoyer ».</p>
+      <p class="req-err" id="err-validate" role="alert" hidden></p>`;
+  }
 
   const statusChip = (s) => `<span class="status s-${CapUI.tone(s)}">${CapUI.esc(CapUI.statusLabel(s))}</span>`;
 
@@ -76,7 +116,7 @@
     const { esc } = CapUI;
     return `<tr data-num="${esc(a.num)}">
       <td data-l="N°" class="num">${esc(a.num)}</td>
-      <td data-l="Entreprise" class="cell-co"><button type="button" class="row-open">${esc(a.company)}</button>${cvMark(a)}${dossierBadge(dossierOf(a))}<div class="row-pending">${pendingHtml(pendingFor(state, a.num))}</div></td>
+      <td data-l="Entreprise" class="cell-co"><button type="button" class="row-open">${esc(a.company)}</button>${cvMark(a)}${dossierBadge(dossierOf(a), a.num)}<div class="row-pending">${pendingHtml(pendingFor(state, a.num))}</div></td>
       <td data-l="Poste">${esc(a.role)}</td>
       <td data-l="Note" class="num">${a.score != null ? esc(CapUI.fmtNum(a.score)) : '—'}</td>
       <td data-l="Statut">${statusChip(a.status)}</td>
@@ -89,7 +129,7 @@
     const cols = CapUI.STATUSES.map((s) => [s, list.filter((a) => a.status === s)]).filter(([, l]) => l.length);
     return `<div class="kanban scroll">${cols.map(([s, l]) => `<section class="kcol" aria-label="${esc(CapUI.statusLabel(s))}">
       <h3 class="kcol-head">${statusChip(s)}<span class="count">${esc(l.length)}</span></h3>
-      ${l.map((a) => `<article class="card glass kcard" data-num="${esc(a.num)}"><button type="button" class="row-open">${esc(a.company)}</button>${cvMark(a)}${dossierBadge(dossierOf(a))}
+      ${l.map((a) => `<article class="card glass kcard" data-num="${esc(a.num)}"><button type="button" class="row-open">${esc(a.company)}</button>${cvMark(a)}${dossierBadge(dossierOf(a), a.num)}
         <p class="kcard-role">${esc(a.role)}</p><p class="kcard-meta">${a.score != null ? `${esc(CapUI.fmtNum(a.score))}/5` : ''}${CapUI.isoDay(a.next_followup) ? ` · relance ${esc(CapUI.fmtDay(a.next_followup))}` : ''}</p>
         <div class="row-pending">${pendingHtml(pendingFor(state, a.num))}</div></article>`).join('')}</section>`).join('')}</div>`;
   }
@@ -132,7 +172,8 @@
       ${list('Écarts', s.ecarts.map((p) => pair(p, ' : ')))}</div>`;
   }
 
-  // The « Espace CV » of a prepared dossier, in the order: strategy, viewers, downloads, message, why, retouche, refusal.
+  // The « Espace CV » of a prepared dossier, in the order: strategy, viewers, downloads, message, why, « Valider pour
+  // envoi », retouche, refusal.
   function cvSpaceHtml(a, d, state) {
     const { esc } = CapUI;
     const pend = pendingFor(state, a.num).filter((p) => p.state === 'pending');
@@ -145,7 +186,7 @@
     const askWhy = d.letter_state === 'a_completer' && !d.has_why;
     const WHY_DONE = '<p class="req-done" role="status">Envoyé. Claude écrira la lettre à la prochaine session.</p>';
     return `<section class="cv-space" aria-labelledby="cv-space-title">
-      <div class="cv-space-head"><h3 class="sub-title" id="cv-space-title">Espace CV</h3>${dossierBadge(d)}</div>
+      <div class="cv-space-head"><h3 class="sub-title" id="cv-space-title">Espace CV</h3>${dossierBadge(d, a.num)}</div>
       ${d.check_reasons.length ? `<ul class="check-reasons small">${d.check_reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
       ${d.strategy ? strategyHtml(d.strategy) : ''}
       ${viewers ? `<div class="detail-links cv-viewers">${viewers}</div>` : ''}
@@ -159,6 +200,7 @@
         <div class="req-row"><span class="muted small">Claude s'en sert pour écrire la lettre.</span>
           <button type="submit" class="btn btn-acc" id="why-send">Envoyer</button></div>
         <p class="req-err" id="err-why" role="alert" hidden></p></form>`) : ''}
+      ${canValidate(a, d, state) ? `<div class="req validate" id="validate-box" aria-live="polite">${validateHtml(validationOf(a.num, d))}</div>` : ''}
       <form class="req" id="form-retouche" novalidate>
         <label for="detail-retouche">Demander une retouche</label>
         <textarea id="detail-retouche" rows="3" maxlength="500" placeholder="Ex. : mettre le projet le plus récent en avant"></textarea>
@@ -295,7 +337,32 @@
       });
     };
     textForm(space.querySelector('#form-why'), '#detail-why', '#err-why', CapData.requestWhy, 'Envoyé. Claude écrira la lettre à la prochaine session.');
-    textForm(space.querySelector('#form-retouche'), '#detail-retouche', '#err-retouche', CapData.requestRetouche, 'Envoyé. Claude fera la retouche à la prochaine session.');
+    // a retouche asked for sends the dossier back to a_refaire: it can no longer be validated as it is
+    textForm(space.querySelector('#form-retouche'), '#detail-retouche', '#err-retouche', (...args) => CapData.requestRetouche(...args).then(() => {
+      const box = space.querySelector('#validate-box');
+      if (box) box.remove();
+    }), 'Envoyé. Claude fera la retouche à la prochaine session.');
+
+    // « Valider pour envoi » / « Annuler la validation »: one request each; the block (and the header badge) show the
+    // new state at once, before the listener delivers the request.
+    const vbox = space.querySelector('#validate-box');
+    if (vbox) {
+      vbox.addEventListener('click', (e) => {
+        const btn = e.target.closest('#validate-btn, #unvalidate-btn');
+        if (!btn) return;
+        const on = btn.id === 'validate-btn';
+        inFlight(btn, async () => {
+          showErr('#err-validate', '');
+          try {
+            await (on ? CapData.requestValidate(num) : CapData.requestUnvalidate(num));
+            vbox.innerHTML = validateHtml(validationOf(num, d));
+            const badge = space.querySelector('.cv-space-head .dossier-badge');
+            if (badge) badge.outerHTML = dossierBadge(d, num);
+            vbox.querySelector('button').focus();
+          } catch (ex) { showErr('#err-validate', (ex && ex.message) || 'La demande n\'a pas pu être enregistrée.'); }
+        });
+      });
+    }
 
     // « Refuser cette offre »: a first click asks for confirmation in place; « Confirmer le refus » asks for Discarded.
     const refuse = space.querySelector('#refuse');

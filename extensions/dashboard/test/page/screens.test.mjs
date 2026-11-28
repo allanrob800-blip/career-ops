@@ -1112,3 +1112,197 @@ test('Accueil « À envoyer »: a dossier with a pending retouche (snapshot or p
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
+
+// ---- « Valider pour envoi »: the candidate validates a ready dossier; « postule » then fills the form without questions ----
+const VALIDATE_HELP = 'Sur le Mac, « postule » remplira ce formulaire sans question ; vous cliquerez vous-même sur « Envoyer ».';
+const VALIDATED_AT = '2026-11-26T09:15:00Z';
+
+test('Espace CV « Valider pour envoi »: only for a ready dossier of an Evaluated application, without a retouche asked for', async () => {
+  const p = await openCv({ docs: withDossier(1) });
+  try {
+    const dlg = await openSheet(p, 1);
+    const box = dlg.locator('#validate-box');
+    assert.equal((await box.locator('#validate-btn').innerText()).trim(), 'Valider pour envoi');
+    assert.ok(await box.locator('#validate-btn').evaluate((b) => b.classList.contains('btn-acc')), 'primary button');
+    assert.equal((await box.locator('.validate-help').innerText()).trim(), VALIDATE_HELP);
+    assert.equal(await box.locator('#unvalidate-btn, .validated-badge').count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  const hidden = [
+    ['à vérifier', withDossier(1, { state: 'a_verifier', check_reasons: ['titre différent'] })],
+    ['retouche demandée', withDossier(1, { state: 'a_refaire', retouche_pending: true })],
+    ['retouche pending in the snapshot', withDossier(1, { retouche_pending: true })],
+    ['retouche request pending', { ...withDossier(1), 'requests/r-ret': { type: 'retouche', ref: 1, text: 'Plus court', created_at: '2026-11-27T08:00:00Z', state: 'pending' } }],
+    ['already sent', withDossier(1, {}, { status: 'Applied', applied_on: '2026-11-26' })],
+    ['validated but no longer Evaluated', withDossier(1, { validated_at: VALIDATED_AT }, { status: 'Discarded' })],
+    ['status request pending', { ...withDossier(1), 'requests/r-st': { type: 'status', ref: 1, from_status: 'Evaluated', to_status: 'Discarded', created_at: '2026-11-27T08:00:00Z', state: 'pending' } }],
+  ];
+  for (const [label, docs] of hidden) {
+    const q = await openCv({ docs });
+    try {
+      const dlg = await openSheet(q, 1);
+      await dlg.locator('.cv-space').waitFor();
+      assert.equal(await dlg.locator('#validate-box, #validate-btn, #unvalidate-btn').count(), 0, label);
+      assert.deepEqual(q.errors, [], label);
+    } finally { await q.close(); }
+  }
+});
+
+test('Espace CV: « Valider pour envoi » writes a valider request and shows « Validé pour envoi » at once; « Annuler la validation » undoes it', async () => {
+  const p = await openCv({ docs: withDossier(1) });
+  try {
+    const dlg = await openSheet(p, 1);
+    await dlg.locator('#validate-btn').click();
+    await dlg.locator('#unvalidate-btn').waitFor();
+    const reqs = await requests(p);
+    assert.equal(reqs.length, 1);
+    assert.deepEqual(Object.keys(reqs[0]).sort(), ['created_at', 'ref', 'state', 'type']);
+    assert.deepEqual([reqs[0].type, reqs[0].ref, reqs[0].state], ['valider', 1, 'pending']);
+    const box = dlg.locator('#validate-box');
+    assert.equal((await box.locator('.validated-badge').innerText()).trim(), 'Validé pour envoi');
+    assert.equal((await box.locator('.validate-date').innerText()).trim(), 'le 27 nov.');
+    assert.equal((await box.locator('#unvalidate-btn').innerText()).trim(), 'Annuler la validation');
+    assert.ok(await box.locator('#unvalidate-btn').evaluate((b) => b.classList.contains('btn-soft')), 'secondary button');
+    assert.equal(await box.locator('#validate-btn').count(), 0);
+    assert.equal(await p.page.evaluate(() => document.activeElement?.id), 'unvalidate-btn');
+    assert.equal((await dlg.locator('.cv-space-head .dossier-badge').innerText()).trim(), 'Validée');
+    await p.page.waitForFunction(() => /validation pour envoi/.test(document.querySelector('#detail-pending')?.textContent || ''));
+    // the table row says « Validée » while the request is pending
+    assert.equal((await p.page.locator('#app-list [data-num="1"] .dossier-badge').innerText()).trim(), 'Validée');
+    // reopening the sheet keeps the validated state (the request is pending)
+    await p.page.keyboard.press('Escape');
+    let again = await openSheet(p, 1);
+    await again.locator('#unvalidate-btn').waitFor();
+    await again.locator('#unvalidate-btn').click();
+    await again.locator('#validate-btn').waitFor();
+    assert.equal(await p.page.evaluate(() => document.activeElement?.id), 'validate-btn');
+    const types = (await requests(p)).sort((a, b) => a.created_at.localeCompare(b.created_at)).map((r) => r.type);
+    assert.deepEqual(types, ['valider', 'devalider']);
+    assert.equal((await again.locator('.cv-space-head .dossier-badge').innerText()).trim(), 'Prête');
+    await p.page.keyboard.press('Escape');
+    again = await openSheet(p, 1);
+    await again.locator('#validate-btn').waitFor();
+    assert.equal((await p.page.locator('#app-list [data-num="1"] .dossier-badge').innerText()).trim(), 'Prête');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Espace CV: a dossier validated in the snapshot shows the badge with its date; a pending devalider shows the button again', async () => {
+  const p = await openCv({ docs: withDossier(1, { validated_at: VALIDATED_AT }) });
+  try {
+    await go(p, 'candidatures');
+    assert.equal((await p.page.locator('#app-list [data-num="1"] .dossier-badge').innerText()).trim(), 'Validée');
+    await p.page.locator('[data-layout=columns]').click();
+    assert.equal((await p.page.locator('.kanban [data-num="1"] .dossier-badge').innerText()).trim(), 'Validée');
+    await p.page.locator('[data-layout=table]').click();
+    const dlg = await openSheet(p, 1);
+    const box = dlg.locator('#validate-box');
+    assert.equal((await box.locator('.validated-badge').innerText()).trim(), 'Validé pour envoi');
+    assert.equal((await box.locator('.validate-date').innerText()).trim(), 'le 26 nov.');
+    assert.equal(await box.locator('#validate-btn').count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  const docs = { ...withDossier(1, { validated_at: VALIDATED_AT }), 'requests/r-un': { type: 'devalider', ref: 1, created_at: '2026-11-27T08:00:00Z', state: 'pending' } };
+  const q = await openCv({ docs });
+  try {
+    const dlg = await openSheet(q, 1);
+    await dlg.locator('#validate-btn').waitFor();
+    assert.equal(await dlg.locator('.validated-badge').count(), 0);
+    assert.equal((await q.page.locator('#app-list [data-num="1"] .dossier-badge').innerText()).trim(), 'Prête');
+  } finally { await q.close(); }
+});
+
+test('Espace CV: hostile validated_at is never shown; a failed request says why and enables the button again; a double click writes one request', async () => {
+  const p = await openCv({ docs: withDossier(1, { validated_at: HOSTILE }, { company: HOSTILE }) });
+  try {
+    const dlg = await openSheet(p, 1);
+    await dlg.locator('#validate-btn').waitFor();
+    assert.equal(await dlg.locator('.validated-badge').count(), 0, 'a malformed date is not a validation');
+    assert.equal(await p.page.locator('img[src=x]').count(), 0);
+    // failure: the request cannot be written
+    await p.page.evaluate(() => {
+      window.__slow = { failNext: true };
+      const orig = { v: CapData.requestValidate };
+      CapData.requestValidate = async (...args) => {
+        await new Promise((r) => setTimeout(r, 250));
+        if (window.__slow.failNext) { window.__slow.failNext = false; throw new Error('Réseau indisponible'); }
+        return orig.v(...args);
+      };
+    });
+    await dlg.locator('#validate-btn').click();
+    assert.equal(await dlg.locator('#validate-btn').isDisabled(), true, 'disabled while in flight');
+    await dlg.locator('#err-validate').waitFor();
+    assert.match(await dlg.locator('#err-validate').innerText(), /Réseau indisponible/);
+    assert.equal(await dlg.locator('#validate-btn').isDisabled(), false);
+    assert.deepEqual(await requests(p), []);
+    await dlg.locator('#validate-btn').dblclick();
+    await dlg.locator('#unvalidate-btn').waitFor();
+    await p.page.waitForTimeout(400);
+    assert.deepEqual((await requests(p)).map((r) => r.type), ['valider']);
+    await p.page.waitForTimeout(100);
+    assert.deepEqual(p.dialogs, []);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Espace CV: a retouche asked in the sheet removes « Valider pour envoi »', async () => {
+  const p = await openCv({ docs: withDossier(1, { validated_at: VALIDATED_AT }) });
+  try {
+    const dlg = await openSheet(p, 1);
+    await dlg.locator('#unvalidate-btn').waitFor();
+    await dlg.locator('#detail-retouche').fill('Mettre la roadmap en avant');
+    await dlg.locator('#retouche-send').click();
+    await dlg.locator('#form-retouche .req-done').waitFor();
+    assert.equal(await dlg.locator('#validate-box').count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+for (const width of [360, 430]) {
+  test(`Espace CV « Valider pour envoi » at ${width}px: no horizontal overflow, controls at least 44px tall, before and after`, async () => {
+    const p = await openCv({ docs: withDossier(1), device: { width, height: 900 }, reducedMotion: true });
+    try {
+      const dlg = await openSheet(p, 1);
+      const check = async (label) => {
+        const r = await p.page.evaluate(overflowScan);
+        assert.ok(r.sw <= r.W, `${label}: scrollWidth ${r.sw} > ${r.W}`);
+        assert.deepEqual(r.bad, [], label);
+        assert.equal(await dlg.locator('.dlg-panel').evaluate((e) => e.scrollWidth <= e.clientWidth), true, label);
+        assert.deepEqual(await p.page.evaluate(tooSmall, '.dlg'), [], label);
+      };
+      await dlg.locator('#validate-btn').scrollIntoViewIfNeeded();
+      await check('to validate');
+      await p.page.screenshot({ path: join(SHOTS, `validate-${width}.png`), fullPage: true });
+      await dlg.locator('#validate-btn').click();
+      await dlg.locator('#unvalidate-btn').waitFor();
+      await check('validated');
+      await p.page.screenshot({ path: join(SHOTS, `validated-${width}.png`), fullPage: true });
+      assert.deepEqual(p.errors, []);
+    } finally { await p.close(); }
+  });
+}
+
+test('Accueil « À envoyer »: each row says « validé » or « à valider »; validated first (oldest validation first)', async () => {
+  const docs = structuredClone(DOCS);
+  // Cobalt (3) prepared first, not validated; Foxtrot (6) validated; Acme (1) prepared last, not validated
+  patchApp(docs, 3, { status: 'Evaluated', applied_on: null, dossier: { ...dossierOf(1), prepared_at: '2026-11-18T07:50:00Z', letter_state: 'prete', has_why: true } });
+  patchApp(docs, 6, { status: 'Evaluated', applied_on: null, dossier: { ...dossierOf(1), prepared_at: '2026-11-25T07:50:00Z', validated_at: VALIDATED_AT } });
+  const p = await open({ docs });
+  try {
+    await go(p, 'accueil');
+    const rows = p.page.locator('#to-send [data-send]');
+    await p.page.locator('#to-send').waitFor();
+    const view = () => rows.evaluateAll((l) => l.map((r) => `${r.dataset.send}:${r.querySelector('.send-flag')?.textContent.trim()}`));
+    assert.deepEqual(await view(), ['6:validé', '3:à valider', '1:à valider']);
+    assert.ok(await rows.nth(0).locator('.send-flag').evaluate((e) => e.classList.contains('is-ok')));
+    // a valider request written here moves Acme up, after Foxtrot (validated earlier)
+    await p.page.evaluate(() => CapData.requestValidate(1));
+    await p.page.waitForFunction(() => [...document.querySelectorAll('#to-send [data-send]')].map((r) => r.dataset.send).join() === '6,1,3');
+    assert.deepEqual(await view(), ['6:validé', '1:validé', '3:à valider']);
+    // and a devalider request on Foxtrot sends it back among the rows to validate
+    await p.page.evaluate(() => CapData.requestUnvalidate(6));
+    await p.page.waitForFunction(() => [...document.querySelectorAll('#to-send [data-send]')].map((r) => r.dataset.send).join() === '1,3,6');
+    assert.deepEqual(await view(), ['1:validé', '3:à valider', '6:à valider']);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});

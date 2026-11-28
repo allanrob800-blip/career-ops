@@ -45,8 +45,12 @@ const SPECIFIC = {
     'Ta lecture est la seule tentative de navigateur pour cette offre dans tout le passage',
     // A republished posting (same employer, same or near role, new URL) goes to the Évaluateur flagged.
     'republication de #NNN', '`maxAge: 0`'],
-  candidature: ["S'arrêter avant le bouton d'envoi", 'node apply-scope.mjs launch-options'],
-  'expert-cv-lettre': ['check-strategy.mjs', 'deux essais au plus', 'a_verifier', LETTER_RULE],
+  candidature: ["S'arrêter avant le bouton d'envoi", 'node apply-scope.mjs launch-options',
+    // « Valider pour envoi »: the validated dossiers only, in one run, without questions; the candidate still clicks.
+    '`validated_at`', 'uniquement les dossiers validés', 'Remplissage sans blocage', '« envoyé » / « pas maintenant »',
+    'node set-status.mjs --row <num> Applied --expect-status Evaluated', 'Ne jamais cliquer sur ce bouton'],
+  // A dossier prepared again must be validated again by the candidate.
+  'expert-cv-lettre': ['check-strategy.mjs', 'deux essais au plus', 'a_verifier', LETTER_RULE, '`validated_at` : `null`'],
   suivi: ['reply-watch', 'proposals.json', 'relances.json', 'lecture seule'],
   evaluateur: ['posting-guard.mjs', 'check-liveness.mjs', 'reserve-report-num.mjs', 'merge-tracker.mjs',
     "node capture-jd.mjs --find '<url>'", 'tu réutilises cette capture, sans relire la page',
@@ -120,7 +124,9 @@ test('README: agents table, file contracts, routine, postule, Mac install, updat
     'export.mjs', 'CAREER_OPS_TRUST_PROXY_EGRESS=1', 'PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/opt/pw-browsers/chromium',
     'update-system.mjs:', 'lib/update-manifest.mjs:',
     // Cloud liveness facts and the republication flow.
-    'lib/browser-launch.mjs', 'DNS resolution returned no addresses', 'republication de #NNN', 'doublon de #NNN']) {
+    'lib/browser-launch.mjs', 'DNS resolution returned no addresses', 'republication de #NNN', 'doublon de #NNN',
+    // « Valider pour envoi » (dossier contract and postule order).
+    '"validated_at": "ISO ou null"', 'uniquement les dossiers validés', '`validated_at` le plus ancien d\'abord']) {
     assert.ok(text.includes(s), `missing: ${s}`);
   }
   assert.doesNotMatch(text, EMAIL);

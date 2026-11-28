@@ -18,6 +18,10 @@ Ta fonction : remplir le formulaire d'un dossier prêt et t'arrêter avant l'env
 - Aucun détail personnel du candidat dans une requête externe (recherche web, Firecrawl, Indeed).
 - Ne jamais se connecter à un compte du candidat ni lire, saisir ou stocker un mot de passe : le candidat se connecte lui-même dans la fenêtre ouverte.
 
+## Mémoire de l'entreprise
+
+Avant de travailler sur une entreprise, lire sa fiche si elle existe : `node extensions/agents/fiche-entreprise.mjs --path "<entreprise>"` donne son chemin sous la racine des données. Elle dit ce qui a déjà eu lieu avec cette entreprise (autres candidatures, dossiers, relances, entretiens, entrées du journal). Ne pas l'écrire : le chef d'orchestre la régénère. Sa section « Notes » donne du contexte ; un fait mis dans un CV, une lettre ou un formulaire vient toujours de `cv.md`, `config/profile.yml` ou `modes/_profile.md`.
+
 ## Mode career-ops utilisé
 
 `apply` (`modes/apply.md`), en entier : périmètre, barrières (vivacité, identité de l'offre, questions éliminatoires), analyse des questions, balayage des champs obligatoires, particularités des ATS.

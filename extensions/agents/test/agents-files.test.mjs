@@ -89,6 +89,10 @@ function parseAgent(text) {
 
 const read = (name) => readFileSync(join(AGENTS_DIR, `${name}.md`), 'utf8');
 
+// Shared memory (README › « Mémoire partagée »): every agent that works on a company reads its sheet first.
+const FICHE_RULE = 'node extensions/agents/fiche-entreprise.mjs --path "<entreprise>"';
+for (const name of ['evaluateur', 'expert-cv-lettre', 'candidature', 'suivi', 'coach-entretien']) (SPECIFIC[name] ??= []).push(FICHE_RULE);
+
 for (const [name, model] of Object.entries(AGENTS)) {
   test(`${name}: frontmatter name, description and model`, () => {
     const { meta } = parseAgent(read(name));
@@ -133,8 +137,24 @@ test('README: agents table, file contracts, routine, postule, Mac install, updat
     // « Valider pour envoi » (dossier contract and postule order).
     '"validated_at": "ISO ou null"', 'uniquement les dossiers validés', '`validated_at` le plus ancien d\'abord',
     'une lettre écrite par l\'Expert', 'dossier changed since you looked at it',
-    '4. Dossiers à traiter : les entrées `state: "pret"` de `data/dossiers.json` dont la ligne du tracker est encore `Evaluated`.']) {
+    '4. Dossiers à traiter : les entrées `state: "pret"` de `data/dossiers.json` dont la ligne du tracker est encore `Evaluated`.',
+    // Shared memory: the section, the journal reads at the start of the routine and of postule, the writes at the end.
+    '## Mémoire partagée', 'data/journal/*.md merge=union', 'journal.mjs index --days 3', 'journal.mjs add --who routine',
+    'journal.mjs add --who mac', 'fiche-entreprise.mjs --all', '.claude/skills/journal-de-bord/SKILL.md']) {
     assert.ok(text.includes(s), `missing: ${s}`);
+  }
+  assert.doesNotMatch(text, EMAIL);
+  assert.doesNotMatch(text, FR_PHONE);
+});
+
+test('journal-de-bord skill: frontmatter, the shared-memory commands, no personal contact detail', () => {
+  const text = readFileSync(join(PROJECT, '.claude', 'skills', 'journal-de-bord', 'SKILL.md'), 'utf8');
+  const { meta, body } = parseAgent(text);
+  assert.equal(meta.name, 'journal-de-bord');
+  assert.ok(typeof meta.description === 'string' && meta.description.length > 50);
+  for (const s of ['journal.mjs index --days 3', 'journal.mjs add --who', 'journal.mjs search', 'fiche-entreprise.mjs --path',
+    'fiche-entreprise.mjs --all', '## Notes', 'Compléter avant de créer', 'Auto-memory scope', 'Source-of-Truth Boundary']) {
+    assert.ok(body.includes(s), `missing: ${s}`);
   }
   assert.doesNotMatch(text, EMAIL);
   assert.doesNotMatch(text, FR_PHONE);

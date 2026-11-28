@@ -1156,8 +1156,9 @@ test('Espace CV: « Valider pour envoi » writes a valider request and shows « 
     await dlg.locator('#unvalidate-btn').waitFor();
     const reqs = await requests(p);
     assert.equal(reqs.length, 1);
-    assert.deepEqual(Object.keys(reqs[0]).sort(), ['created_at', 'ref', 'state', 'type']);
+    assert.deepEqual(Object.keys(reqs[0]).sort(), ['created_at', 'prepared_at', 'ref', 'state', 'type']);
     assert.deepEqual([reqs[0].type, reqs[0].ref, reqs[0].state], ['valider', 1, 'pending']);
+    assert.equal(reqs[0].prepared_at, dossierOf(1).prepared_at, 'the version of the dossier shown on the page');
     const box = dlg.locator('#validate-box');
     assert.equal((await box.locator('.validated-badge').innerText()).trim(), 'Validé pour envoi');
     assert.equal((await box.locator('.validate-date').innerText()).trim(), 'le 27 nov.');
@@ -1296,13 +1297,86 @@ test('Accueil « À envoyer »: each row says « validé » or « à valider »;
     assert.deepEqual(await view(), ['6:validé', '3:à valider', '1:à valider']);
     assert.ok(await rows.nth(0).locator('.send-flag').evaluate((e) => e.classList.contains('is-ok')));
     // a valider request written here moves Acme up, after Foxtrot (validated earlier)
-    await p.page.evaluate(() => CapData.requestValidate(1));
+    await p.page.evaluate((prep) => CapData.requestValidate(1, prep), dossierOf(1).prepared_at);
     await p.page.waitForFunction(() => [...document.querySelectorAll('#to-send [data-send]')].map((r) => r.dataset.send).join() === '6,1,3');
     assert.deepEqual(await view(), ['6:validé', '1:validé', '3:à valider']);
     // and a devalider request on Foxtrot sends it back among the rows to validate
     await p.page.evaluate(() => CapData.requestUnvalidate(6));
     await p.page.waitForFunction(() => [...document.querySelectorAll('#to-send [data-send]')].map((r) => r.dataset.send).join() === '1,3,6');
     assert.deepEqual(await view(), ['1:validé', '3:à valider', '6:à valider']);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+const LETTER_WAIT = 'La lettre est en cours d\'écriture : vous pourrez valider après l\'avoir relue.';
+
+test('Espace CV: while the letter is being written (why given), « Valider pour envoi » waits for it', async () => {
+  for (const [label, docs] of [
+    ['why in the snapshot', withDossier(1, { has_why: true })],
+    ['why in the snapshot, already validated', withDossier(1, { has_why: true, validated_at: VALIDATED_AT })],
+    ['why request pending', { ...withDossier(1), 'requests/r-why': { type: 'why', ref: 1, text: 'Leur produit.', created_at: '2026-11-27T08:00:00Z', state: 'pending' } }],
+  ]) {
+    const p = await openCv({ docs });
+    try {
+      const dlg = await openSheet(p, 1);
+      await dlg.locator('#validate-box').waitFor();
+      assert.equal((await dlg.locator('#validate-box').innerText()).trim(), LETTER_WAIT, label);
+      assert.equal(await dlg.locator('#validate-btn, #unvalidate-btn').count(), 0, label);
+      assert.deepEqual(p.errors, [], label);
+    } finally { await p.close(); }
+  }
+  // a letter already written: the button is back
+  const q = await openCv({ docs: withDossier(1, { has_why: true, letter_state: 'prete' }) });
+  try {
+    const dlg = await openSheet(q, 1);
+    await dlg.locator('#validate-btn').waitFor();
+  } finally { await q.close(); }
+  // the why answered in the sheet: the button gives way to the line at once
+  const r = await openCv({ docs: withDossier(1) });
+  try {
+    const dlg = await openSheet(r, 1);
+    await dlg.locator('#validate-btn').waitFor();
+    await dlg.locator('#detail-why').fill('Leur produit sert les équipes terrain.');
+    await dlg.locator('#why-send').click();
+    await dlg.locator('#form-why .req-done').waitFor();
+    assert.equal((await dlg.locator('#validate-box').innerText()).trim(), LETTER_WAIT);
+    assert.equal(await dlg.locator('#validate-btn').count(), 0);
+    assert.deepEqual(r.errors, []);
+  } finally { await r.close(); }
+});
+
+test('Candidatures: « Validée » only while the application is (and stays) Evaluated', async () => {
+  const docs = withDossier(1, { validated_at: VALIDATED_AT }, { status: 'Applied', applied_on: '2026-11-27' });
+  const p = await open({ docs });
+  try {
+    await go(p, 'candidatures');
+    assert.equal((await p.page.locator('#app-list [data-num="1"] .dossier-badge').innerText()).trim(), 'Prête');
+  } finally { await p.close(); }
+  const pending = { ...withDossier(1, { validated_at: VALIDATED_AT }), 'requests/r-st': { type: 'status', ref: 1, from_status: 'Evaluated', to_status: 'Applied', created_at: '2026-11-27T08:00:00Z', state: 'pending' } };
+  const q = await open({ docs: pending });
+  try {
+    await go(q, 'candidatures');
+    assert.equal((await q.page.locator('#app-list [data-num="1"] .dossier-badge').innerText()).trim(), 'Prête');
+  } finally { await q.close(); }
+});
+
+test('Accueil « À envoyer »: a pending valider with a malformed created_at counts as validated, at an unknown date, after the dated ones', async () => {
+  const docs = structuredClone(DOCS);
+  patchApp(docs, 3, { status: 'Evaluated', applied_on: null, dossier: { ...dossierOf(1), prepared_at: '2026-11-18T07:50:00Z' } });
+  patchApp(docs, 6, { status: 'Evaluated', applied_on: null, dossier: { ...dossierOf(1), prepared_at: '2026-11-25T07:50:00Z', validated_at: VALIDATED_AT } });
+  docs['requests/r-odd'] = { type: 'valider', ref: 3, prepared_at: '2026-11-18T07:50:00Z', created_at: 'pas une date', state: 'pending' };
+  const p = await open({ docs });
+  try {
+    await go(p, 'accueil');
+    await p.page.locator('#to-send').waitFor();
+    const view = () => p.page.locator('#to-send [data-send]').evaluateAll((l) => l.map((r) => `${r.dataset.send}:${r.querySelector('.send-flag')?.textContent.trim()}`));
+    assert.deepEqual(await view(), ['6:validé', '3:validé', '1:à valider']);
+    // the row order is stable: a later repaint (clock moved) gives the same list
+    const html = await p.page.locator('#to-send').innerHTML();
+    await p.page.waitForTimeout(1100);
+    await p.page.evaluate(() => CapData.requestNote(5, 'Rien'));
+    await p.page.waitForTimeout(150);
+    assert.equal(await p.page.locator('#to-send').innerHTML(), html);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });

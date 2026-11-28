@@ -3,7 +3,8 @@
 // See extensions/docs/plans/2026-11-27-agents.md, "Contrats de fichiers", for the Dossier shape.
 // setWhy, addRetouche, setValidated and clearValidated change the store in memory; only writeDossiers touches the disk.
 // validated_at (optional, ISO or null): the candidate validated this ready dossier for sending (« Valider pour envoi »).
-// A dossier sent back to a_refaire (addRetouche) or prepared again (the Expert writes validated_at: null) loses it.
+// A dossier sent back to a_refaire (addRetouche), prepared again or given its letter (the Expert writes
+// validated_at: null) loses it.
 import { readFileSync, writeFileSync, renameSync, mkdirSync, rmSync } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -15,6 +16,7 @@ const STATES = new Set(['pret', 'a_verifier', 'a_refaire']);
 const LETTER_STATES = new Set(['a_completer', 'prete']);
 const NO_DOSSIER = 'no dossier for this application';
 const NOT_READY = 'dossier not ready';
+const CHANGED = 'dossier changed since you looked at it';
 const CONTROL = /\p{Cc}/u;
 const ISO = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/;
 
@@ -135,14 +137,16 @@ export function addRetouche(store, num, text, at) {
 }
 
 /**
- * « Valider pour envoi »: sets validated_at, only on a dossier in state pret. A dossier already validated keeps its
- * first date (postule takes the validated dossiers oldest validated_at first).
+ * « Valider pour envoi »: sets validated_at, only on a dossier in state pret whose prepared_at is still `preparedAt`,
+ * the version the candidate reviewed (a dossier prepared again since is refused). A dossier already validated keeps
+ * its first date (postule takes the validated dossiers oldest validated_at first).
  */
-export function setValidated(store, num, at) {
+export function setValidated(store, num, at, preparedAt) {
   const d = dossierFor(store, num);
   if (!d) return { ok: false, reason: NO_DOSSIER };
   if (!isIso(at)) return { ok: false, reason: 'at must be an ISO date' };
   if (d.state !== 'pret') return { ok: false, reason: NOT_READY };
+  if (preparedAt !== d.prepared_at) return { ok: false, reason: CHANGED };
   if (!isIso(d.validated_at)) d.validated_at = at;
   return { ok: true };
 }

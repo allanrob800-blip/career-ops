@@ -31,11 +31,12 @@ const MAX_OPS = 50; // db_write: 1 to 50 ops per call
 export const CANONICAL_STATUSES = ['Evaluated', 'Speculative', 'Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected', 'Discarded', 'SKIP'];
 const CONTROL_CHARS = /[\u0000-\u001F\u007F]/;
 // Request types that change a dossier: type → how dossiers.mjs applies the request data to the store.
-// why / retouche carry a text; valider (« Valider pour envoi », at = created_at) and devalider carry none.
+// why / retouche carry a text; valider (« Valider pour envoi », at = created_at) carries the prepared_at of the dossier
+// the page showed (refused when the dossier was prepared again since); devalider carries nothing.
 const DOSSIER_UPDATES = {
   why: (store, d) => setWhy(store, d.ref, d.text, d.created_at),
   retouche: (store, d) => addRetouche(store, d.ref, d.text, d.created_at),
-  valider: (store, d) => setValidated(store, d.ref, d.created_at),
+  valider: (store, d) => setValidated(store, d.ref, d.created_at, d.prepared_at),
   devalider: (store, d) => clearValidated(store, d.ref),
 };
 const TEXT_TYPES = new Set(['why', 'retouche']);
@@ -65,8 +66,12 @@ export function validate(data) {
     if (typeof data.text !== 'string') return 'text must be a string';
     if (CONTROL_CHARS.test(data.text)) return 'text contains control characters (line breaks included)';
     if (normalizeText(data.text) === null) return 'text must be 1 to 500 characters with no control character';
+  } else if (data.type === 'valider') {
+    if (typeof data.prepared_at !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(data.prepared_at) || Number.isNaN(Date.parse(data.prepared_at))) {
+      return 'prepared_at must be the ISO date of the dossier the page showed';
+    }
   } else if (isDossierType(data.type)) {
-    // valider / devalider: no text to check
+    // devalider: nothing more to check
   } else if (data.type === 'status') {
     if (!CANONICAL_STATUSES.includes(data.to_status)) return 'to_status is not a canonical status';
     if (!CANONICAL_STATUSES.includes(data.from_status)) {

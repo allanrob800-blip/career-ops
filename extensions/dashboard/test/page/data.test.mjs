@@ -414,7 +414,7 @@ test('created_at is strictly increasing within the page, even in the same millis
 });
 
 // ---- « Valider pour envoi »: valider / devalider requests ----
-test('requestValidate / requestUnvalidate write {type, ref, created_at, state} (no text); pendingValidation follows the latest', async () => {
+test('requestValidate / requestUnvalidate write {type, ref, (prepared_at,) created_at, state} (no text); pendingValidation follows the latest', async () => {
   const p = await open({ ...withApps(APPS),
     'requests/old-v': { type: 'valider', ref: 4, created_at: '2026-11-25T08:00:00Z', state: 'pending' },
     'requests/done-u': { type: 'devalider', ref: 5, created_at: '2026-11-25T09:00:00Z', state: 'applied', applied_at: '2026-11-25T10:00:00Z' },
@@ -422,6 +422,7 @@ test('requestValidate / requestUnvalidate write {type, ref, created_at, state} (
   try {
     await settle(p);
     const out = await p.page.evaluate(async () => {
+      const PREP = '2026-11-26T07:55:00Z';
       const RealDate = Date;
       const FIXED = RealDate.parse('2026-11-27T10:00:00.000Z');
       class Frozen extends RealDate {
@@ -432,7 +433,7 @@ test('requestValidate / requestUnvalidate write {type, ref, created_at, state} (
       // right after the writes, before the listener delivers: pendingValidation already sees the page's own requests
       let during;
       try {
-        await Promise.all([CapData.requestValidate(3), CapData.requestUnvalidate(3), CapData.requestValidate(3)]);
+        await Promise.all([CapData.requestValidate(3, PREP), CapData.requestUnvalidate(3), CapData.requestValidate(3, PREP)]);
         during = CapData.pendingValidation(3);
       } finally { globalThis.Date = RealDate; }
       const reqs = (await (await claude.use('db')).collection('requests').get()).docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -441,9 +442,10 @@ test('requestValidate / requestUnvalidate write {type, ref, created_at, state} (
     const mine = out.reqs.filter((r) => r.ref === 3).sort((a, b) => a.created_at.localeCompare(b.created_at));
     assert.deepEqual(mine.map((r) => r.type), ['valider', 'devalider', 'valider']);
     for (const r of mine) {
-      assert.deepEqual(Object.keys(r).sort(), ['created_at', 'id', 'ref', 'state', 'type']);
+      assert.deepEqual(Object.keys(r).sort(), r.type === 'valider' ? ['created_at', 'id', 'prepared_at', 'ref', 'state', 'type'] : ['created_at', 'id', 'ref', 'state', 'type']);
       assert.equal(r.state, 'pending');
     }
+    assert.equal(mine[0].prepared_at, '2026-11-26T07:55:00Z');
     assert.ok(mine[0].created_at < mine[1].created_at && mine[1].created_at < mine[2].created_at, 'strictly increasing created_at');
     assert.deepEqual(out.during, { type: 'valider', at: mine[2].created_at });
     assert.deepEqual(out.v3, { type: 'valider', at: mine[2].created_at });
@@ -452,12 +454,14 @@ test('requestValidate / requestUnvalidate write {type, ref, created_at, state} (
     assert.equal(out.v9, null);
     const bad = await p.page.evaluate(async () => {
       const out = [];
-      for (const f of [() => CapData.requestValidate(0), () => CapData.requestValidate('3'), () => CapData.requestUnvalidate(1.5), () => CapData.requestUnvalidate(null)]) {
+      const P = '2026-11-26T07:55:00Z';
+      for (const f of [() => CapData.requestValidate(0, P), () => CapData.requestValidate('3', P), () => CapData.requestValidate(3), () => CapData.requestValidate(3, 'hier'),
+        () => CapData.requestUnvalidate(1.5), () => CapData.requestUnvalidate(null)]) {
         try { await f(); out.push('ok'); } catch (e) { out.push(e instanceof Error ? 'error' : 'other'); }
       }
       return out;
     });
-    assert.deepEqual(bad, Array(4).fill('error'));
+    assert.deepEqual(bad, Array(6).fill('error'));
     await settle(p);
     assert.deepEqual((await last(p)).pending.filter((r) => r.ref === 3).map((r) => r.type), ['valider', 'devalider', 'valider']);
   } finally { await p.close(); }

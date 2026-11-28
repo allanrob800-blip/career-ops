@@ -41,22 +41,24 @@
   // The status a row will have once the pending requests are applied (CapData), else its status in the snapshot.
   const expected = (num, fallback) => (globalThis.CapData && CapData.expectedStatus(num)) || fallback;
 
-  // When the candidate validated the dossier for sending (« Valider pour envoi »): the latest pending valider /
-  // devalider request of the row decides (this page's own included), else the snapshot's validated_at. A time in ms, or null.
-  function validatedAt(a) {
+  // Whether the candidate validated the dossier for sending (« Valider pour envoi »): the latest pending valider /
+  // devalider request of the row decides (this page's own included), else the snapshot's validated_at.
+  // {on, t}: t is the validation time in ms, or null when its date is unknown (a malformed created_at).
+  function validation(a) {
     const p = globalThis.CapData && CapData.pendingValidation ? CapData.pendingValidation(a.num) : null;
-    const iso = p ? (p.type === 'valider' ? p.at : null) : a.dossier.validated_at;
-    if (typeof iso !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(iso)) return p && p.type === 'valider' ? Date.now() : null;
-    const t = Date.parse(iso);
-    return Number.isNaN(t) ? null : t;
+    if (p && p.type !== 'valider') return { on: false, t: null };
+    const iso = p ? p.at : a.dossier.validated_at;
+    const t = typeof iso === 'string' && /^\d{4}-\d{2}-\d{2}/.test(iso) ? Date.parse(iso) : NaN;
+    if (!p && Number.isNaN(t)) return { on: false, t: null }; // the snapshot gives an ISO date or nothing
+    return { on: true, t: Number.isNaN(t) ? null : t };
   }
 
   // « À envoyer »: the applications whose dossier is ready and that are not sent (nor closed, nor asked to be): the
-  // validated ones first (oldest validation first, the order « postule » follows), then the others, oldest prepared
-  // first. A dossier with a retouche asked for (in the snapshot, or a request still pending) is not ready.
+  // validated ones first (oldest validation first, the order « postule » follows; an unknown date after them), then the
+  // others, oldest prepared first. A dossier with a retouche asked for (in the snapshot, or a request still pending) is not ready.
   function toSend(apps, pending) {
     const at = (a) => { const t = Date.parse(a.dossier.prepared_at); return Number.isNaN(t) ? Infinity : t; };
-    const val = (a) => { const v = validatedAt(a); return v === null ? Infinity : v; };
+    const val = (a) => { const v = validation(a); return !v.on ? Infinity : v.t === null ? Number.MAX_VALUE : v.t; };
     const retouche = new Set((Array.isArray(pending) ? pending : []).filter((p) => p.type === 'retouche' && p.state === 'pending').map((p) => p.ref));
     return apps.filter((a) => {
       if (!isObj(a) || !Number.isInteger(a.num) || !isObj(a.dossier) || a.dossier.state !== 'pret') return false;
@@ -88,7 +90,7 @@
       const t = Date.parse(a.dossier.prepared_at);
       const when = Number.isNaN(t) ? '' : ` · prêt le ${CapUI.fmtDay(parisDay.format(new Date(t)))}`;
       const letter = a.dossier.letter_state === 'a_completer' ? '<span class="send-note">lettre à compléter</span>' : '';
-      const flag = validatedAt(a) !== null ? '<span class="send-flag is-ok">validé</span>' : '<span class="send-flag">à valider</span>';
+      const flag = validation(a).on ? '<span class="send-flag is-ok">validé</span>' : '<span class="send-flag">à valider</span>';
       return `<li class="todo-item" data-send="${esc(a.num)}"><span class="todo-ico">${CapUI.ICON.send}</span>
         <button type="button" class="todo-link" data-open="${esc(a.num)}"><span><strong>${esc(txt(a.company) || 'Entreprise non précisée')}</strong></span>
           <span class="todo-sub">${esc(txt(a.role))}${esc(when)}</span>${flag}${letter}</button></li>`;
@@ -224,7 +226,7 @@
     // both lists also depend on the handled/ store and on requests written here (CapData), not only on `state`
     const lists = { send: toSend(apps, state.pending), confirm: toConfirm(snap) };
     const sig = JSON.stringify([snap.generation, state.pending.map((p) => p.id + p.state), state.prefs.weekly_goal, outlookSig(ctx.outlook), today, state.stale, h1 && h1.textContent,
-      lists.send.map((a) => [a.num, validatedAt(a)]), lists.confirm.map((p) => p.id)]);
+      lists.send.map((a) => { const v = validation(a); return [a.num, v.on, v.t]; }), lists.confirm.map((p) => p.id)]);
     CapUI.rebuild(root, 'accueil', sig, () => paint(root, state, ctx, today, lists));
   }
 

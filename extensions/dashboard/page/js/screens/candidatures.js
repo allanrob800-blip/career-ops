@@ -56,6 +56,7 @@
       state: d.state,
       letter_state: d.letter_state, has_why: d.has_why === true,
       retouche_pending: d.retouche_pending === true,
+      prepared_at: isoStamp(d.prepared_at),
       validated_at: d.state === 'pret' ? isoStamp(d.validated_at) : null,
       message: txt(d.message),
       check_reasons: d.state === 'a_verifier' ? texts(d.check_reasons) : [],
@@ -75,20 +76,26 @@
     if (p) return p.type === 'valider' ? { on: true, at: isoStamp(p.at) } : { on: false, at: null };
     return { on: !!d.validated_at, at: d.validated_at };
   }
-  // The dossier badge; a ready dossier the candidate validated says « Validée ».
-  function dossierBadge(d, num) {
+  // The status the row will have once the pending requests are applied, else its snapshot status.
+  const expectedOf = (a) => (globalThis.CapData && CapData.expectedStatus && CapData.expectedStatus(a.num)) || a.status;
+  // The dossier badge; a ready dossier the candidate validated, of an application still Evaluated, says « Validée ».
+  function dossierBadge(d, a) {
     if (!d) return '';
-    const [label, cls] = d.state === 'pret' && num != null && validationOf(num, d).on ? ['Validée', 'badge-good'] : DOSSIER_STATES[d.state];
+    const [label, cls] = d.state === 'pret' && a && expectedOf(a) === 'Evaluated' && validationOf(a.num, d).on ? ['Validée', 'badge-good'] : DOSSIER_STATES[d.state];
     return `<span class="badge ${cls} dossier-badge">${CapUI.esc(label)}</span>`;
   }
-  // The block is offered only for a ready dossier, with no retouche asked for (snapshot or pending request), of an
-  // application that is (and will stay, given the pending requests) Evaluated.
+  // The block is offered only for a ready dossier (with its prepared_at, sent with the request), with no retouche asked
+  // for (snapshot or pending request), of an application that is (and will stay, given the pending requests) Evaluated.
   function canValidate(a, d, state) {
-    if (d.state !== 'pret' || d.retouche_pending) return false;
+    if (d.state !== 'pret' || d.retouche_pending || !d.prepared_at) return false;
     if (pendingFor(state, a.num).some((p) => p.type === 'retouche' && p.state === 'pending')) return false;
-    const st = (globalThis.CapData && CapData.expectedStatus && CapData.expectedStatus(a.num)) || a.status;
-    return st === 'Evaluated';
+    return expectedOf(a) === 'Evaluated';
   }
+  // The letter is being written (the why is given, the letter is not ready yet): writing it clears any validation, so
+  // the candidate validates after reading it.
+  const letterPending = (a, d, state) => d.letter_state === 'a_completer'
+    && (d.has_why || pendingFor(state, a.num).some((p) => p.type === 'why' && p.state === 'pending'));
+  const LETTER_WAIT = '<p class="muted small validate-wait">La lettre est en cours d\'écriture : vous pourrez valider après l\'avoir relue.</p>';
   function validateHtml(v) {
     const { esc } = CapUI;
     if (v.on) {
@@ -116,7 +123,7 @@
     const { esc } = CapUI;
     return `<tr data-num="${esc(a.num)}">
       <td data-l="N°" class="num">${esc(a.num)}</td>
-      <td data-l="Entreprise" class="cell-co"><button type="button" class="row-open">${esc(a.company)}</button>${cvMark(a)}${dossierBadge(dossierOf(a), a.num)}<div class="row-pending">${pendingHtml(pendingFor(state, a.num))}</div></td>
+      <td data-l="Entreprise" class="cell-co"><button type="button" class="row-open">${esc(a.company)}</button>${cvMark(a)}${dossierBadge(dossierOf(a), a)}<div class="row-pending">${pendingHtml(pendingFor(state, a.num))}</div></td>
       <td data-l="Poste">${esc(a.role)}</td>
       <td data-l="Note" class="num">${a.score != null ? esc(CapUI.fmtNum(a.score)) : '—'}</td>
       <td data-l="Statut">${statusChip(a.status)}</td>
@@ -129,7 +136,7 @@
     const cols = CapUI.STATUSES.map((s) => [s, list.filter((a) => a.status === s)]).filter(([, l]) => l.length);
     return `<div class="kanban scroll">${cols.map(([s, l]) => `<section class="kcol" aria-label="${esc(CapUI.statusLabel(s))}">
       <h3 class="kcol-head">${statusChip(s)}<span class="count">${esc(l.length)}</span></h3>
-      ${l.map((a) => `<article class="card glass kcard" data-num="${esc(a.num)}"><button type="button" class="row-open">${esc(a.company)}</button>${cvMark(a)}${dossierBadge(dossierOf(a), a.num)}
+      ${l.map((a) => `<article class="card glass kcard" data-num="${esc(a.num)}"><button type="button" class="row-open">${esc(a.company)}</button>${cvMark(a)}${dossierBadge(dossierOf(a), a)}
         <p class="kcard-role">${esc(a.role)}</p><p class="kcard-meta">${a.score != null ? `${esc(CapUI.fmtNum(a.score))}/5` : ''}${CapUI.isoDay(a.next_followup) ? ` · relance ${esc(CapUI.fmtDay(a.next_followup))}` : ''}</p>
         <div class="row-pending">${pendingHtml(pendingFor(state, a.num))}</div></article>`).join('')}</section>`).join('')}</div>`;
   }
@@ -186,7 +193,7 @@
     const askWhy = d.letter_state === 'a_completer' && !d.has_why;
     const WHY_DONE = '<p class="req-done" role="status">Envoyé. Claude écrira la lettre à la prochaine session.</p>';
     return `<section class="cv-space" aria-labelledby="cv-space-title">
-      <div class="cv-space-head"><h3 class="sub-title" id="cv-space-title">Espace CV</h3>${dossierBadge(d, a.num)}</div>
+      <div class="cv-space-head"><h3 class="sub-title" id="cv-space-title">Espace CV</h3>${dossierBadge(d, a)}</div>
       ${d.check_reasons.length ? `<ul class="check-reasons small">${d.check_reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
       ${d.strategy ? strategyHtml(d.strategy) : ''}
       ${viewers ? `<div class="detail-links cv-viewers">${viewers}</div>` : ''}
@@ -200,7 +207,7 @@
         <div class="req-row"><span class="muted small">Claude s'en sert pour écrire la lettre.</span>
           <button type="submit" class="btn btn-acc" id="why-send">Envoyer</button></div>
         <p class="req-err" id="err-why" role="alert" hidden></p></form>`) : ''}
-      ${canValidate(a, d, state) ? `<div class="req validate" id="validate-box" aria-live="polite">${validateHtml(validationOf(a.num, d))}</div>` : ''}
+      ${canValidate(a, d, state) ? `<div class="req validate" id="validate-box" aria-live="polite">${letterPending(a, d, state) ? LETTER_WAIT : validateHtml(validationOf(a.num, d))}</div>` : ''}
       <form class="req" id="form-retouche" novalidate>
         <label for="detail-retouche">Demander une retouche</label>
         <textarea id="detail-retouche" rows="3" maxlength="500" placeholder="Ex. : mettre le projet le plus récent en avant"></textarea>
@@ -336,7 +343,11 @@
         });
       });
     };
-    textForm(space.querySelector('#form-why'), '#detail-why', '#err-why', CapData.requestWhy, 'Envoyé. Claude écrira la lettre à la prochaine session.');
+    // once the why is sent, the letter is on its way: « Valider pour envoi » waits for it
+    textForm(space.querySelector('#form-why'), '#detail-why', '#err-why', (...args) => CapData.requestWhy(...args).then(() => {
+      const box = space.querySelector('#validate-box');
+      if (box) box.innerHTML = LETTER_WAIT;
+    }), 'Envoyé. Claude écrira la lettre à la prochaine session.');
     // a retouche asked for sends the dossier back to a_refaire: it can no longer be validated as it is
     textForm(space.querySelector('#form-retouche'), '#detail-retouche', '#err-retouche', (...args) => CapData.requestRetouche(...args).then(() => {
       const box = space.querySelector('#validate-box');
@@ -354,10 +365,10 @@
         inFlight(btn, async () => {
           showErr('#err-validate', '');
           try {
-            await (on ? CapData.requestValidate(num) : CapData.requestUnvalidate(num));
+            await (on ? CapData.requestValidate(num, d.prepared_at) : CapData.requestUnvalidate(num));
             vbox.innerHTML = validateHtml(validationOf(num, d));
             const badge = space.querySelector('.cv-space-head .dossier-badge');
-            if (badge) badge.outerHTML = dossierBadge(d, num);
+            if (badge) badge.outerHTML = dossierBadge(d, a);
             vbox.querySelector('button').focus();
           } catch (ex) { showErr('#err-validate', (ex && ex.message) || 'La demande n\'a pas pu être enregistrée.'); }
         });

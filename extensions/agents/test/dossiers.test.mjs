@@ -197,15 +197,15 @@ test('validateDossier: validated_at may be absent, null or an ISO date', () => {
 test('setValidated on a ready dossier sets validated_at, nothing else', () => {
   const store = storeWith();
   const before = structuredClone(store.dossiers['3']);
-  assert.deepEqual(setValidated(store, 3, AT), { ok: true });
+  assert.deepEqual(setValidated(store, 3, AT, '2026-11-26T07:55:00Z'), { ok: true });
   assert.deepEqual(store.dossiers['3'], { ...before, validated_at: AT });
   assert.equal(validateDossier(store.dossiers['3']), null);
-  assert.deepEqual(setValidated(store, '3', AT), { ok: true }, 'the number as a string key too');
+  assert.deepEqual(setValidated(store, '3', AT, '2026-11-26T07:55:00Z'), { ok: true }, 'the number as a string key too');
 });
 
 test('setValidated on an already validated dossier keeps the first date', () => {
   const store = storeWith(dossier({ validated_at: '2026-11-26T09:00:00Z' }));
-  assert.deepEqual(setValidated(store, 3, AT), { ok: true });
+  assert.deepEqual(setValidated(store, 3, AT, '2026-11-26T07:55:00Z'), { ok: true });
   assert.equal(store.dossiers['3'].validated_at, '2026-11-26T09:00:00Z');
 });
 
@@ -213,15 +213,15 @@ test('setValidated refuses a dossier that is not ready, an unknown number or a b
   for (const state of ['a_verifier', 'a_refaire']) {
     const store = storeWith(dossier({ state }));
     const before = structuredClone(store);
-    assert.deepEqual(setValidated(store, 3, AT), { ok: false, reason: 'dossier not ready' });
+    assert.deepEqual(setValidated(store, 3, AT, '2026-11-26T07:55:00Z'), { ok: false, reason: 'dossier not ready' });
     assert.deepEqual(store, before);
   }
   const store = storeWith();
   const before = structuredClone(store);
-  assert.deepEqual(setValidated(store, 99, AT), { ok: false, reason: 'no dossier for this application' });
-  assert.deepEqual(setValidated(store, 'abc', AT), { ok: false, reason: 'no dossier for this application' });
-  assert.equal(setValidated(store, 3, 'hier').ok, false);
-  assert.equal(setValidated(store, 3, null).ok, false);
+  assert.deepEqual(setValidated(store, 99, AT, '2026-11-26T07:55:00Z'), { ok: false, reason: 'no dossier for this application' });
+  assert.deepEqual(setValidated(store, 'abc', AT, '2026-11-26T07:55:00Z'), { ok: false, reason: 'no dossier for this application' });
+  assert.equal(setValidated(store, 3, 'hier', '2026-11-26T07:55:00Z').ok, false);
+  assert.equal(setValidated(store, 3, null, '2026-11-26T07:55:00Z').ok, false);
   assert.deepEqual(store, before);
 });
 
@@ -251,4 +251,12 @@ test('addRetouche drops the validation: a dossier sent back to a_refaire must be
   const kept = storeWith(dossier({ validated_at: AT }));
   assert.equal(addRetouche(kept, 3, '   ', AT).ok, false);
   assert.equal(kept.dossiers['3'].validated_at, AT);
+});
+
+test('setValidated refuses a dossier prepared again since the page showed it (prepared_at differs, or missing)', () => {
+  const store = storeWith();
+  const before = structuredClone(store);
+  assert.deepEqual(setValidated(store, 3, AT, '2026-11-20T07:55:00Z'), { ok: false, reason: 'dossier changed since you looked at it' });
+  assert.deepEqual(setValidated(store, 3, AT), { ok: false, reason: 'dossier changed since you looked at it' });
+  assert.deepEqual(store, before);
 });

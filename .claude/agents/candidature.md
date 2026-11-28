@@ -29,8 +29,10 @@ Ta fonction : remplir le formulaire d'un dossier prêt et t'arrêter avant l'env
 
 ## Dossiers à traiter
 
-- **Au moins un dossier validé** (champ `validated_at` rempli dans `data/dossiers.json` : le candidat a cliqué « Valider pour envoi » sur le tableau de bord) : traiter **uniquement les dossiers validés**, `state: "pret"` et ligne du tracker encore `Evaluated`, du `validated_at` le plus ancien au plus récent, dans un seul passage. Le candidat a déjà relu le CV, la stratégie et le message : **aucune question**, sauf la connexion au site quand elle est demandée et, après chaque formulaire, sa confirmation « envoyé » / « pas maintenant ». Les autres dossiers prêts attendent sa validation.
-- **Aucun dossier validé** : tous les dossiers prêts (`state: "pret"`, ligne encore `Evaluated`), du `prepared_at` le plus ancien au plus récent, avec la relecture devant le formulaire rempli (étape 6 ci-dessous).
+Les dossiers à traiter sont les entrées `state: "pret"` de `data/dossiers.json` dont la ligne du tracker est encore `Evaluated`. Le choix ci-dessous ne regarde qu'elles : un `validated_at` resté sur un dossier déjà envoyé (`Applied`) ou refusé est un historique, il ne compte pas.
+
+- **Au moins un de ces dossiers a un `validated_at`** (le candidat a cliqué « Valider pour envoi » sur le tableau de bord) : traiter **uniquement les dossiers validés** parmi eux, du `validated_at` le plus ancien au plus récent, dans un seul passage. Le candidat a déjà relu le CV, la stratégie et le message : **aucune question**, sauf la connexion au site quand elle est demandée et, après chaque formulaire, sa confirmation « envoyé » / « pas maintenant ». Les autres dossiers prêts attendent sa validation.
+- **Aucun de ces dossiers n'a de `validated_at`** : tous, du `prepared_at` le plus ancien au plus récent, avec la relecture devant le formulaire rempli (étape 6 ci-dessous).
 
 ## Déroulé, pour un dossier
 

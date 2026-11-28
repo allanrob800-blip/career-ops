@@ -399,7 +399,9 @@ test('a throwing dossier writer rejects the why / retouche results; status resul
 });
 
 // ---- valider / devalider: « Valider pour envoi » and its undo, in the dossier store only ----
-const valider = (id, ref, extra = {}) => req(id, { type: 'valider', ref, ...extra });
+// prepared_at: the dossier the page showed (the fixture's, unless the test says otherwise)
+const PREPARED = { 1: '2026-11-21T07:52:00Z', 6: '2026-11-19T07:55:00Z' };
+const valider = (id, ref, extra = {}) => req(id, { type: 'valider', ref, prepared_at: PREPARED[ref] ?? '2026-11-21T07:52:00Z', ...extra });
 const devalider = (id, ref, extra = {}) => req(id, { type: 'devalider', ref, ...extra });
 
 test('a valider request sets validated_at = created_at on a ready dossier, without set-status', () => {
@@ -420,11 +422,15 @@ test('a valider request sets validated_at = created_at on a ready dossier, witho
 
 test('a valider request is refused for a dossier that is not ready, or an application without a dossier', () => {
   const before = readFileSync(dossiersFile(), 'utf8');
-  const { results } = run([valider('nr', 6), valider('nd', 2), valider('bad', 0), req('typ', { type: 'Valider', ref: 1 })]);
+  const { results } = run([valider('nr', 6), valider('nd', 2), valider('bad', 0), req('typ', { type: 'Valider', ref: 1 }),
+    valider('stale', 1, { prepared_at: '2026-11-20T07:52:00Z' }), valider('nop', 1, { prepared_at: undefined }), valider('np2', 1, { prepared_at: 'hier' })]);
   assert.deepEqual(results.map((r) => [r.id, r.state, r.reason]), [
     ['bad', 'rejected', 'ref must be a positive integer'],
     ['nd', 'rejected', 'no dossier for this application'],
+    ['nop', 'rejected', 'prepared_at must be the ISO date of the dossier the page showed'],
+    ['np2', 'rejected', 'prepared_at must be the ISO date of the dossier the page showed'],
     ['nr', 'rejected', 'dossier not ready'],
+    ['stale', 'rejected', 'dossier changed since you looked at it'],
     ['typ', 'rejected', 'unknown request type'],
   ]);
   assert.equal(readFileSync(dossiersFile(), 'utf8'), before);
@@ -469,15 +475,19 @@ test('--dry-run: valider / devalider give would_apply and write nothing', () => 
 // state: 'pending'}, no text), read back through db_query.
 test('contract: the valider / devalider bodies CapData.requestValidate / requestUnvalidate write are accepted by apply-requests', async () => {
   const written = await pageBodies(async (CapData) => {
-    await CapData.requestValidate(1);
+    await CapData.requestValidate(1, '2026-11-21T07:52:00Z');
     await CapData.requestUnvalidate(1);
-    await CapData.requestValidate(1);
+    await CapData.requestValidate(1, '2026-11-21T07:52:00Z');
+    await CapData.requestValidate(1, '2026-11-20T07:00:00Z'); // the page showed an older version of the dossier
   });
-  assert.deepEqual(written.map((w) => w.body.type), ['valider', 'devalider', 'valider']);
-  for (const w of written) assert.deepEqual(Object.keys(w.body).sort(), ['created_at', 'ref', 'state', 'type']);
+  assert.deepEqual(written.map((w) => w.body.type), ['valider', 'devalider', 'valider', 'valider']);
+  assert.deepEqual(Object.keys(written[0].body).sort(), ['created_at', 'prepared_at', 'ref', 'state', 'type']);
+  assert.deepEqual(Object.keys(written[1].body).sort(), ['created_at', 'ref', 'state', 'type']);
+  assert.equal(written[0].body.prepared_at, '2026-11-21T07:52:00Z');
   const stamps = written.map((w) => w.body.created_at);
-  assert.ok(stamps[0] < stamps[1] && stamps[1] < stamps[2], `strictly increasing created_at: ${stamps}`);
+  assert.ok(stamps[0] < stamps[1] && stamps[1] < stamps[2] && stamps[2] < stamps[3], `strictly increasing created_at: ${stamps}`);
   const res = run(lines(written.map((w) => ({ id: w.id, data: w.body }))));
-  assert.deepEqual(res.results.map((r) => [r.id, r.state]), written.map((w) => [w.id, 'applied']), JSON.stringify(res.results));
+  assert.deepEqual(res.results.map((r) => [r.id, r.state, r.reason]), [...written.slice(0, 3).map((w) => [w.id, 'applied', null]),
+    [written[3].id, 'rejected', 'dossier changed since you looked at it']], JSON.stringify(res.results));
   assert.equal(readStore().dossiers['1'].validated_at, stamps[2]);
 });

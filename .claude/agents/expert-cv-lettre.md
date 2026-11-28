@@ -63,7 +63,7 @@ Matière autorisée pour la lettre : la réponse du candidat à « Pourquoi cett
 2. Rédiger selon `modes/_custom.md` (longueur, aucune phrase reprise de l'annonce, écarts traités honnêtement) et l'angle `lettre_angle`.
 3. Passer le validateur de faits puis générer le PDF comme à l'étape 9 de `cover`, avec `letter.why` recopié tel quel dans `user_inputs`. Un verdict `block` arrête la lettre : la laisser `a_completer` et dire pourquoi.
 4. `node extensions/agents/render-pages.mjs --pdf <lettre.pdf> --out <dossier temporaire>`.
-5. Mettre à jour le dossier : `letter.state` = `prete`, `letter.pdf` = le chemin du PDF, les autres champs inchangés.
+5. Mettre à jour le dossier : `letter.state` = `prete`, `letter.pdf` = le chemin du PDF, `validated_at` : `null` (comme pour un dossier refait : le candidat relit la lettre puis valide de nouveau), les autres champs inchangés.
 
 ## Compte rendu au chef d'orchestre
 

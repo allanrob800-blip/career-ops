@@ -286,13 +286,19 @@
   const requestRetouche = (ref, raw) => requestText('retouche', ref, raw);
 
   // « Valider pour envoi » (valider) and « Annuler la validation » (devalider): no text; Claude sets or clears the
-  // dossier's validated_at (refused when the dossier is not ready).
-  function requestValidation(type, ref) {
-    try { checkRef(ref); } catch (e) { return Promise.reject(e); }
-    return getDb().then((d) => writeRequest(d, { type, ref, created_at: stamp(), state: 'pending' }));
+  // dossier's validated_at. valider carries the prepared_at of the dossier shown on the page: Claude refuses it when
+  // the dossier is not ready or was prepared again since.
+  function requestValidate(ref, prepared_at) {
+    try {
+      checkRef(ref);
+      if (typeof prepared_at !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(prepared_at) || Number.isNaN(Date.parse(prepared_at))) throw new Error('Dossier sans date de préparation');
+    } catch (e) { return Promise.reject(e); }
+    return getDb().then((d) => writeRequest(d, { type: 'valider', ref, prepared_at, created_at: stamp(), state: 'pending' }));
   }
-  const requestValidate = (ref) => requestValidation('valider', ref);
-  const requestUnvalidate = (ref) => requestValidation('devalider', ref);
+  function requestUnvalidate(ref) {
+    try { checkRef(ref); } catch (e) { return Promise.reject(e); }
+    return getDb().then((d) => writeRequest(d, { type: 'devalider', ref, created_at: stamp(), state: 'pending' }));
+  }
 
   // The latest still-pending valider / devalider request of a row, this page's own included: 'valider' (with its
   // created_at), 'devalider', or null when nothing is asked.

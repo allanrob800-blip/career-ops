@@ -47,10 +47,15 @@ const SPECIFIC = {
     'republication de #NNN', '`maxAge: 0`'],
   candidature: ["S'arrêter avant le bouton d'envoi", 'node apply-scope.mjs launch-options',
     // « Valider pour envoi »: the validated dossiers only, in one run, without questions; the candidate still clicks.
-    '`validated_at`', 'uniquement les dossiers validés', 'Remplissage sans blocage', '« envoyé » / « pas maintenant »',
+    '`validated_at`', 'uniquement les dossiers validés', 'Remplissage sans blocage',
+    // the « at least one validated » choice looks only at ready dossiers still Evaluated; validated_at stays as history
+    'Les dossiers à traiter sont les entrées `state: "pret"` de `data/dossiers.json` dont la ligne du tracker est encore `Evaluated`. Le choix ci-dessous ne regarde qu\'elles',
+    'Au moins un de ces dossiers a un `validated_at`', 'est un historique, il ne compte pas', '« envoyé » / « pas maintenant »',
     'node set-status.mjs --row <num> Applied --expect-status Evaluated', 'Ne jamais cliquer sur ce bouton'],
   // A dossier prepared again must be validated again by the candidate.
-  'expert-cv-lettre': ['check-strategy.mjs', 'deux essais au plus', 'a_verifier', LETTER_RULE, '`validated_at` : `null`'],
+  'expert-cv-lettre': ['check-strategy.mjs', 'deux essais au plus', 'a_verifier', LETTER_RULE, '`validated_at` : `null`',
+    // a letter written after the validation clears it too
+    '`letter.pdf` = le chemin du PDF, `validated_at` : `null`'],
   suivi: ['reply-watch', 'proposals.json', 'relances.json', 'lecture seule'],
   evaluateur: ['posting-guard.mjs', 'check-liveness.mjs', 'reserve-report-num.mjs', 'merge-tracker.mjs',
     "node capture-jd.mjs --find '<url>'", 'tu réutilises cette capture, sans relire la page',
@@ -126,7 +131,9 @@ test('README: agents table, file contracts, routine, postule, Mac install, updat
     // Cloud liveness facts and the republication flow.
     'lib/browser-launch.mjs', 'DNS resolution returned no addresses', 'republication de #NNN', 'doublon de #NNN',
     // « Valider pour envoi » (dossier contract and postule order).
-    '"validated_at": "ISO ou null"', 'uniquement les dossiers validés', '`validated_at` le plus ancien d\'abord']) {
+    '"validated_at": "ISO ou null"', 'uniquement les dossiers validés', '`validated_at` le plus ancien d\'abord',
+    'une lettre écrite par l\'Expert', 'dossier changed since you looked at it',
+    '4. Dossiers à traiter : les entrées `state: "pret"` de `data/dossiers.json` dont la ligne du tracker est encore `Evaluated`.']) {
     assert.ok(text.includes(s), `missing: ${s}`);
   }
   assert.doesNotMatch(text, EMAIL);

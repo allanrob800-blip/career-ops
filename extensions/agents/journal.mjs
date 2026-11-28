@@ -163,7 +163,12 @@ const printEntries = (entries) => {
 };
 
 if (isMainModule(import.meta.url)) {
-  const o = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (argv.includes('--help') || argv.includes('-h')) {
+    console.log(USAGE);
+    process.exit(0);
+  }
+  const o = parseArgs(argv);
   if (!o) {
     console.error(USAGE);
     process.exit(1);

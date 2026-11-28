@@ -125,3 +125,13 @@ test('CLI: usage error exits 1 and writes nothing', () => {
     assert.equal(existsSync(join(root, 'data', 'journal')), false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('CLI: --help and -h print the usage and exit 0, on both scripts', () => {
+  for (const cli of [CLI, 'extensions/agents/fiche-entreprise.mjs']) {
+    for (const flag of ['--help', '-h']) {
+      const r = spawnSync('node', [cli, flag], { cwd: REPO, encoding: 'utf8' });
+      assert.equal(r.status, 0, `${cli} ${flag}`);
+      assert.match(r.stdout, /^Usage:/m);
+    }
+  }
+});

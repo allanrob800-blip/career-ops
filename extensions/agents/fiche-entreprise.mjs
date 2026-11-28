@@ -8,12 +8,13 @@
 //   node extensions/agents/fiche-entreprise.mjs --company "<name>"
 //   node extensions/agents/fiche-entreprise.mjs --path "<name>"     (prints the sheet path, writes nothing)
 // A sheet whose content did not change is not rewritten.
-import { readFileSync, existsSync, readdirSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { getCareerOpsRoot, resolveTrackerPath } from '../../path-resolver.mjs';
 import { resolveColumns, parseTrackerRow, extractTrackerReportNumbers } from '../../tracker-parse.mjs';
 import { trackerStatusByNum } from '../../stats.mjs';
 import { isMainModule } from '../../lib/is-main-module.mjs';
+import { writeFileAtomic } from '../../tracker-utils.mjs';
 import { readDossiers } from './lib/dossiers.mjs';
 import { validateProposals, validateRelances } from './lib/suivi-files.mjs';
 import { companySlug, fold } from './lib/company.mjs';
@@ -142,9 +143,7 @@ function writeIfChanged(root, rel, text) {
   const abs = join(root, rel);
   if (read(abs) === text) return false;
   mkdirSync(join(root, FICHES_DIR), { recursive: true });
-  const tmp = `${abs}.tmp-${process.pid}`;
-  writeFileSync(tmp, text, 'utf8');
-  renameSync(tmp, abs);
+  writeFileAtomic(abs, text);
   return true;
 }
 
@@ -196,7 +195,12 @@ export function writeFiches(root, { only = null, today = parisStamp(new Date()).
 const USAGE = 'Usage: node extensions/agents/fiche-entreprise.mjs --all | --company "<name>" | --path "<name>"';
 
 if (isMainModule(import.meta.url)) {
-  const [flag, value, extra] = process.argv.slice(2);
+  const argv = process.argv.slice(2);
+  if (argv.includes('--help') || argv.includes('-h')) {
+    console.log(USAGE);
+    process.exit(0);
+  }
+  const [flag, value, extra] = argv;
   const named = (flag === '--company' || flag === '--path') && typeof value === 'string' && extra === undefined;
   if (!(flag === '--all' && value === undefined) && !named) {
     console.error(USAGE);

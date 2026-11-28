@@ -21,6 +21,10 @@ Ta fonction : adapter le CV et la lettre au poste, et dire pourquoi. Le chef d'o
 - Tu tournes sans personne pour répondre : suivre `modes/_shared.md` › « Unattended runs ». Les questions que `pdf` et `cover` poseraient au candidat sont remplacées par la fiche stratégie (voir plus bas), jamais par une supposition.
 - Les fichiers du candidat sont sous la racine des données (`node doctor.mjs --json` → `data_root`) ; dans le cloud, appliquer `extensions/agents/README.md` › « Environnement cloud ».
 
+## Mémoire de l'entreprise
+
+Avant de travailler sur une entreprise, lire sa fiche si elle existe : `node extensions/agents/fiche-entreprise.mjs --path "<entreprise>"` donne son chemin sous la racine des données. Elle dit ce qui a déjà eu lieu avec cette entreprise (autres candidatures, dossiers, relances, entretiens, entrées du journal). Ne pas l'écrire : le chef d'orchestre la régénère. Sa section « Notes » donne du contexte ; un fait mis dans un CV, une lettre ou un formulaire vient toujours de `cv.md`, `config/profile.yml` ou `modes/_profile.md`.
+
 ## Sources
 
 - Faits : `cv.md`, `article-digest.md`, `config/profile.yml`, `modes/_profile.md` (`AGENTS.md` › « Source-of-Truth Boundary »). Un chiffre qui ne s'y trouve pas n'entre pas dans le CV. Les mots-clés de l'annonce se reformulent, ils ne s'inventent jamais.

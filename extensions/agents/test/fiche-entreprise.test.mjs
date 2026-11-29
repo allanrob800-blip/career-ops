@@ -137,3 +137,27 @@ test('CLI: --path prints the sheet path without writing; --company writes one sh
     assert.equal(run([], root).status, 1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('an undisclosed employer (Company "?") gets a sheet named after the agency it came through (Via)', () => {
+  const root = makeRoot();
+  try {
+    const tracker = `# Applications Tracker
+
+| # | Date | Company | Via | Role | Score | Status | PDF | Report | Notes |
+|---|------|---------|-----|------|-------|--------|-----|--------|-------|
+| 1 | 2026-11-24 | Altair Conseil | — | Chef de projet data | 4.6/5 | Evaluated | ❌ | [1](../reports/001-altair-conseil.md) | Fictional fixture (Camille Test) |
+| 7 | 2026-11-29 | ? | Cabinet Nord | Commercial SDR | 4.1/5 | Evaluated | ❌ | — | Fictional fixture (Camille Test) |
+`;
+    writeFileSync(join(root, 'data', 'applications.md'), tracker);
+    addEntry(root, { who: 'routine', title: 'Offre du Cabinet Nord évaluée' }, new Date('2026-11-29T06:40:00Z'));
+    const r = writeFiches(root, { today: '2026-11-29' });
+    assert.ok(r.written.includes('data/entreprises/via-cabinet-nord.md'), JSON.stringify(r.written));
+    const sheet = readFileSync(join(root, 'data/entreprises/via-cabinet-nord.md'), 'utf8');
+    assert.ok(sheet.startsWith('# ? (via Cabinet Nord)\n'));
+    assert.match(sheet, /\| 7 \| 2026-11-29 \| Commercial SDR \|/);
+    assert.match(sheet, /routine · Offre du Cabinet Nord évaluée/, 'journal entries naming the agency');
+    const p = run(['--path', '?', '--via', 'Cabinet Nord'], root);
+    assert.equal(p.status, 0, p.stderr);
+    assert.equal(p.stdout.trim(), 'data/entreprises/via-cabinet-nord.md');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

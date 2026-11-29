@@ -55,7 +55,10 @@ const SPECIFIC = {
   // A dossier prepared again must be validated again by the candidate.
   'expert-cv-lettre': ['check-strategy.mjs', 'deux essais au plus', 'a_verifier', LETTER_RULE, '`validated_at` : `null`',
     // a letter written after the validation clears it too
-    '`letter.pdf` = le chemin du PDF, `validated_at` : `null`'],
+    '`letter.pdf` = le chemin du PDF, `validated_at` : `null`',
+    // the candidate's choice (2026-11-29): a missing « Pourquoi » no longer blocks the letter; Claude's draft is marked
+    "## Rédiger le pourquoi (quand le candidat n'a pas répondu)", '`letter.why_by` = `"claude"`', 'Ne jamais remplacer une réponse du candidat',
+    'ne pas le mettre dans `user_inputs`'],
   suivi: ['reply-watch', 'proposals.json', 'relances.json', 'lecture seule'],
   evaluateur: ['posting-guard.mjs', 'check-liveness.mjs', 'reserve-report-num.mjs', 'merge-tracker.mjs',
     "node capture-jd.mjs --find '<url>'", 'tu réutilises cette capture, sans relire la page',
@@ -140,7 +143,9 @@ test('README: agents table, file contracts, routine, postule, Mac install, updat
     '4. Dossiers à traiter : les entrées `state: "pret"` de `data/dossiers.json` dont la ligne du tracker est encore `Evaluated`.',
     // Shared memory: the section, the journal reads at the start of the routine and of postule, the writes at the end.
     '## Mémoire partagée', 'data/journal/*.md merge=union', 'journal.mjs index --days 3', 'journal.mjs add --who routine',
-    'journal.mjs add --who mac', 'fiche-entreprise.mjs --all', '.claude/skills/journal-de-bord/SKILL.md']) {
+    'journal.mjs add --who mac', 'fiche-entreprise.mjs --all', '.claude/skills/journal-de-bord/SKILL.md',
+    // « Pourquoi » drafted by Claude
+    'select-for-prep.mjs --why-missing', '"why_by": "claude | candidat (facultatif)"']) {
     assert.ok(text.includes(s), `missing: ${s}`);
   }
   assert.doesNotMatch(text, EMAIL);

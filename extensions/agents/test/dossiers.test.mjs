@@ -260,3 +260,34 @@ test('setValidated refuses a dossier prepared again since the page showed it (pr
   assert.deepEqual(setValidated(store, 3, AT), { ok: false, reason: 'dossier changed since you looked at it' });
   assert.deepEqual(store, before);
 });
+
+// « Pourquoi cette entreprise ? » drafted by Claude when the candidate has not answered (candidate's choice, 2026-11-29).
+test('validateDossier: letter.why_by may be absent, "claude" or "candidat", nothing else', () => {
+  for (const why_by of [undefined, 'claude', 'candidat']) {
+    const letter = { state: 'a_completer', why: 'Raison.', why_at: AT, pdf: null, ...(why_by ? { why_by } : {}) };
+    assert.equal(validateDossier(dossier({ letter })), null, String(why_by));
+  }
+  const bad = dossier({ letter: { state: 'a_completer', why: 'Raison.', why_at: AT, pdf: null, why_by: 'robot' } });
+  assert.match(validateDossier(bad), /why_by/);
+});
+
+test('setWhy marks the answer as the candidate\'s, replacing a drafted one', () => {
+  const store = storeWith(dossier({ letter: { state: 'a_completer', why: 'Brouillon.', why_at: AT, pdf: null, why_by: 'claude' } }));
+  assert.deepEqual(setWhy(store, 3, 'Ma vraie raison.', '2026-11-28T09:00:00Z'), { ok: true });
+  const l = store.dossiers['3'].letter;
+  assert.equal(l.why, 'Ma vraie raison.');
+  assert.equal(l.why_by, 'candidat');
+});
+
+test('setWhy on a written letter sends it back to be rewritten and drops the validation', () => {
+  const store = storeWith(dossier({
+    letter: { state: 'prete', why: 'Brouillon.', why_at: AT, pdf: 'output/003-cedre-energie-lettre.pdf', why_by: 'claude' },
+    validated_at: '2026-11-28T08:00:00Z',
+  }));
+  assert.deepEqual(setWhy(store, 3, 'Ma vraie raison.', '2026-11-28T09:00:00Z'), { ok: true });
+  const d = store.dossiers['3'];
+  assert.equal(d.letter.state, 'a_completer');
+  assert.equal(d.letter.pdf, 'output/003-cedre-energie-lettre.pdf', 'the old PDF stays until the new letter replaces it');
+  assert.equal(d.validated_at, null);
+  assert.equal(validateDossier(d), null);
+});

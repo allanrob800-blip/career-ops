@@ -97,6 +97,22 @@ export function selectLetters(store) {
     .sort((a, b) => a - b);
 }
 
+/**
+ * Tracker numbers of the ready dossiers (`pret`) whose row is still `Evaluated` and whose letter waits for a
+ * « Pourquoi cette entreprise ? » nobody gave (`a_completer`, `why` empty), ascending. The candidate chose to let the
+ * Expert draft that answer instead of blocking the letter (README › « Routine quotidienne », step 6).
+ * statusByNum: Map(tracker num → canonical status).
+ */
+export function selectWhyMissing(store, statusByNum) {
+  const dossiers = isObj(store) && isObj(store.dossiers) ? store.dossiers : {};
+  const status = statusByNum instanceof Map ? statusByNum : new Map();
+  return Object.entries(dossiers)
+    .filter(([k, d]) => /^\d+$/.test(k) && isObj(d) && d.state === 'pret' && isObj(d.letter) && d.letter.state === 'a_completer'
+      && !(typeof d.letter.why === 'string' && d.letter.why.trim() !== '') && status.get(parseInt(k, 10)) === 'Evaluated')
+    .map(([k]) => parseInt(k, 10))
+    .sort((a, b) => a - b);
+}
+
 // The canonical tier of a `**Legitimacy:**` value. Any mention of "suspicious" (`**Suspicious**`, `⚠️ Suspicious`)
 // is Suspicious; otherwise the tier the value starts with, else the value itself.
 function legitimacyTier(value) {
@@ -148,17 +164,18 @@ function loadInput(root) {
   return { rows, legitimacyByReport };
 }
 
-const USAGE = 'Usage: node extensions/agents/select-for-prep.mjs [--max N] [--letters]';
+const USAGE = 'Usage: node extensions/agents/select-for-prep.mjs [--max N] [--letters | --why-missing]';
 
 function parseArgs(argv) {
-  const opts = { max: DEFAULT_MAX, letters: false };
+  const opts = { max: DEFAULT_MAX, letters: false, whyMissing: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--letters') opts.letters = true;
+    else if (a === '--why-missing') opts.whyMissing = true;
     else if (a === '--max' && /^\d+$/.test(argv[i + 1] ?? '')) opts.max = parseInt(argv[++i], 10);
     else return null;
   }
-  return opts;
+  return opts.letters && opts.whyMissing ? null : opts;
 }
 
 if (isMainModule(import.meta.url)) {
@@ -175,6 +192,8 @@ if (isMainModule(import.meta.url)) {
   }
   const out = opts.letters
     ? { letters: selectLetters(store) }
+    : opts.whyMissing
+    ? { why_missing: selectWhyMissing(store, trackerStatusByNum(read(resolveTrackerPath(root)))) }
     : selectForPrep({ ...loadInput(root), store, max: opts.max, today: parisDay(new Date()) });
   process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
 }

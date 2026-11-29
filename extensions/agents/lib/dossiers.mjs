@@ -86,6 +86,7 @@ export function validateDossier(d) {
   if (l.why !== null && typeof l.why !== 'string') return 'letter.why must be a string or null';
   if (l.why_at !== null && !isIso(l.why_at)) return 'letter.why_at must be an ISO date or null';
   if (l.pdf !== null && !isRelPath(l.pdf)) return 'letter.pdf must be a relative path or null';
+  if (l.why_by !== undefined && l.why_by !== 'claude' && l.why_by !== 'candidat') return 'letter.why_by must be claude or candidat when present';
   if (typeof d.message !== 'string' || chars(d.message) > MESSAGE_MAX) return `message must be a string of at most ${MESSAGE_MAX} characters`;
   if (!Array.isArray(d.answers) || !d.answers.every((x) => isObj(x) && isText(x.q) && typeof x.a === 'string')) return 'answers must be [{q, a}]';
   if (!isRelPath(d.strategy)) return 'strategy must be a relative path';
@@ -115,13 +116,23 @@ function prepare(store, num, raw, at) {
   return { d, text };
 }
 
-/** The candidate's answer to « Pourquoi cette entreprise ? »: sets letter.why and letter.why_at, no state changes. */
+/**
+ * The candidate's answer to « Pourquoi cette entreprise ? »: sets letter.why, letter.why_at and letter.why_by
+ * (`candidat`, replacing an answer Claude drafted). A letter already written from the previous answer goes back to
+ * `a_completer` so the Expert rewrites it, and the validation is dropped: the candidate validates the new letter. The
+ * old PDF path stays until the new letter replaces it. The dossier state does not change.
+ */
 export function setWhy(store, num, text, at) {
   const p = prepare(store, num, text, at);
   if (p.error) return { ok: false, reason: p.error };
   if (!isObj(p.d.letter)) p.d.letter = { state: 'a_completer', why: null, why_at: null, pdf: null };
   p.d.letter.why = p.text;
   p.d.letter.why_at = at;
+  p.d.letter.why_by = 'candidat';
+  if (p.d.letter.state === 'prete') {
+    p.d.letter.state = 'a_completer';
+    p.d.validated_at = null;
+  }
   return { ok: true };
 }
 

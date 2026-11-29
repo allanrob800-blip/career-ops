@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, cpSync, writeFileSync, readFileSync } from 'node:f
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { selectForPrep, selectLetters } from '../select-for-prep.mjs';
+import { selectForPrep, selectLetters, selectWhyMissing } from '../select-for-prep.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_ROOT = join(HERE, 'fixtures', 'root');
@@ -147,6 +147,21 @@ test('selectLetters returns dossiers whose letter is a_completer with a filled w
   assert.deepEqual(selectLetters(store()), []);
 });
 
+test('selectWhyMissing: ready dossiers still Evaluated whose letter waits for a why nobody gave', () => {
+  const blank = { state: 'a_completer', why: null, why_at: null, pdf: null };
+  const s = store({
+    1: { state: 'pret', letter: blank },
+    2: { state: 'pret', letter: { ...blank, why: 'Raison.', why_at: '2026-11-27T08:00:00Z' } },
+    3: { state: 'a_refaire', letter: blank },
+    4: { state: 'pret', letter: blank },
+    5: { state: 'pret', letter: { ...blank, why: '  ' } },
+    6: { state: 'pret', letter: { state: 'prete', why: null, why_at: null, pdf: 'output/l.pdf' } },
+  });
+  const status = new Map([[1, 'Evaluated'], [2, 'Evaluated'], [3, 'Evaluated'], [4, 'Applied'], [5, 'Evaluated'], [6, 'Evaluated']]);
+  assert.deepEqual(selectWhyMissing(s, status), [1, 5]);
+  assert.deepEqual(selectWhyMissing(store(), status), []);
+});
+
 const run = (args, root = FIXTURE_ROOT) => execFileSync('node', [CLI, ...args], {
   cwd: REPO,
   env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '' },
@@ -174,6 +189,17 @@ test('CLI --max 0 cuts every candidate', () => {
 
 test('CLI --letters prints {letters:[num…]}', () => {
   assert.deepEqual(JSON.parse(run(['--letters'])), { letters: [3] });
+});
+
+test('CLI --why-missing prints {why_missing:[num…]} from the tracker statuses and the store', () => {
+  assert.deepEqual(JSON.parse(run(['--why-missing'])), { why_missing: [] }, 'fixture: #1 is a_refaire, #3 has its why');
+  withRoot((root) => {
+    const p = join(root, 'data', 'dossiers.json');
+    const st = JSON.parse(readFileSync(p, 'utf8'));
+    st.dossiers['3'].letter = { state: 'a_completer', why: null, why_at: null, pdf: null };
+    writeFileSync(p, JSON.stringify(st));
+    assert.deepEqual(JSON.parse(run(['--why-missing'], root)), { why_missing: [3] });
+  });
 });
 
 test('CLI: a bad argument or a corrupt data/dossiers.json exits non-zero', () => {

@@ -63,6 +63,7 @@ const CV_PAGES_MAX = 6;
 const SHEET_STRING_MAX = 300;
 const SHEET_LIST_MAX = 8;
 const ANSWERS_MAX = 12;
+const WHY_DRAFT_MAX = 500;
 const ANSWER_Q_MAX = 300;
 const ANSWER_A_MAX = 1000;
 const REASONS_MAX = 5;
@@ -117,6 +118,8 @@ function dossierFor(store, num, sheets, assetEntry, hashes) {
     prepared_at: d.prepared_at,
     letter_state: d.letter.state,
     has_why: typeof d.letter.why === 'string' && d.letter.why.trim() !== '',
+    // « Pourquoi cette entreprise ? » drafted by Claude (letter.why_by), shown so the candidate can read and replace it
+    why_draft: d.letter.why_by === 'claude' && typeof d.letter.why === 'string' && d.letter.why.trim() !== '' ? clip(d.letter.why, WHY_DRAFT_MAX) : null,
     message: d.message,
     answers: d.answers.slice(0, ANSWERS_MAX).map((x) => ({ q: clip(x.q, ANSWER_Q_MAX), a: clip(x.a, ANSWER_A_MAX) })),
     strategy: sheet,

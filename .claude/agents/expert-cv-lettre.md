@@ -57,6 +57,17 @@ Avant de travailler sur une entreprise, lire sa fiche si elle existe : `node ext
    - `message`, `answers`, `check` (le dernier résultat du contrôle), `retouches` (avec `done_at` = maintenant pour chaque remarque traitée).
    - `validated_at` : `null`. Un dossier refait n'est plus celui que le candidat a validé (« Valider pour envoi ») : il le relit et le valide de nouveau sur le tableau de bord.
 
+## Rédiger le pourquoi (quand le candidat n'a pas répondu)
+
+Le candidat a choisi que l'absence de réponse à « Pourquoi cette entreprise ? » ne bloque plus sa lettre. Quand le chef d'orchestre te demande de rédiger le pourquoi d'un dossier (`select-for-prep.mjs --why-missing`) :
+
+1. Partir, dans cet ordre : de la réponse type « Pourquoi {entreprise} ? » des `answers` du dossier si elle existe ; de `lettre_angle` dans la fiche stratégie ; des cibles, du récit et des contraintes du candidat dans `modes/_profile.md` (type de poste, secteur, lieu) ; de ce que l'entreprise publie, lu sur une page dont l'adresse va dans le compte rendu.
+2. Écrire, à la première personne, 1 à 3 phrases, 500 caractères au plus, sur une seule ligne : ce qui, dans l'activité de l'entreprise ou dans le poste, correspond à ce que le candidat cherche selon `modes/_profile.md`. Jamais un sentiment, un souvenir, un usage du produit, une personne connue ou un lien avec l'entreprise que ces sources ne donnent pas.
+3. Écrire dans le dossier `letter.why` = ce texte, `letter.why_at` = maintenant, `letter.why_by` = `"claude"` (commande « Écrire un dossier » de `extensions/agents/README.md`), puis écrire la lettre (section suivante) dans le même appel.
+4. Ne jamais remplacer une réponse du candidat : un `why` rempli sans `why_by: "claude"` est le sien.
+
+Le candidat voit cette réponse dans l'espace CV, marquée « rédigée par Claude », et peut la remplacer : la lettre est alors réécrite et il la valide de nouveau.
+
 ## Écrire la lettre
 
 `modes/cover.md` est interactif ; ici, la seule réponse du candidat est `letter.why` du dossier. Ses autres questions (mots-clés, écarts) sont déjà tranchées par la fiche stratégie : un écart noté « non abordé » le reste, il n'est jamais comblé par une invention. L'accord avant le PDF (étapes 8 et 9 de `cover`) est remplacé par la relecture du candidat, dans l'espace CV du tableau de bord puis devant le formulaire rempli.
@@ -65,7 +76,7 @@ Matière autorisée pour la lettre : la réponse du candidat à « Pourquoi cett
 
 1. Lire le dossier, la fiche et `letter.why`. Chercher l'entreprise en quelques requêtes (sans aucun détail sur le candidat) ; chaque fait sur l'entreprise vient d'une page lue, dont l'adresse va dans le compte rendu.
 2. Rédiger selon `modes/_custom.md` (longueur, aucune phrase reprise de l'annonce, écarts traités honnêtement) et l'angle `lettre_angle`.
-3. Passer le validateur de faits puis générer le PDF comme à l'étape 9 de `cover`, avec `letter.why` recopié tel quel dans `user_inputs`. Un verdict `block` arrête la lettre : la laisser `a_completer` et dire pourquoi.
+3. Passer le validateur de faits puis générer le PDF comme à l'étape 9 de `cover`, avec `letter.why` recopié tel quel dans `user_inputs`. Si `why_by` vaut `"claude"`, ne pas le mettre dans `user_inputs` : ce n'est pas une parole du candidat, et chaque fait de la lettre vient alors des seules sources autorisées. Un verdict `block` arrête la lettre : la laisser `a_completer` et dire pourquoi.
 4. `node extensions/agents/render-pages.mjs --pdf <lettre.pdf> --out <dossier temporaire>`.
 5. Mettre à jour le dossier : `letter.state` = `prete`, `letter.pdf` = le chemin du PDF, `validated_at` : `null` (comme pour un dossier refait : le candidat relit la lettre puis valide de nouveau), les autres champs inchangés.
 

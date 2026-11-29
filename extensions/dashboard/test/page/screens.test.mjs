@@ -649,6 +649,26 @@ test('Espace CV: strategy, viewers, downloads, message, why, retouche, refusal, 
   } finally { await r.close(); }
 });
 
+test('Espace CV: a « Pourquoi » answer drafted by Claude is shown as such, with a form to replace it', async () => {
+  const p = await openCv({ docs: withDossier(1, { letter_state: 'prete', has_why: true, why_draft: 'Leur offre <b>large</b> me plaît.' }) });
+  try {
+    const dlg = await openSheet(p, 1);
+    const box = dlg.locator('#why-draft');
+    assert.match(await box.innerText(), /rédigée par Claude/);
+    assert.match(await box.innerText(), /Leur offre <b>large<\/b> me plaît\./, 'the draft renders as text');
+    assert.equal(await dlg.locator('#form-why').count(), 1, 'the candidate can replace it');
+    assert.match(await dlg.locator('label[for="detail-why"]').innerText(), /Remplacer/);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  // the candidate's own answer: no draft box, no form
+  const q = await openCv({ docs: withDossier(1, { letter_state: 'prete', has_why: true, why_draft: null }) });
+  try {
+    const dlg = await openSheet(q, 1);
+    assert.equal(await dlg.locator('#why-draft').count(), 0);
+    assert.equal(await dlg.locator('#form-why').count(), 0);
+  } finally { await q.close(); }
+});
+
 test('Espace CV: hostile dossier values render as text, never as markup', async () => {
   const strategy = { titre_cv: HOSTILE, angle: HOSTILE, lettre_angle: null, preuves: [{ texte: HOSTILE, source: HOSTILE }], mots_cles_repris: [HOSTILE],
     mots_cles_ecartes: [{ mot: HOSTILE, raison: HOSTILE }], ecarts: [{ exigence: HOSTILE, traitement: HOSTILE }] };

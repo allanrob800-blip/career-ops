@@ -344,6 +344,21 @@ test('dossier: has_why, letter_state, retouche_pending, check reasons; answers c
   assert.equal(by(5).retouche_pending, false);
 });
 
+test('dossier: why_draft carries the « Pourquoi » answer Claude drafted, never the candidate\'s own', () => {
+  const L = (over) => ({ state: 'prete', why: 'Leur produit plateforme.', why_at: '2026-11-26T20:00:00Z', pdf: 'output/003-lettre.pdf', ...over });
+  const s = buildSnapshot(withDossiers({
+    1: DOSSIER({ report_num: 1, letter: L({ why_by: 'claude' }) }),
+    3: DOSSIER({ letter: L({ why_by: 'candidat' }) }),
+    4: DOSSIER({ letter: L({}) }),
+    5: DOSSIER({ letter: L({ why_by: 'claude', why: 'x'.repeat(900) }) }),
+  }));
+  const by = (n) => s.apps.find((a) => a.num === n).dossier;
+  assert.equal(by(1).why_draft, 'Leur produit plateforme.');
+  assert.equal(by(3).why_draft, null);
+  assert.equal(by(4).why_draft, null, 'no why_by: the candidate answered (older dossiers)');
+  assert.ok([...by(5).why_draft].length <= 500);
+});
+
 test('dossier: validated_at is the ISO date of « Valider pour envoi », else null', () => {
   const s = buildSnapshot(withDossiers({
     1: DOSSIER({ report_num: 1, validated_at: '2026-11-28T08:30:00Z' }),

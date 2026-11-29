@@ -55,6 +55,7 @@
     return {
       state: d.state,
       letter_state: d.letter_state, has_why: d.has_why === true,
+      why_draft: typeof d.why_draft === 'string' && d.why_draft.trim() !== '' ? d.why_draft : null,
       retouche_pending: d.retouche_pending === true,
       prepared_at: isoStamp(d.prepared_at),
       validated_at: d.state === 'pret' ? isoStamp(d.validated_at) : null,
@@ -93,8 +94,11 @@
   }
   // The letter is being written (the why is given, the letter is not ready yet): writing it clears any validation, so
   // the candidate validates after reading it.
-  const letterPending = (a, d, state) => d.letter_state === 'a_completer'
-    && (d.has_why || pendingFor(state, a.num).some((p) => p.type === 'why' && p.state === 'pending'));
+  // A new answer that replaces Claude's draft sends a written letter back to be rewritten, too.
+  const letterPending = (a, d, state) => {
+    const whySent = pendingFor(state, a.num).some((p) => p.type === 'why' && p.state === 'pending');
+    return (d.letter_state === 'a_completer' && (d.has_why || whySent)) || (d.why_draft !== null && whySent);
+  };
   const LETTER_WAIT = '<p class="muted small validate-wait">La lettre est en cours d\'écriture : vous pourrez valider après l\'avoir relue.</p>';
   function validateHtml(v) {
     const { esc } = CapUI;
@@ -190,7 +194,10 @@
       cvUrl ? `<button type="button" class="btn btn-soft dl-btn" data-dl="cv">${CapUI.ICON.download}<span>Télécharger le CV (PDF)</span></button>` : '',
       d.letter_url ? `<button type="button" class="btn btn-soft dl-btn" data-dl="letter">${CapUI.ICON.download}<span>Télécharger la lettre (PDF)</span></button>` : '',
     ].join('');
-    const askWhy = d.letter_state === 'a_completer' && !d.has_why;
+    const askWhy = (d.letter_state === 'a_completer' && !d.has_why) || d.why_draft !== null;
+    const whyDraft = d.why_draft !== null ? `<div class="msg-box" id="why-draft"><h4 class="strat-h">Pourquoi cette entreprise ?</h4>
+        <p class="muted small">Réponse rédigée par Claude, à partir de votre profil et de ce que l'entreprise publie. Si elle ne vous ressemble pas, remplacez-la : la lettre sera réécrite.</p>
+        <p class="msg-text">${esc(d.why_draft)}</p></div>` : '';
     const WHY_DONE = '<p class="req-done" role="status">Envoyé. Claude écrira la lettre à la prochaine session.</p>';
     return `<section class="cv-space" aria-labelledby="cv-space-title">
       <div class="cv-space-head"><h3 class="sub-title" id="cv-space-title">Espace CV</h3>${dossierBadge(d, a)}</div>
@@ -201,8 +208,9 @@
       ${d.message ? `<div class="msg-box"><h4 class="strat-h">Message au recruteur</h4><p class="msg-text">${esc(d.message)}</p>
         <div class="req-row"><button type="button" class="btn btn-soft msg-copy">${CapUI.ICON.copy}<span>Copier</span></button></div>
         <p class="req-err" id="err-copy" role="alert" hidden></p></div>` : ''}
+      ${whyDraft}
       ${askWhy ? (pend.some((p) => p.type === 'why') ? `<div class="req">${WHY_DONE}</div>` : `<form class="req" id="form-why" novalidate>
-        <label for="detail-why">Pourquoi cette entreprise ?</label>
+        <label for="detail-why">${d.why_draft !== null ? 'Remplacer par votre réponse' : 'Pourquoi cette entreprise ?'}</label>
         <textarea id="detail-why" rows="3" maxlength="500" placeholder="Ce qui vous attire chez elle, en une ou deux phrases"></textarea>
         <div class="req-row"><span class="muted small">Claude s'en sert pour écrire la lettre.</span>
           <button type="submit" class="btn btn-acc" id="why-send">Envoyer</button></div>

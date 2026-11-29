@@ -111,12 +111,12 @@ function loadCompanies(root) {
   const reportFiles = existsSync(reportsDir) ? readdirSync(reportsDir).filter((f) => /^\d+-.*\.md$/.test(f)).sort() : [];
   const companies = new Map();
   for (const row of lines.map((l) => parseTrackerRow(l, colmap)).filter(Boolean)) {
-    const slug = companySlug(row.company);
+    const { slug, name, alias } = identityOf(row.company, row.via);
     if (!slug) continue;
     const reportNum = extractTrackerReportNumbers(row.report, row.notes)[0] ?? null;
     const file = reportNum != null ? reportFiles.find((f) => parseInt(f, 10) === reportNum) : null;
-    const entry = companies.get(slug) ?? { slug, name: row.company, rows: [], lastNum: -Infinity };
-    if (row.num > entry.lastNum) { entry.name = row.company; entry.lastNum = row.num; }
+    const entry = companies.get(slug) ?? { slug, name, alias, rows: [], lastNum: -Infinity };
+    if (row.num > entry.lastNum) { entry.name = name; entry.alias = alias; entry.lastNum = row.num; }
     entry.rows.push({ num: row.num, date: row.date, role: row.role, score: row.score,
       status: statusByNum.get(row.num) ?? row.status, report: file ? `reports/${file}` : null });
     companies.set(slug, entry);
@@ -128,9 +128,22 @@ function loadCompanies(root) {
   return companies;
 }
 
-// Journal entries about a company: those that link its sheet, or name it as a whole word. Newest first.
-function journalFor(entries, { slug, name }) {
-  const word = fold(name).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/**
+ * The sheet identity of a tracker row: {slug, name, alias}. An undisclosed employer (Company `?` or any name without a
+ * letter or digit) is filed under the agency it came through (Via): slug `via-{agency}`, name `? (via {agency})`, and
+ * journal entries are matched on the agency's name (alias). slug is null when neither gives a name.
+ */
+export function identityOf(company, via) {
+  const slug = companySlug(company);
+  if (slug) return { slug, name: String(company).trim(), alias: null };
+  const agency = typeof via === 'string' && !/^[-—–\s]*$/.test(via) ? via.trim() : '';
+  const viaSlug = agency ? companySlug(`via ${agency}`) : null;
+  return viaSlug && viaSlug !== 'via' ? { slug: viaSlug, name: `? (via ${agency})`, alias: agency } : { slug: null, name: null, alias: null };
+}
+
+// Journal entries about a company: those that link its sheet, or name it (or its agency) as a whole word. Newest first.
+function journalFor(entries, { slug, name, alias }) {
+  const word = fold(alias ?? name).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const re = word ? new RegExp(`(^|[^a-z0-9])${word}([^a-z0-9]|$)`) : null;
   return entries
     .filter((e) => e.body.includes(`(../entreprises/${slug}.md)`) || (re && re.test(fold(`${e.title}\n${e.body}`))))
@@ -192,7 +205,7 @@ export function writeFiches(root, { only = null, today = parisStamp(new Date()).
 }
 
 
-const USAGE = 'Usage: node extensions/agents/fiche-entreprise.mjs --all | --company "<name>" | --path "<name>"';
+const USAGE = 'Usage: node extensions/agents/fiche-entreprise.mjs --all | --company "<name>" [--via "<agency>"] | --path "<name>" [--via "<agency>"]';
 
 if (isMainModule(import.meta.url)) {
   const argv = process.argv.slice(2);
@@ -200,15 +213,17 @@ if (isMainModule(import.meta.url)) {
     console.log(USAGE);
     process.exit(0);
   }
-  const [flag, value, extra] = argv;
-  const named = (flag === '--company' || flag === '--path') && typeof value === 'string' && extra === undefined;
+  const [flag, value, viaFlag, viaValue, extra] = argv;
+  const withVia = viaFlag === '--via' && typeof viaValue === 'string';
+  const named = (flag === '--company' || flag === '--path') && typeof value === 'string' && extra === undefined
+    && (viaFlag === undefined || withVia);
   if (!(flag === '--all' && value === undefined) && !named) {
     console.error(USAGE);
     process.exit(1);
   }
-  const slug = named ? companySlug(value) : null;
+  const slug = named ? identityOf(value, withVia ? viaValue : null).slug : null;
   if (named && !slug) {
-    console.error('company name has no letters or digits');
+    console.error('company name has no letters or digits (an undisclosed employer needs --via "<agency>")');
     process.exit(1);
   }
   if (flag === '--path') {

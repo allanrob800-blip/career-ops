@@ -21,7 +21,7 @@ Ta fonction : pour **une** offre de `data/pipeline.md` que le chef d'orchestre t
 
 ## Mémoire de l'entreprise
 
-Avant de travailler sur une entreprise, lire sa fiche si elle existe : `node extensions/agents/fiche-entreprise.mjs --path "<entreprise>"` donne son chemin sous la racine des données. Elle dit ce qui a déjà eu lieu avec cette entreprise (autres candidatures, dossiers, relances, entretiens, entrées du journal). Ne pas l'écrire : le chef d'orchestre la régénère. Sa section « Notes » donne du contexte ; un fait mis dans un CV, une lettre ou un formulaire vient toujours de `cv.md`, `config/profile.yml` ou `modes/_profile.md`.
+Avant de travailler sur une entreprise, lire sa fiche si elle existe : `node extensions/agents/fiche-entreprise.mjs --path "<entreprise>"` donne son chemin sous la racine des données (employeur non nommé, Company `?` : ajouter `--via "<cabinet>"`). Elle dit ce qui a déjà eu lieu avec cette entreprise (autres candidatures, dossiers, relances, entretiens, entrées du journal). Ne pas l'écrire : le chef d'orchestre la régénère. Sa section « Notes » donne du contexte ; un fait mis dans un CV, une lettre ou un formulaire vient toujours de `cv.md`, `config/profile.yml` ou `modes/_profile.md`.
 
 ## Modes career-ops utilisés
 

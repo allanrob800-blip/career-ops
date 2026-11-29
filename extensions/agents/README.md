@@ -180,7 +180,7 @@ CV : `asset_id`, `file`, `sha256`, `pages` ; lettre : `letter_asset_id`, `letter
 | `node extensions/agents/journal.mjs index --days 3` | Sommaire du journal partagé des 3 derniers jours (`--json` possible). Lecture seule. |
 | `node extensions/agents/journal.mjs add --who <qui> --title "<une ligne>" [--company "<entreprise>"]… [--detail-file <fichier>]` | Ajoute une entrée au journal du jour (heure de Paris). |
 | `node extensions/agents/journal.mjs search "<mot>"` | Entrées des 60 derniers jours qui contiennent le mot (sans tenir compte des accents ni des majuscules). |
-| `node extensions/agents/fiche-entreprise.mjs --all` | Régénère les fiches entreprise et leur index ; un fichier inchangé n'est pas réécrit. `--company "<nom>"` : une seule fiche ; `--path "<nom>"` : son chemin, sans rien écrire. |
+| `node extensions/agents/fiche-entreprise.mjs --all` | Régénère les fiches entreprise et leur index ; un fichier inchangé n'est pas réécrit. `--company "<nom>"` : une seule fiche ; `--path "<nom>"` : son chemin, sans rien écrire. Employeur non nommé (Company `?`) : la fiche porte le nom du cabinet (`via-{cabinet}.md`), et ces deux options prennent `--via "<cabinet>"`. |
 
 ## Mémoire partagée (journal et fiches entreprise)
 

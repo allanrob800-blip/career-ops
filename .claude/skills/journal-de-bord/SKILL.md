@@ -17,7 +17,7 @@ Toutes les commandes se lancent depuis le dossier `career-ops`.
 
 ## Avant de travailler sur une entreprise
 
-`node extensions/agents/fiche-entreprise.mjs --path "<entreprise>"` donne le chemin de sa fiche ; la lire si elle existe. Elle dit ce qui a déjà eu lieu : autres candidatures, dossiers, relances, entretiens, entrées du journal, et les notes du candidat.
+`node extensions/agents/fiche-entreprise.mjs --path "<entreprise>"` donne le chemin de sa fiche ; la lire si elle existe. Pour un employeur non nommé (Company `?` au tracker), ajouter `--via "<cabinet>"`. Elle dit ce qui a déjà eu lieu : autres candidatures, dossiers, relances, entretiens, entrées du journal, et les notes du candidat.
 
 Ne pas modifier une fiche à la main, sauf sa section `## Notes`, et seulement à la demande du candidat. Le reste est régénéré par `node extensions/agents/fiche-entreprise.mjs --all`.
 

@@ -13,7 +13,8 @@ export const NOW = '2026-11-27T10:00:00+01:00'; // Friday morning, Paris
 export function fixtureDocs() {
   const env = { ...process.env, CAREER_OPS_ROOT: FIXTURE_ROOT };
   for (const k of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_TRACKER', 'CAREER_OPS_PROFILE']) delete env[k];
-  const out = JSON.parse(execFileSync(process.execPath, [EXPORT], { env, encoding: 'utf8' }));
+  // Pinned to NOW: follow-up urgencies are computed for the page's own clock, not for the day the suite runs.
+  const out = JSON.parse(execFileSync(process.execPath, [EXPORT, '--now', NOW], { env, encoding: 'utf8' }));
   return Object.fromEntries(out.docs.map((d) => [d.path, d.data]));
 }
 

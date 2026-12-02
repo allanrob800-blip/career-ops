@@ -152,7 +152,17 @@ if (argv.includes('--sync-plan')) {
     process.exit(1);
   }
 }
-const docs = toDocs(fitMeta(fitApps(buildSnapshot(collectInput()))));
+// --now <ISO date>: compute the snapshot as of that instant (tests pin it, so a dated fixture never expires).
+let now = new Date();
+const nowAt = argv.indexOf('--now');
+if (nowAt >= 0) {
+  now = new Date(argv[nowAt + 1] ?? '');
+  if (Number.isNaN(now.getTime())) {
+    console.error('--now needs an ISO date, e.g. --now 2026-11-27T10:00:00+01:00');
+    process.exit(1);
+  }
+}
+const docs = toDocs(fitMeta(fitApps(buildSnapshot(collectInput(now)))));
 if (current) {
   process.stdout.write(JSON.stringify(syncPlan(docs, current)));
 } else if (argv.includes('--summary')) {

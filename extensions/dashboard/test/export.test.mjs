@@ -296,3 +296,13 @@ test('export CLI (F3): 40 due follow-ups of 1500 accented characters drop their 
   assert.ok(due.some((f) => typeof f.text === 'string'), 'texts that fit are kept');
   assert.ok(due.some((f) => f.text === undefined), 'some texts were dropped');
 }));
+
+test('--now pins the snapshot date: follow-up urgencies are computed for that instant, and a bad date is refused', () => {
+  const meta = (now) => JSON.parse(run(['--now', now])).docs.find((d) => d.path === 'snapshot/meta').data;
+  const before = meta('2026-11-20T10:00:00+01:00');
+  const after = meta('2027-03-01T10:00:00+01:00');
+  assert.equal(before.generated_at, '2026-11-20T09:00:00.000Z');
+  assert.ok(after.followups_due.every((f) => f.urgency === 'overdue'), 'months later, every follow-up is overdue');
+  assert.notDeepEqual(before.followups_due.map((f) => f.urgency), after.followups_due.map((f) => f.urgency));
+  assert.throws(() => run(['--now', 'hier']), (e) => e.status === 1 && /--now/.test(String(e.stderr)));
+});

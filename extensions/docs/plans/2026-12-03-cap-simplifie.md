@@ -78,12 +78,12 @@
 
 ```yaml
 form_kit:
-  driving_licence: "Permis B"
+  driving_licence: "Permis B"          # exemple fictif (Camille Test)
   languages:
-    - { name: "Anglais", level: "Professionnel (Fluent)" }
+    - { name: "Allemand", level: "Courant (C1)" }
   notice: "1 mois"                 # absent : « {cover_letter.notice_period_days} jours »
   consents: { data_processing: "Oui", job_offers_email: "Non" }
-  salary_digits: "36000"
+  salary_digits: "42000"
   salary_sentence: "…"
 ```
 
@@ -634,7 +634,7 @@ Ces étapes touchent les données du candidat ou des services extérieurs. Le co
   Ensuite, une revue de toute la branche par un relecteur neuf.
 - [ ] **Step 2 : `form_kit` dans `career-data/config/profile.yml`**, rempli à partir des faits déjà donnés (décision 1 du spec). Le candidat relit le bloc avant la mise en service.
 - [ ] **Step 3 : `career-data/modes/_custom.md` › Routine quotidienne**, aligné sur le README : rattrapage du lundi, Indeed, Échec, âge, et appel `--backfill`.
-- [ ] **Step 4 : Rattrapage** : l'Expert en `--backfill` sur les 6 dossiers prêts (4, 6, 14, 16, 19, 20), un appel par dossier. Le résultat est commité dans career-data.
+- [ ] **Step 4 : Rattrapage** : l'Expert en `--backfill` sur chaque dossier existant d'une candidature encore en cours (liste lue dans `data/dossiers.json` du candidat), un appel par dossier : le recruteur reste utile après l'envoi. Le résultat est commité dans career-data.
 - [ ] **Step 5 : PR career-ops** en brouillon, puis fusion à la réponse « fusionne » du candidat.
 - [ ] **Step 6 : Publier la page Cap.**
   - `list_files` d'abord, puis `publish_files` avec les fichiers de `page/`.

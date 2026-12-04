@@ -341,7 +341,7 @@ test('Accueil figures: À décider, Envoyées, Réponses, Refus count exactly th
     assert.equal(await p.page.locator('#figures [data-fig=decider]').getAttribute('href'), '#offres');
     for (const k of ['envoyees', 'reponses', 'refus']) assert.equal(await p.page.locator(`#figures [data-fig=${k}]`).getAttribute('href'), '#suivi');
     // bar: no reply 2, 10 · ongoing 5, 6 · refusal 7 · offer 4, 12
-    assert.equal(await p.page.locator('#replies-bar-title').innerText(), 'Réponses à tes 7 candidatures');
+    assert.equal(await p.page.locator('#replies-bar-title').innerText(), 'Réponses à tes candidatures'); // no total: it would contradict Envoyées (6)
     const seg = await p.page.locator('#replies-bar .rbar-seg').evaluateAll((l) => l.map((s) => [s.dataset.part, s.style.flexGrow]));
     assert.deepEqual(seg, [['attente', '2'], ['cours', '2'], ['refus', '1'], ['offre', '2']]);
     assert.deepEqual((await p.page.locator('#replies-bar .rbar-legend li').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()), ['Sans réponse 2', 'En cours 2', 'Refus 1', 'Offre 2']);

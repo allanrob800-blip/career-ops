@@ -335,7 +335,8 @@
     const { esc } = CapUI;
     if (!f.sent) return '';
     const parts = BAR.map(([k, label], i) => ({ k, label, n: f.bar[i] })).filter((p) => p.n > 0);
-    const title = f.sent > 1 ? `Réponses à tes ${esc(f.sent)} candidatures` : 'Réponses à ta candidature';
+    // no total in the title: it would read against the Envoyées figure (Rejected apart); the legend carries the counts
+    const title = f.sent > 1 ? 'Réponses à tes candidatures' : 'Réponses à ta candidature';
     const said = parts.map((p) => `${p.label} ${p.n}`).join(', ');
     return `<section class="card glass rbar-card" id="replies-bar" aria-labelledby="replies-bar-title"><h2 id="replies-bar-title" class="card-title">${title}</h2>
       <div class="rbar" role="img" aria-label="${esc(said)}">${parts.map((p) => `<span class="rbar-seg rbar-${p.k}" data-part="${p.k}" style="flex-grow:${p.n}"></span>`).join('')}</div>

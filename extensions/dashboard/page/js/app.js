@@ -1,8 +1,12 @@
-/* Cap — page shell: hash routing (three screens), navigation, render coordinator, stored preferences, opening reveal. Classic script. */
+/* Cap — page shell: hash routing (three tabs), navigation, render coordinator, stored preferences, the morning screen's
+ * opening and leaving. Classic script. */
 (() => {
   'use strict';
-  const ROUTES = ['accueil', 'offres', 'messages'];
-  const LEGACY = { candidatures: 'offres' }; // old links (bookmarks, notifications); any other unknown hash shows accueil
+  const ROUTES = ['accueil', 'offres', 'suivi'];
+  // old links (bookmarks, notifications); any other unknown hash shows accueil
+  const LEGACY = { candidatures: 'offres', messages: 'suivi' };
+  // « statut envoyé »: the Suivi tab is shown once one application has one of these
+  const SENT = ['Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected'];
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
@@ -14,7 +18,9 @@
 
   function render() {
     const route = currentRoute();
-    $$('[data-screen]').forEach((el) => { el.hidden = el.dataset.screen !== route; });
+    const morningOpen = morning.phase === 'open';
+    $$('[data-screen]').forEach((el) => { el.hidden = morningOpen || el.dataset.screen !== route; });
+    if (matinEl) matinEl.hidden = !morningOpen;
     $$('[data-route]').forEach((el) => {
       if (el.dataset.route === route) el.setAttribute('aria-current', 'page');
       else el.removeAttribute('aria-current');
@@ -28,7 +34,7 @@
 
   // ---- render coordinator: one CapData subscription, the current screen re-renders on change ----
   const ACCENTS = ['corail', 'vert-eau', 'violet', 'bleu', 'ambre']; // the only values that reach data-accent
-  const DEFAULT_PREFS = { weekly_goal: 3, accent: 'corail', reduced_motion: false };
+  const DEFAULT_PREFS = { weekly_goal: 3, accent: 'bleu', reduced_motion: false };
   const ctx = {}; // shared screen context; ctx.outlook is the latest CapOutlook state
   let lastRoute = null;
   let dataState = null;
@@ -74,12 +80,19 @@
     section.__capEnter = setTimeout(() => section.classList.remove('is-entering'), 1000);
   }
 
+  // Suivi shows the Messages screen until its own screen exists.
+  const screenOf = (route) => {
+    const S = globalThis.Screens || {};
+    return route === 'suivi' ? S.suivi || S.messages : S[route];
+  };
+
   function paint(entering) {
     frame = 0;
+    if (morning.phase === 'open') { paintMorning(false); return; }
     const route = currentRoute();
     const section = $('#screen-' + route);
     const body = $('.screen-body', section);
-    const screen = globalThis.Screens && globalThis.Screens[route];
+    const screen = screenOf(route);
     if (!screen || typeof screen.render !== 'function') return;
     const before = body.dataset.view;
     const view = { ...(dataState || { status: 'loading', snapshot: null, pending: [] }), prefs: prefs() };
@@ -103,42 +116,109 @@
     CapOutlook.start(companies, (o) => { ctx.outlook = o; schedule(); });
   }
 
-  // ---- opening: a circular reveal of #stage and a blur lift of #main, once per load ----
-  // <html class="cap-boot"> hides #stage (CSS, motion allowed only) until the first data and the stored prefs are
-  // known, so the reveal shows real content and honours a stored « réduire les animations ». The wrappers that
-  // animate carry no backdrop-filter themselves. No answer within BOOT_MS: the page shows itself without the reveal.
+  // ---- opening: <html class="cap-boot"> hides #stage (CSS, motion allowed only) until the first data, the stored
+  // prefs and the last visit are known, so the page opens on the right screen (the morning screen or a tab) with a
+  // stored « réduire les animations » honoured. No answer within BOOT_MS: the page shows itself anyway. The morning
+  // screen is the only opening animation.
   const BOOT_MS = 1000;
   const html = document.documentElement;
-  const stage = $('#stage');
   let booted = false;
-  function finishBoot(reveal) {
+  function finishBoot() {
     if (booted) return;
     booted = true;
     clearTimeout(bootTimer);
-    if (reveal && stage && globalThis.CapUI && !CapUI.reduced()) {
-      const done = () => html.classList.remove('cap-open');
-      // only the reveal's own events: lifting cap-boot cancels the CSS failsafe (cap-failsafe) on #stage too
-      const mine = (e) => e.target === stage && e.animationName === 'cap-reveal';
-      stage.addEventListener('animationend', (e) => { if (mine(e)) done(); });
-      stage.addEventListener('animationcancel', (e) => { if (mine(e)) done(); });
-      setTimeout(done, 1200); // safety: never leave the class behind
-      html.classList.add('cap-open');
-    }
     html.classList.remove('cap-boot');
   }
-  const bootTimer = setTimeout(() => finishBoot(false), BOOT_MS);
-  if (!globalThis.CapUI || CapUI.reduced()) finishBoot(false);
+  const bootTimer = setTimeout(finishBoot, BOOT_MS);
+  if (!globalThis.CapUI || CapUI.reduced()) finishBoot();
+
+  // ---- the morning screen: decided once, at the first state that has the snapshot, the prefs and the last visit,
+  // and only when the page opened on Accueil (a deep link to a tab goes straight there). It closes when the candidate
+  // leaves it (its button, a tab, Escape, any navigation): that is when the visit is recorded, never at opening, so
+  // closing the page during the animation shows it again next time.
+  const matinEl = $('#matin');
+  const morning = { phase: 'wait', visitAt: null, now: 0 }; // wait → open → done
+  const morningView = () => ({ ...(dataState || {}), outlook: ctx.outlook });
+  function decideMorning(s) {
+    if (morning.phase !== 'wait') return;
+    if (!globalThis.CapMatin || !matinEl || (s.status !== 'ok' && s.status !== 'loading')) { morning.phase = 'done'; return; }
+    if (s.status !== 'ok' || !s.visit_loaded || !s.prefs_loaded) return;
+    const now = Date.now();
+    let show = false;
+    try { show = currentRoute() === 'accueil' && CapMatin.shouldShow(morningView(), now); } catch (e) { console.error('Cap: morning screen failed', e); }
+    if (!show) { morning.phase = 'done'; return; }
+    morning.phase = 'open';
+    morning.visitAt = s.visit ? s.visit.at : null;
+    morning.now = now;
+    render();
+    paintMorning(true);
+  }
+  function paintMorning(play) {
+    try { CapMatin.render(matinEl, morningView(), { visitAt: morning.visitAt, now: morning.now, play }); }
+    catch (e) { console.error('Cap: morning screen failed', e); }
+  }
+  // Leaves the morning screen for a tab and records the visit (at leaving time). A failed write is not an error to
+  // show: the screen comes back at the next opening.
+  function leaveMorning(route) {
+    if (morning.phase !== 'open') return;
+    morning.phase = 'done';
+    const hadFocus = matinEl.contains(document.activeElement);
+    clearTimeout(matinEl.__capMatin);
+    matinEl.classList.remove('is-playing');
+    if (globalThis.CapData) CapData.saveVisit(new Date().toISOString()).catch(() => {});
+    if (ROUTES.includes(route) && currentRoute() !== route) location.hash = route;
+    render(); // at once (the hashchange that follows repaints nothing new), so the focus can land on the tab's title
+    const h1 = $(`#h-${currentRoute()}`);
+    if (h1 && hadFocus) { h1.tabIndex = -1; h1.focus({ preventScroll: true }); }
+  }
+  if (matinEl) {
+    matinEl.addEventListener('click', (e) => {
+      if (morning.phase !== 'open') return;
+      if (e.target.closest('[data-m-leave]')) { leaveMorning('accueil'); return; }
+      if (e.target.closest('[data-m-replay]')) { CapMatin.replay(matinEl); return; }
+      const o = e.target.closest('[data-open]');
+      if (o) { const num = Number(o.dataset.open); if (Number.isInteger(num)) CapApp.openApp(num); }
+    });
+  }
+  // a tab leaves the morning screen, its own included (a click on the current tab changes no hash)
+  const nav = $('#nav');
+  if (nav) nav.addEventListener('click', (e) => {
+    const a = e.target.closest('a[data-route]');
+    if (!a || morning.phase !== 'open') return;
+    e.preventDefault();
+    leaveMorning(a.dataset.route);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || morning.phase !== 'open' || e.defaultPrevented) return;
+    if (document.querySelector('.dlg, #palette:not([hidden])')) return; // Escape closes those first
+    leaveMorning('accueil');
+  });
+
+  // The Suivi tab: hidden while no application has been sent (its route stays valid).
+  function syncTabs(s) {
+    const link = $('#nav [data-route="suivi"]');
+    if (!link) return;
+    const apps = s.snapshot && Array.isArray(s.snapshot.apps) ? s.snapshot.apps : [];
+    link.closest('li').hidden = !apps.some((a) => a && SENT.includes(a.status));
+  }
 
   function onState(s) {
     dataState = s;
     settle(s.prefs);
     applyPrefs(prefs());
-    if (s.status === 'unavailable' || (s.status !== 'loading' && s.prefs_loaded)) finishBoot(true);
+    syncTabs(s);
+    decideMorning(s);
+    if (s.status === 'unavailable' || (s.status !== 'loading' && s.prefs_loaded && s.visit_loaded)) finishBoot();
     try { syncOutlook(s); } catch (e) { console.error('Cap: Outlook sync failed', e); }
     schedule();
   }
 
-  window.addEventListener('hashchange', render);
+  // Any navigation leaves the morning screen (the palette, the back button); before it is decided, it cancels it.
+  window.addEventListener('hashchange', () => {
+    if (morning.phase === 'open') { leaveMorning(currentRoute()); return; }
+    if (morning.phase === 'wait') morning.phase = 'done';
+    render();
+  });
 
   globalThis.CapApp = {
     ROUTES, ACCENTS, currentRoute, render, prefs, setPrefs,
@@ -147,8 +227,10 @@
     // Goes to a screen; repaints it when it is already shown (so a pending CapUI.intent is consumed).
     show(route) {
       if (!ROUTES.includes(route)) return;
+      if (morning.phase === 'open') { leaveMorning(route); return; }
       if (currentRoute() === route) paint(false); else location.hash = route;
     },
+    morning: () => morning.phase,
     openApp(num) {
       if (!globalThis.CapUI) return;
       CapUI.intent.openApp = num;

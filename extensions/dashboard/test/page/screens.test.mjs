@@ -28,7 +28,8 @@ async function open(opts = {}) {
   p.page.on('dialog', (d) => { p.dialogs.push(d.message()); d.dismiss().catch(() => {}); });
   return p;
 }
-const body = (name) => `#screen-${name} .screen-body`;
+// #messages is an old link to Suivi, which shows the Messages screen until Task 13 (ruling R1).
+const body = (name) => `#screen-${name === 'messages' ? 'suivi' : name} .screen-body`;
 async function go(p, name, view = name) {
   await p.page.evaluate((n) => { location.hash = n; }, name);
   await p.page.waitForFunction(([sel, v, o]) => {
@@ -38,12 +39,12 @@ async function go(p, name, view = name) {
   await p.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 }
 
-test('Accueil (À faire): a greeting, then only the non-empty sections in order; no ring, KPI or mini-week', async () => {
+test('Accueil: a greeting, then only the non-empty sections in order; no ring, KPI or mini-week', async () => {
   const p = await open({ hash: 'accueil' });
   try {
     await go(p, 'accueil');
     await p.page.waitForFunction(() => document.querySelector('#interviews'));
-    assert.equal((await p.page.locator('#h-accueil').innerText()).trim(), 'À faire');
+    assert.equal((await p.page.locator('#h-accueil').innerText()).trim(), 'Accueil');
     assert.match(await p.page.locator('.home-greet').innerText(), /^Bonjour Camille/);
     // fixture: Acme is a ready dossier to read; Borealis, Echo and Foxtrot are due follow-ups; three events in the next 14 days
     assert.deepEqual(await p.page.locator('.home > section').evaluateAll((l) => l.map((e) => e.id)), ['to-review', 'followups', 'to-handle', 'interviews']);
@@ -2335,5 +2336,247 @@ test('Accueil: the follow-up text to copy is plain text, like the sheet', async 
     await p.page.waitForFunction(() => window.__copied.length === 1);
     assert.deepEqual(await p.page.evaluate(() => window.__copied), [plain]);
     assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+// ---- Task 10: the morning screen (« écran du matin »), the three tabs, the old links ----
+const YESTERDAY_EVENING = '2026-11-26T17:05:00.000Z'; // 18:05 in Paris, the day before NOW
+const NOW_ISO = new Date(NOW).toISOString();
+// The fixture with a given last visit (null: no settings/visite at all) and app patches.
+function morningDocs(visit, patches = {}) {
+  const docs = structuredClone(DOCS);
+  if (visit === null) delete docs['settings/visite']; else docs['settings/visite'] = { at: visit };
+  for (const [num, patch] of Object.entries(patches)) patchApp(docs, Number(num), patch);
+  return docs;
+}
+const garde = (at) => ({ verdict: 'garde', raison: null, par_candidat: false, at });
+const matin = (p) => p.page.locator('#matin');
+async function waitMatin(p) {
+  await matin(p).waitFor();
+  await p.page.waitForFunction(() => document.querySelector('#matin')?.dataset.view === 'matin');
+}
+
+test('morning screen: a visit yesterday and one new kept offer → the screen, its title, the offer with « Nouvelle »; the tab content is hidden', async () => {
+  const docs = morningDocs(YESTERDAY_EVENING, { 1: { first_seen_at: '2026-11-27T06:10:00.000Z', tri: garde('2026-11-27T06:12:00.000Z') } });
+  const p = await open({ docs, hash: 'accueil' });
+  try {
+    await waitMatin(p);
+    assert.match(await p.page.locator('#h-matin').innerText(), /^Bonjour/);
+    assert.match(await p.page.locator('#matin .m-since').innerText(), /^Depuis ta visite d'hier, 18 h 05/);
+    const offers = p.page.locator('#matin [data-m-offer]');
+    assert.equal(await offers.count(), 1);
+    assert.match(await offers.first().innerText(), /Acme/);
+    assert.match(await offers.first().innerText(), /Nouvelle/);
+    assert.equal(await p.page.locator('#screen-accueil').isVisible(), false);
+    assert.equal(await p.page.locator('#nav [data-route="accueil"]').getAttribute('aria-current'), 'page');
+    assert.ok(await p.page.locator('#matin button', { hasText: 'Voir mon tableau de bord' }).isVisible());
+    assert.ok(await p.page.locator('#matin button', { hasText: 'Revoir' }).isVisible());
+    // opening the screen records nothing: a page closed now shows it again next time
+    assert.equal(await p.page.evaluate(() => window.__fake.db.docs['settings/visite'].at), YESTERDAY_EVENING);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('morning screen: a visit already today → Accueil opens directly', async () => {
+  const docs = morningDocs('2026-11-27T06:30:00.000Z', { 1: { first_seen_at: '2026-11-27T06:10:00.000Z', tri: garde('2026-11-27T06:12:00.000Z') } });
+  const p = await open({ docs });
+  try {
+    await go(p, 'accueil');
+    await p.page.waitForTimeout(150);
+    assert.equal(await matin(p).isVisible(), false);
+    assert.ok(await p.page.locator('#screen-accueil').isVisible());
+    assert.equal(await p.page.evaluate(() => CapMatin.shouldShow(CapApp.state(), Date.now())), false);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('morning screen: nothing new since yesterday\'s visit → Accueil opens directly', async () => {
+  const p = await open({ docs: morningDocs('2026-11-26T20:00:00.000Z'), mcp: { mode: 'null' } });
+  try {
+    await go(p, 'accueil');
+    await p.page.waitForTimeout(150);
+    assert.equal(await matin(p).isVisible(), false);
+  } finally { await p.close(); }
+});
+
+test('morning screen without any recorded visit: only the last 24 hours (30 old offers, 1 new → one listed)', async () => {
+  const docs = morningDocs(null);
+  const part = Object.keys(docs).find((k) => k.startsWith('snapshot/apps-'));
+  const acme = docs[part].items.find((a) => a.num === 1);
+  for (let i = 0; i < 30; i++) {
+    docs[part].items.push({ ...structuredClone(acme), num: 100 + i, company: `Ancienne ${i}`, score: 4.9, dossier: null, first_seen_at: '2026-11-20T06:00:00.000Z', tri: garde('2026-11-20T06:05:00.000Z') });
+  }
+  docs[part].items.push({ ...structuredClone(acme), num: 200, company: 'Récente SAS', score: 3.1, dossier: null, first_seen_at: '2026-11-27T05:00:00.000Z', tri: garde('2026-11-27T05:05:00.000Z') });
+  const p = await open({ docs, mcp: { mode: 'null' } });
+  try {
+    await waitMatin(p);
+    const offers = p.page.locator('#matin [data-m-offer]');
+    assert.equal(await offers.count(), 1);
+    assert.match(await offers.first().innerText(), /Récente SAS/);
+    assert.doesNotMatch(await matin(p).innerText(), /Ancienne|et \d+ autres/);
+    assert.match(await p.page.locator('#matin .m-since').innerText(), /24 dernières heures/);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('morning screen: « Voir mon tableau de bord » writes settings/visite and shows Accueil; « Revoir » writes nothing', async () => {
+  const docs = morningDocs(YESTERDAY_EVENING, { 1: { first_seen_at: '2026-11-27T06:10:00.000Z', tri: garde('2026-11-27T06:12:00.000Z') } });
+  const p = await open({ docs });
+  try {
+    await waitMatin(p);
+    await p.page.locator('#matin button', { hasText: 'Revoir' }).click();
+    await p.page.waitForTimeout(100);
+    assert.equal(await p.page.evaluate(() => window.__fake.db.docs['settings/visite'].at), YESTERDAY_EVENING);
+    assert.ok(await matin(p).isVisible());
+    await p.page.locator('#matin button', { hasText: 'Voir mon tableau de bord' }).click();
+    await p.page.waitForFunction((at) => window.__fake.db.docs['settings/visite']?.at === at, NOW_ISO);
+    await p.page.locator('#screen-accueil').waitFor();
+    assert.equal(await matin(p).isVisible(), false);
+    assert.equal(await p.page.evaluate(() => CapApp.currentRoute()), 'accueil');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('morning screen: Escape and a tab both leave it and record the visit (never a trap)', async () => {
+  const docs = morningDocs(YESTERDAY_EVENING, { 1: { first_seen_at: '2026-11-27T06:10:00.000Z', tri: garde('2026-11-27T06:12:00.000Z') } });
+  const p = await open({ docs });
+  try {
+    await waitMatin(p);
+    await p.page.keyboard.press('Escape');
+    await p.page.waitForFunction((at) => window.__fake.db.docs['settings/visite']?.at === at, NOW_ISO);
+    assert.equal(await matin(p).isVisible(), false);
+    assert.ok(await p.page.locator('#screen-accueil').isVisible());
+  } finally { await p.close(); }
+  const q = await open({ docs });
+  try {
+    await waitMatin(q);
+    await q.page.locator('#nav [data-route="offres"]').click();
+    await q.page.waitForFunction((at) => window.__fake.db.docs['settings/visite']?.at === at, NOW_ISO);
+    await q.page.locator('#screen-offres').waitFor();
+    assert.equal(await matin(q).isVisible(), false);
+    assert.equal(await q.page.evaluate(() => location.hash), '#offres');
+    assert.deepEqual(q.errors, []);
+  } finally { await q.close(); }
+});
+
+test('morning screen under reduced motion: shown at once, no CSS animation running, even after « Revoir »', async () => {
+  const docs = morningDocs(YESTERDAY_EVENING, { 1: { first_seen_at: '2026-11-27T06:10:00.000Z', tri: garde('2026-11-27T06:12:00.000Z') } });
+  const p = await open({ docs, reducedMotion: false });
+  try {
+    await p.page.emulateMedia({ reducedMotion: 'reduce' });
+    await waitMatin(p);
+    assert.equal(await p.page.evaluate(() => document.getAnimations().length), 0);
+    await p.page.locator('#matin button', { hasText: 'Revoir' }).click();
+    await p.page.waitForTimeout(50);
+    assert.equal(await p.page.evaluate(() => document.getAnimations().length), 0);
+    assert.ok(await p.page.locator('#matin [data-m-offer]').first().isVisible());
+  } finally { await p.close(); }
+  const q = await open({ docs, reducedMotion: true });
+  try {
+    await waitMatin(q);
+    assert.equal(await q.page.evaluate(() => document.getAnimations().length), 0);
+  } finally { await q.close(); }
+});
+
+test('morning screen with motion: offers rise one by one (90 ms apart), set-aside ones slide left; nothing left running afterwards', async () => {
+  const docs = morningDocs(YESTERDAY_EVENING, {
+    1: { first_seen_at: '2026-11-27T06:10:00.000Z', tri: garde('2026-11-27T06:12:00.000Z') },
+  });
+  const part = Object.keys(docs).find((k) => k.startsWith('snapshot/apps-'));
+  const acme = docs[part].items.find((a) => a.num === 1);
+  docs[part].items.push({ ...structuredClone(acme), num: 300, company: 'Seconde SARL', score: 3.6, dossier: null, first_seen_at: '2026-11-27T06:20:00.000Z', tri: garde('2026-11-27T06:21:00.000Z') });
+  docs[part].items.push({ ...structuredClone(acme), num: 301, company: 'Lointaine SA', score: 3.0, dossier: null, first_seen_at: '2026-11-27T06:20:00.000Z', tri: { verdict: 'ecarte', raison: 'Hors zone : Ville-Lointaine, 105 km', par_candidat: false, at: '2026-11-27T06:21:00.000Z' } });
+  const p = await open({ docs, reducedMotion: false, mcp: { mode: 'null' } });
+  try {
+    await waitMatin(p);
+    const anims = await p.page.evaluate(() => document.getAnimations().map((a) => ({ name: a.animationName, delay: a.effect.getTiming().delay, el: a.effect.target.closest('[data-m-offer], [data-m-out]')?.dataset ? Object.keys(a.effect.target.closest('[data-m-offer], [data-m-out]').dataset)[0] : null })));
+    const offers = anims.filter((a) => a.el === 'mOffer').map((a) => a.delay).sort((a, b) => a - b);
+    assert.equal(offers.length, 2);
+    assert.equal(offers[1] - offers[0], 90);
+    assert.ok(anims.some((a) => a.el === 'mOut'), 'the set-aside offer slides');
+    assert.match(await p.page.locator('#matin [data-m-out]').innerText(), /Lointaine SA[\s\S]*Hors zone : Ville-Lointaine, 105 km/);
+    await p.page.waitForFunction(() => document.getAnimations().length === 0, null, { timeout: 5000 });
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('morning screen: groups in order, none empty, hostile values as text, « et n autres » past 8 offers', async () => {
+  const docs = morningDocs(YESTERDAY_EVENING);
+  const part = Object.keys(docs).find((k) => k.startsWith('snapshot/apps-'));
+  const acme = docs[part].items.find((a) => a.num === 1);
+  for (let i = 0; i < 10; i++) {
+    docs[part].items.push({ ...structuredClone(acme), num: 400 + i, company: i === 0 ? '<img src=x onerror=alert(1)>' : `Neuve ${i}`, score: 3 + i / 10, dossier: null, first_seen_at: '2026-11-27T06:00:00.000Z', tri: garde('2026-11-27T06:01:00.000Z') });
+  }
+  docs[part].items.push({ ...structuredClone(acme), num: 500, company: 'Douteuse', dossier: null, first_seen_at: '2026-11-27T06:00:00.000Z', tri: { verdict: 'a_verifier', raison: 'Lieu à situer : Bourg-<b>Exemple</b>', par_candidat: false, at: '2026-11-27T06:01:00.000Z' } });
+  const p = await open({ docs, mcp: { mode: 'null' } });
+  try {
+    await waitMatin(p);
+    assert.deepEqual(await p.page.locator('#matin .m-group h2').allInnerTexts(), ['Nouvelles offres, par note', 'À vérifier']);
+    // every group in the DOM has items; no title without its list
+    assert.deepEqual(await p.page.evaluate(() => [...document.querySelectorAll('#matin .m-group')].map((g) => g.querySelectorAll('li').length > 0)), [true, true]);
+    assert.equal(await p.page.locator('#matin [data-m-offer]').count(), 8);
+    assert.match(await p.page.locator('#matin .m-more').innerText(), /^et 2 autres$/);
+    // sorted by score: 4.0 (Neuve 9) first
+    assert.match(await p.page.locator('#matin [data-m-offer]').first().innerText(), /Neuve 9/);
+    assert.match(await p.page.locator('#matin [data-m-check]').innerText(), /Lieu à situer : Bourg-<b>Exemple<\/b>/);
+    assert.equal(await p.page.locator('#matin img, #matin b').count(), 0);
+    assert.deepEqual(p.dialogs, []);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('morning screen: replies (a new status proposal) and set-aside offers of the triage after the visit', async () => {
+  const docs = withProposals([proposal(P_COBALT, 3, 'Cobalt SAS', 'Applied', 'Interview', { date: '2026-11-27T07:15:00Z', subject: 'Invitation à un entretien' })], morningDocs('2026-11-26T05:00:00.000Z'));
+  const p = await open({ docs, mcp: { mode: 'null' } });
+  try {
+    await waitMatin(p);
+    const titles = await p.page.locator('#matin .m-group h2').allInnerTexts();
+    assert.deepEqual(titles, ['Réponses reçues', 'Écartées automatiquement']);
+    assert.match(await p.page.locator('#matin [data-m-reply]').innerText(), /Cobalt SAS[\s\S]*Invitation à un entretien/);
+    // the triage line of 2026-11-26T06:31Z is after the visit; Kilo (2026-11-25) is not
+    const out = await p.page.locator('#matin [data-m-out]').allInnerTexts();
+    assert.equal(out.length, 1);
+    assert.match(out[0], /careers\.hotel-exemple\.test[\s\S]*Hors zone : Ville-Lointaine, 105 km/);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('tabs: Accueil, Offres, Suivi; #messages leads to Suivi, #candidatures to Offres; Suivi hidden while nothing is sent', async () => {
+  const p = await open();
+  try {
+    await go(p, 'accueil');
+    assert.deepEqual(await p.page.evaluate(() => CapApp.ROUTES), ['accueil', 'offres', 'suivi']);
+    assert.deepEqual((await p.page.locator('#nav .nav-item:visible').allInnerTexts()).map((s) => s.trim()), ['Accueil', 'Offres', 'Suivi']);
+    for (const [hash, want] of [['messages', 'suivi'], ['candidatures', 'offres'], ['suivi', 'suivi'], ['nimportequoi', 'accueil']]) {
+      await p.page.evaluate((h) => { location.hash = h; }, hash);
+      await p.page.waitForFunction((n) => !document.getElementById(`screen-${n}`).hidden, want);
+      assert.equal(await p.page.evaluate(() => CapApp.currentRoute()), want, `#${hash}`);
+      assert.deepEqual(await p.page.evaluate(() => [...document.querySelectorAll('[data-screen]')].filter((e) => !e.hidden).map((e) => e.dataset.screen)), [want]);
+    }
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  const docs = structuredClone(DOCS);
+  for (const n of [2, 3, 4, 5, 6, 7]) patchApp(docs, n, { status: 'Evaluated', applied_on: null });
+  const q = await open({ docs });
+  try {
+    await go(q, 'accueil');
+    assert.deepEqual((await q.page.locator('#nav .nav-item:visible').allInnerTexts()).map((s) => s.trim()), ['Accueil', 'Offres']);
+    await q.page.evaluate(() => { location.hash = 'suivi'; });
+    await q.page.waitForFunction(() => !document.getElementById('screen-suivi').hidden);
+    assert.deepEqual(q.errors, []);
+  } finally { await q.close(); }
+});
+
+test('style: system font, no Google Fonts, light grey page and white cards', async () => {
+  const p = await open();
+  try {
+    await go(p, 'accueil');
+    assert.equal(await p.page.locator('link[href*="fonts.googleapis"], link[href*="fonts.gstatic"]').count(), 0);
+    const st = await p.page.evaluate(() => ({ font: getComputedStyle(document.body).fontFamily, bg: getComputedStyle(document.body).backgroundColor, h1: getComputedStyle(document.querySelector('#h-accueil')).fontSize, w: getComputedStyle(document.querySelector('#h-accueil')).fontWeight }));
+    assert.match(st.font, /^-apple-system/);
+    assert.doesNotMatch(st.font, /Manrope|Fraunces/);
+    assert.equal(st.bg, 'rgb(242, 242, 247)');
+    assert.equal(st.h1, '34px');
+    assert.equal(st.w, '800');
   } finally { await p.close(); }
 });

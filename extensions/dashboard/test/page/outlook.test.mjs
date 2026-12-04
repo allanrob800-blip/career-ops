@@ -20,7 +20,9 @@ async function open(opts = {}) {
   p.page.on('dialog', (d) => { p.dialogs.push(d.message()); d.dismiss().catch(() => {}); });
   return p;
 }
-const body = (name) => `#screen-${name} .screen-body`;
+// #messages leads to Suivi, which shows the Messages screen until Task 13 (ruling R1).
+const sec = (name) => (name === 'messages' ? 'suivi' : name);
+const body = (name) => `#screen-${sec(name)} .screen-body`;
 // Waits for the screen to be rendered and for its Outlook section to reach `outlook` (ok | error | unavailable).
 async function go(p, name, outlook = 'ok') {
   await p.page.evaluate((n) => { location.hash = n; }, name);
@@ -467,7 +469,7 @@ async function openClocked(fake) {
 const screenText = (p, name) => p.page.evaluate(async (n) => {
   location.hash = n;
   await new Promise((r) => setTimeout(r, 0));
-  return document.querySelector(`#screen-${n} .screen-body`).textContent.replace(/\s+/g, ' ');
+  return document.querySelector(`#screen-${n === 'messages' ? 'suivi' : n} .screen-body`).textContent.replace(/\s+/g, ' ');
 }, name);
 
 test('a sync cut short before any complete generation: every screen says so, Outlook starts from the meta', async () => {
@@ -485,7 +487,7 @@ test('a sync cut short before any complete generation: every screen says so, Out
     await p.page.clock.runFor(100);
     const msgs = await screenText(p, 'messages');
     assert.match(msgs, /Suite à notre échange/); // matched to Acme through the meta's companies
-    assert.match(await p.page.evaluate(() => document.querySelector('#screen-messages [data-group="Acme"]')?.textContent || ''), /Acme/);
+    assert.match(await p.page.evaluate(() => document.querySelector('#screen-suivi [data-group="Acme"]')?.textContent || ''), /Acme/);
     const senders = await p.page.evaluate(() => window.__calls.filter((c) => c.ns === 'mcp' && c.args[2] && c.args[2].sender).map((c) => c.args[2].sender));
     assert.deepEqual(senders, ['acme.fr']);
     assert.deepEqual(p.errors, []);

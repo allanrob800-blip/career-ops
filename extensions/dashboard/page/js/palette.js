@@ -7,9 +7,9 @@
 (() => {
   'use strict';
   const SCREENS = [
-    ['accueil', 'À faire', 'M3 11.5 12 4l9 7.5M5.5 10v9.5h13V10'],
+    ['accueil', 'Accueil', 'M3 11.5 12 4l9 7.5M5.5 10v9.5h13V10'],
     ['offres', 'Offres', null, 'target'],
-    ['messages', 'Messages', null, 'chat'],
+    ['suivi', 'Suivi', 'M4 18l5-6 4 3 7-9M15 6h5v5'],
   ];
   const KIND = { screen: 'Page', app: 'Candidature', offer: 'Offre' };
   const MAX = 12;

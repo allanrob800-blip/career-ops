@@ -15,8 +15,12 @@ export function fixtureDocs() {
   for (const k of ['CAREER_OPS_DATA_DIR', 'CAREER_OPS_TRACKER', 'CAREER_OPS_PROFILE']) delete env[k];
   // Pinned to NOW: follow-up urgencies are computed for the page's own clock, not for the day the suite runs.
   const out = JSON.parse(execFileSync(process.execPath, [EXPORT, '--now', NOW], { env, encoding: 'utf8' }));
-  return Object.fromEntries(out.docs.map((d) => [d.path, d.data]));
+  // A visit already recorded today (Paris): the page opens straight on its screen, without the morning screen.
+  // Tests of the morning screen replace or delete it.
+  return { ...Object.fromEntries(out.docs.map((d) => [d.path, d.data])), 'settings/visite': { at: VISIT_TODAY } };
 }
+
+export const VISIT_TODAY = '2026-11-27T07:30:00.000Z'; // 08:30 in Paris, the morning of NOW
 
 // Shape observed for outlook_email_search: one object per e-mail, then a trailer object. All senders are fictitious.
 export const EMAILS = [

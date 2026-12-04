@@ -1,4 +1,4 @@
-// ⌘K palette, stored accent themes, opening animation. Three screens: À faire, Offres, Messages.
+// ⌘K palette, stored accent themes, opening. Three tabs: Accueil, Offres, Suivi (the morning screen has its own tests in screens).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, launchBrowser, openPage } from './harness.mjs';
@@ -135,10 +135,10 @@ test('search ignores accents and case, covers companies, roles, offers and the t
     await p.page.keyboard.press('Control+K');
     await palette(p).waitFor();
     // no query: the three screens
-    assert.deepEqual((await optionTexts(p)).map((t) => t.replace(/ Page$/, '')), ['À faire', 'Offres', 'Messages']);
+    assert.deepEqual((await optionTexts(p)).map((t) => t.replace(/ Page$/, '')), ['Accueil', 'Offres', 'Suivi']);
     const input = p.page.locator('#pal-input');
-    await input.fill('MESSAGES');
-    assert.match((await optionTexts(p))[0], /^Messages/);
+    await input.fill('SUIVI');
+    assert.match((await optionTexts(p))[0], /^Suivi/);
     await input.fill('reglages'); // a deleted screen is no longer found
     assert.equal((await optionTexts(p)).filter((t) => /Page$/.test(t)).length, 0);
     await input.fill('ECHO sys');
@@ -166,9 +166,9 @@ test('search ignores accents and case, covers companies, roles, offers and the t
     // a screen name navigates
     await p.page.keyboard.press('Control+K');
     await palette(p).waitFor();
-    await p.page.locator('#pal-input').fill('messa');
+    await p.page.locator('#pal-input').fill('suiv');
     await p.page.keyboard.press('Enter');
-    await p.page.waitForFunction(() => location.hash === '#messages');
+    await p.page.waitForFunction(() => location.hash === '#suivi');
     assert.equal(await palette(p).isVisible(), false);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
@@ -261,15 +261,15 @@ test('typing in a dialog field never opens the palette; the shortcut does, and E
 });
 
 for (const stored of ['ocean', '"><img src=x onerror=alert(1)>', 'bleu violet']) {
-  test(`stored accent ${JSON.stringify(stored)} falls back to corail and never reaches the markup`, async () => {
+  test(`stored accent ${JSON.stringify(stored)} falls back to the default blue and never reaches the markup`, async () => {
     const docs = { ...DOCS, 'settings/prefs': { weekly_goal: 3, accent: stored, reduced_motion: false } };
     const p = await open({ docs });
     try {
       await go(p, 'accueil');
       await p.page.waitForFunction(() => window.CapApp.state()?.prefs.accent != null && window.CapApp.state().status === 'ok');
-      assert.equal(await acc(p), 'rgb(255, 90, 78)');
+      assert.equal(await acc(p), 'rgb(0, 98, 196)');
       const a = await p.page.evaluate(() => document.documentElement.dataset.accent);
-      assert.ok(a === undefined || a === 'corail', `data-accent=${a}`);
+      assert.ok(a === undefined || a === 'bleu', `data-accent=${a}`);
       const leak = await p.page.evaluate((v) => [...document.querySelectorAll('*')].filter((el) => [...el.attributes].some((at) => at.value.includes(v))).length, stored);
       assert.equal(leak, 0, 'stored value found in an attribute');
       assert.equal(await p.page.locator('img[src=x]').count(), 0);
@@ -281,7 +281,7 @@ for (const stored of ['ocean', '"><img src=x onerror=alert(1)>', 'bleu violet'])
   });
 }
 
-test('prefers-reduced-motion: nothing animates (no animation 100 ms after load), no opening reveal', async () => {
+test('prefers-reduced-motion: nothing animates (no animation 100 ms after load), the stage is shown at once', async () => {
   const p = await open({ reducedMotion: true });
   try {
     await p.page.waitForTimeout(100);
@@ -293,42 +293,24 @@ test('prefers-reduced-motion: nothing animates (no animation 100 ms after load),
     assert.equal(await p.page.evaluate(() => document.getAnimations().length), 0);
     assert.deepEqual(await p.page.evaluate(() => window.__anims), []);
     assert.equal(await p.page.evaluate(() => document.documentElement.classList.contains('cap-boot')), false);
-    assert.equal(await p.page.evaluate(() => getComputedStyle(document.getElementById('stage')).clipPath), 'none');
+    assert.equal(await p.page.evaluate(() => getComputedStyle(document.getElementById('stage')).opacity), '1');
   } finally { await p.close(); }
 });
 
-test('opening: one circular clip-path reveal with a blur lift, under 900 ms, once per load, nothing left running', async () => {
+// The morning screen replaced the circular reveal: no other opening animation is left (ruling: never two).
+test('opening: no circular reveal nor blur lift; the stage shows once the data is known; navigation replays nothing', async () => {
   const p = await open({ reducedMotion: false, docs: {} });
   try {
-    await p.page.waitForFunction(() => window.__anims.some((a) => a.name === 'cap-reveal'));
-    const during = await p.page.evaluate(() => {
-      const by = (name) => document.getAnimations().find((a) => a.animationName === name);
-      const frames = (name) => (by(name) ? by(name).effect.getKeyframes() : []);
-      const reveal = by('cap-reveal'), lift = by('cap-unblur');
-      return {
-        revealOn: reveal?.effect.target.id, liftOn: lift?.effect.target.id,
-        clip: frames('cap-reveal').map((k) => k.clipPath), blur: frames('cap-unblur').map((k) => k.filter),
-        glass: [reveal, lift].filter(Boolean).map((a) => getComputedStyle(a.effect.target).backdropFilter),
-      };
-    });
-    assert.equal(during.revealOn, 'stage');
-    assert.equal(during.liftOn, 'main');
-    assert.match(during.clip[0], /^circle\(0/);
-    assert.match(during.clip.at(-1), /^circle\(/);
-    assert.match(during.blur[0], /^blur\(/);
-    assert.deepEqual(during.glass, ['none', 'none'], 'the animated wrappers carry no backdrop-filter');
-    await p.page.waitForFunction(() => !document.documentElement.classList.contains('cap-open'));
-    const opening = (await p.page.evaluate(() => window.__anims)).filter((a) => /^cap-(reveal|unblur)$/.test(a.name));
-    assert.deepEqual(opening.map((a) => a.name).sort(), ['cap-reveal', 'cap-unblur']);
-    for (const a of opening) assert.ok(a.end > 0 && a.end < 900, `${a.name} ends at ${a.end} ms`);
-    assert.equal(await p.page.evaluate(() => document.getAnimations().length), 0);
+    await p.page.waitForFunction(() => !document.documentElement.classList.contains('cap-boot'));
+    const names = (await p.page.evaluate(() => window.__anims)).map((a) => a.name);
+    assert.ok(!names.some((n) => /^cap-(reveal|unblur|failsafe)$/.test(n)), names.join(','));
     assert.equal(await p.page.evaluate(() => getComputedStyle(document.getElementById('stage')).clipPath), 'none');
     assert.equal(await p.page.evaluate(() => getComputedStyle(document.getElementById('main')).filter), 'none');
-    // not replayed by navigation or by a preference change
-    await p.page.evaluate(() => CapApp.setPrefs({ accent: 'bleu' }));
+    assert.equal(await p.page.evaluate(() => getComputedStyle(document.getElementById('stage')).opacity), '1');
+    await p.page.evaluate(() => CapApp.setPrefs({ accent: 'violet' }));
     await go(p, 'offres', 'gate-empty');
     await p.page.waitForTimeout(150);
-    assert.equal((await p.page.evaluate(() => window.__anims)).filter((a) => a.name === 'cap-reveal').length, 1);
+    assert.ok(!(await p.page.evaluate(() => window.__anims)).some((a) => /^cap-/.test(a.name)));
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
@@ -337,46 +319,42 @@ test('opening with data: the home screen ends with no animation left running', a
   const p = await open({ reducedMotion: false });
   try {
     await go(p, 'accueil');
-    await p.page.waitForFunction(() => window.__anims.some((a) => a.name === 'cap-reveal'));
-    await p.page.waitForFunction(() => !document.documentElement.classList.contains('cap-open') && !document.querySelector('.is-entering'));
+    await p.page.waitForFunction(() => !document.documentElement.classList.contains('cap-boot') && !document.querySelector('.is-entering'));
     await p.page.waitForFunction(() => document.getAnimations().length === 0);
     assert.ok(await p.page.locator('.home-greet').isVisible());
   } finally { await p.close(); }
 });
 
-test('stored « réduire les animations »: the opening reveal never starts and the page is shown', async () => {
+test('stored « réduire les animations »: nothing animates at opening and the page is shown', async () => {
   const docs = { ...DOCS, 'settings/prefs': { weekly_goal: 3, accent: 'corail', reduced_motion: true } };
   const p = await open({ reducedMotion: false, docs });
   try {
     await go(p, 'accueil');
     await p.page.waitForFunction(() => document.documentElement.dataset.motion === 'reduce');
     await p.page.waitForTimeout(250);
-    const names = (await p.page.evaluate(() => window.__anims)).map((a) => a.name);
-    assert.ok(!names.includes('cap-reveal') && !names.includes('cap-unblur'), names.join(','));
     assert.equal(await p.page.evaluate(() => document.documentElement.classList.contains('cap-boot')), false);
-    assert.equal(await p.page.evaluate(() => getComputedStyle(document.getElementById('stage')).clipPath), 'none');
+    assert.equal(await p.page.evaluate(() => getComputedStyle(document.getElementById('stage')).opacity), '1');
     assert.equal(await p.page.evaluate(() => document.getAnimations().length), 0);
   } finally { await p.close(); }
 });
 
-test('no database answer: the page stops waiting and shows itself without the reveal', async () => {
+test('no database answer: the page stops waiting and shows itself', async () => {
   const p = await open({ reducedMotion: false, manualStart: true });
   try {
     assert.equal(await p.page.evaluate(() => document.documentElement.classList.contains('cap-boot')), true);
     await p.page.waitForFunction(() => !document.documentElement.classList.contains('cap-boot'), null, { timeout: 2000 });
-    assert.equal(await p.page.evaluate(() => getComputedStyle(document.getElementById('stage')).clipPath), 'none');
-    assert.ok(!(await p.page.evaluate(() => window.__anims)).some((a) => a.name === 'cap-reveal'));
+    assert.equal(await p.page.evaluate(() => getComputedStyle(document.getElementById('stage')).opacity), '1');
   } finally { await p.close(); }
 });
 
 test('CSS failsafe: when app.js never runs, the page still shows itself after about 1.5 s', async () => {
   const p = await open({ reducedMotion: false, block: /\/js\/app\.js$/ });
   try {
-    const clip = () => p.page.evaluate(() => getComputedStyle(document.getElementById('stage')).clipPath);
+    const opacity = () => p.page.evaluate(() => getComputedStyle(document.getElementById('stage')).opacity);
     assert.equal(await p.page.evaluate(() => typeof globalThis.CapApp), 'undefined');
     assert.equal(await p.page.evaluate(() => document.documentElement.classList.contains('cap-boot')), true);
-    assert.match(await clip(), /^circle\(0/);
-    await p.page.waitForFunction(() => getComputedStyle(document.getElementById('stage')).clipPath === 'none', null, { timeout: 2500 });
+    assert.equal(await opacity(), '0');
+    await p.page.waitForFunction(() => getComputedStyle(document.getElementById('stage')).opacity === '1', null, { timeout: 2500 });
   } finally { await p.close(); }
 });
 

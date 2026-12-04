@@ -178,7 +178,7 @@ test('keyboard: arrows move the active option and wrap, Tab stays inside, click 
   const p = await open();
   try {
     await go(p, 'accueil');
-    await p.page.waitForFunction(() => document.querySelector('[data-count=messages]')); // Outlook delivered
+    await p.page.waitForFunction(() => document.querySelector('#interviews')); // Outlook delivered
     const requests = [];
     p.page.on('request', (r) => requests.push(r.url()));
     const calls = await p.page.evaluate(() => window.__calls.length);
@@ -340,7 +340,7 @@ test('opening with data: the home screen ends with no animation left running', a
     await p.page.waitForFunction(() => window.__anims.some((a) => a.name === 'cap-reveal'));
     await p.page.waitForFunction(() => !document.documentElement.classList.contains('cap-open') && !document.querySelector('.is-entering'));
     await p.page.waitForFunction(() => document.getAnimations().length === 0);
-    assert.ok(await p.page.locator('#goal-count').isVisible());
+    assert.ok(await p.page.locator('.home-greet').isVisible());
   } finally { await p.close(); }
 });
 

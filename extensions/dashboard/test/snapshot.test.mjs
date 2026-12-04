@@ -761,3 +761,47 @@ test('Cap fields on empty inputs: no tri, no discards, default routine', () => {
   assert.deepEqual(s.ecartees_triage, []);
   assert.deepEqual(s.routine, { at: null, echecs: [], heure: '07:00' });
 });
+
+// ---- Cap fix: offre_fermee; proposals and follow-ups of absorbed or archived rows ----
+test('offre_fermee: true only for a Discarded row whose note says « offre fermée » (any case, any accents)', () => {
+  const input = loadFixtureInput(NOW);
+  input.trackerContent = input.trackerContent
+    .replace('| Gamma Corp | Analyst | 3.5/5 | Rejected | ❌ | — | Fictional fixture |', '| Gamma Corp | Analyst | 3.5/5 | Discarded | ❌ | — | Fictional, OFFRE FERMEE le 2026-11-20 |')
+    .replace('| Delta Labs | Platform Engineer | 3.8/5 | Applied | ❌ | — | Fictional fixture |', '| Delta Labs | Platform Engineer | 3.8/5 | Discarded | ❌ | — | Pas pour moi |')
+    .replace('| Hacker | 2.1/5 | SKIP | ❌ | — | Hostile company name fixture |', '| Hacker | 2.1/5 | SKIP | ❌ | — | offre fermée |');
+  const byNum = Object.fromEntries(buildSnapshot(input).apps.map((a) => [a.num, a]));
+  assert.equal(byNum[7].offre_fermee, true);
+  assert.equal(byNum[4].offre_fermee, false, 'Discarded by the candidate');
+  assert.equal(byNum[8].offre_fermee, false, 'SKIP, not Discarded');
+  assert.equal(byNum[1].offre_fermee, false);
+  input.trackerContent = input.trackerContent.replace('OFFRE FERMEE', 'Offre fermée');
+  assert.equal(buildSnapshot(input).apps.find((a) => a.num === 7).offre_fermee, true);
+});
+
+const proposal = (id, ref, to) => ({ id: `p-${id}`, ref, to_status: to, evidence: { from: 'rh@exemple.test', date: '2026-11-26T08:00:00Z', subject: 'Fictif', excerpt: 'Fictif.' } });
+
+test('proposals: an absorbed row re-points to the kept card, dropped when the kept card already has that status', () => {
+  const input = loadFixtureInput(NOW);
+  input.capOffres['4'] = { first_seen_at: null, tri: null, doublon_de: 3, verifiee_at: null };
+  input.proposals = [proposal('0000000000000001', 4, 'Interview'), proposal('0000000000000002', 4, 'Applied'), proposal('0000000000000003', 6, 'Offer')];
+  const s = buildSnapshot(input);
+  assert.deepEqual(s.proposals.map((p) => [p.id, p.ref, p.company, p.from_status, p.to_status]), [
+    ['p-0000000000000001', 3, 'Cobalt SAS', 'Applied', 'Interview'],
+    ['p-0000000000000003', 6, 'Foxtrot', 'Interview', 'Offer'],
+  ]);
+});
+
+test('proposals: a proposal whose row is archived is dropped', () => {
+  const input = loadFixtureInput(new Date('2026-12-14T10:00:00Z'));
+  input.proposals = [proposal('0000000000000004', 7, 'Interview'), proposal('0000000000000005', 8, 'Applied')];
+  assert.deepEqual(buildSnapshot(input).proposals.map((p) => p.ref), [8]);
+});
+
+test('followups_due: an absorbed row has no follow-up of its own', () => {
+  const input = loadFixtureInput(NOW);
+  assert.deepEqual(buildSnapshot(input).followups_due.map((f) => f.num), [2, 5, 6]);
+  input.capOffres['2'] = { first_seen_at: null, tri: null, doublon_de: 5, verifiee_at: null };
+  const s = buildSnapshot(input);
+  assert.deepEqual(s.followups_due.map((f) => f.num), [5, 6]);
+  assert.deepEqual(s.apps.find((a) => a.num === 5).sources.map((x) => x.num), [5, 2]);
+});

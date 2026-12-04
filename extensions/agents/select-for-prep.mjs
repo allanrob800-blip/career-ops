@@ -13,6 +13,7 @@ import { isMainModule } from '../../lib/is-main-module.mjs';
 import { summarizeReport } from '../dashboard/lib/report-summary.mjs';
 import { readDossiers } from './lib/dossiers.mjs';
 import { readPrepRequests } from './lib/prep-requests.mjs';
+import { readCapOffres, effectiveVerdict } from './lib/cap-offres.mjs';
 import { isAggregatorUrl } from '../../url-key.mjs';
 
 export const MIN_SCORE = 4.0;
@@ -39,8 +40,11 @@ function preparedOn(dossiers, today) {
 // Why an Evaluated row is not prepared today, or null when it may be. Checks run in this order; the first that
 // fails is reported.
 // A requested row (the candidate pressed « Préparer le dossier ») skips the score floor only.
+// row.tri_verdict: the effective tri verdict ('garde' | 'a_verifier' | 'ecarte' | null), set by loadInput.
 export function exclusion(row, legitimacyByReport, dossiers, isRequested) {
   if (typeof row.score !== 'number' || Number.isNaN(row.score)) return 'no score';
+  // The morning sort (row.tri_verdict, from data/cap-offres.json) holds even for a requested row; null excludes nothing.
+  if (row.tri_verdict === 'ecarte' || row.tri_verdict === 'a_verifier') return `tri ${row.tri_verdict}`;
   if (!isRequested && row.score < MIN_SCORE) return `score below ${MIN_SCORE.toFixed(1)}`;
   const d = dossiers[String(row.num)];
   const state = isObj(d) ? d.state : null;
@@ -159,6 +163,7 @@ export function loadInput(root) {
   };
 
   const legitimacyByReport = new Map();
+  const capItems = readCapOffres(root).items;
   const rows = parsed.map((row) => {
     const reportNum = extractTrackerReportNumbers(row.report, row.notes)[0] ?? null;
     const rep = reportNum != null ? summaryOf(reportNum) : null;
@@ -174,6 +179,7 @@ export function loadInput(root) {
       role: row.role,
       url,
       report_num: rep ? reportNum : null,
+      tri_verdict: effectiveVerdict(capItems[String(row.num)]),
     };
   });
   return { rows, legitimacyByReport };

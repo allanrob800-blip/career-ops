@@ -239,6 +239,8 @@ const PREP_REFUSAL = {
   'no score': 'offre sans note : la routine ne la préparera pas',
   'no evaluation report': "offre sans rapport d'évaluation : la routine ne la préparera pas",
   'legitimacy Suspicious': 'annonce jugée suspecte : la routine ne la préparera pas',
+  'tri ecarte': "offre écartée : remets-la d'abord",
+  'tri a_verifier': "offre à vérifier : garde-la d'abord",
   'unconfirmed at employer': "annonce non confirmée chez l'employeur : la routine ne la préparera pas",
 };
 const FOLLOWUPS_HEADER = '# Follow-ups\n\n| # | App# | Date | Company | Role | Channel | Contact | Notes |\n|---|------|------|---------|------|---------|---------|-------|\n';

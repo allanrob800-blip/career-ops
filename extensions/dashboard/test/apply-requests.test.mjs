@@ -837,3 +837,19 @@ test('remettre_url keeps CRLF and places the line in the Pending section', () =>
   assert.equal(readFileSync(pipeFile(), 'utf8'),
     `# Pipeline\r\n\r\n## Pending\r\n\r\n- [ ] https://a.exemple.test/1\r\n- [ ] ${url}\r\n\r\n## Processed\r\n\r\n- [x] https://d.exemple.test/4\r\n`);
 });
+
+test('preparer is rejected for a row the morning sort set aside or left to check, accepted again once the candidate keeps it', () => {
+  evaluateRow4();
+  const setTri = (verdict, par = null) => writeFileSync(join(root(), 'data/cap-offres.json'), JSON.stringify({ schema: 1, items: {
+    4: { tri: { verdict, par_candidat: par ? { verdict: par, at: '2026-12-02T08:00:00Z' } : null } },
+  } }));
+  setTri('a_verifier');
+  const a = run([preparer('p1', 4)]).results[0];
+  assert.equal(a.state, 'rejected');
+  assert.equal(a.reason, "offre à vérifier : garde-la d'abord");
+  setTri('ecarte');
+  assert.equal(run([preparer('p2', 4)]).results[0].reason, "offre écartée : remets-la d'abord");
+  assert.equal(existsSync(prepFile()) && readPrep().items['4'] !== undefined, false);
+  setTri('ecarte', 'garde');
+  assert.equal(run([preparer('p3', 4)]).results[0].state, 'applied');
+});

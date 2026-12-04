@@ -2,7 +2,7 @@
 // Read-only CLI: the ready dossiers the candidate left waiting, and their old postings.
 //   node extensions/agents/aging.mjs [--today AAAA-MM-JJ]
 //   → {"ready_over_3_days":[{num, company, days}], "postings_over_21_days":[{num, company, days}]}
-// Population: dossiers `pret`, not validated, whose tracker row is Evaluated. ready_over_3_days: days since
+// Population: dossiers `pret`, not validated, whose tracker row is Evaluated and whose effective tri verdict (data/cap-offres.json) is not ecarte or a_verifier. ready_over_3_days: days since
 // prepared_at (Paris day) > 3. postings_over_21_days: the posting age from a publication date (never the « vue »
 // basis) > 21. Both sorted by days, descending. Writes nothing.
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
@@ -14,6 +14,7 @@ import { isMainModule } from '../../lib/is-main-module.mjs';
 import { summarizeReport } from '../dashboard/lib/report-summary.mjs';
 import { readDossiers } from './lib/dossiers.mjs';
 import { postedIndex, pipelinePosted, postingAge } from './lib/posting-age.mjs';
+import { readCapOffres, effectiveVerdict } from './lib/cap-offres.mjs';
 import { parisDay } from './select-for-prep.mjs';
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -41,6 +42,7 @@ export function aging(root, today) {
   const reportsDir = join(root, 'reports');
   const reportFiles = existsSync(reportsDir) ? readdirSync(reportsDir).filter((f) => /^\d+-.*\.md$/.test(f)).sort() : [];
 
+  const capItems = readCapOffres(root).items;
   const ready = [];
   const old = [];
   for (const [k, d] of Object.entries(store.dossiers)) {
@@ -48,6 +50,8 @@ export function aging(root, today) {
     const num = parseInt(k, 10);
     const row = rowByNum.get(num);
     if (!row || status.get(num) !== 'Evaluated') continue;
+    const verdict = effectiveVerdict(capItems[String(num)]);
+    if (verdict === 'ecarte' || verdict === 'a_verifier') continue;
     const prepared = typeof d.prepared_at === 'string' ? Date.parse(d.prepared_at) : NaN;
     if (Number.isNaN(prepared)) continue;
     const days = t - dayNumber(parisDay(new Date(prepared)));

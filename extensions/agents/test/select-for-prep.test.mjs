@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, cpSync, writeFileSync, readFileSync, mkdirSync } f
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { selectForPrep, selectLetters, selectWhyMissing } from '../select-for-prep.mjs';
+import { selectForPrep, selectLetters, selectWhyMissing, loadInput } from '../select-for-prep.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_ROOT = join(HERE, 'fixtures', 'root');
@@ -367,4 +367,27 @@ test('CLI reads data/prep-requests.json: a requested 3.6 row is selected with re
   writeFileSync(join(root, 'data', 'prep-requests.json'), JSON.stringify({ schema: 1, items: { 1: { requested_at: '2026-12-03T08:00:00Z' } } }));
   const after = JSON.parse(run([], root));
   assert.deepEqual(after.candidates.map((c) => [c.num, c.requested]), [[1, true]]);
+}));
+
+test('selectForPrep: an ecarte or a_verifier row is skipped with its tri reason, even requested; garde and null keep it', () => {
+  const rows = [row(1, { tri_verdict: 'ecarte' }), row(2, { tri_verdict: 'a_verifier' }), row(3, { tri_verdict: 'garde' }), row(4, { tri_verdict: null }), row(5)];
+  const out = selectForPrep({ rows, legitimacyByReport: new Map(), store: store(), max: 9 });
+  assert.deepEqual(out.candidates.map(pick), [3, 4, 5]);
+  assert.deepEqual(out.skipped, [{ num: 1, reason: 'tri ecarte' }, { num: 2, reason: 'tri a_verifier' }]);
+  const req = selectForPrep({ rows, legitimacyByReport: new Map(), store: store(), max: 9, requested: new Map([[1, '2026-12-01T08:00:00Z']]) });
+  assert.equal(req.skipped.find((s) => s.num === 1).reason, 'tri ecarte');
+});
+
+test('loadInput attaches the effective verdict: the candidate override wins, a row with no item or verdict gets null', () => withRoot((root) => {
+  mkdirSync(join(root, 'data'), { recursive: true });
+  const tri = (verdict, par) => ({ tri: { verdict, par_candidat: par ? { verdict: par, at: '2026-12-02T08:00:00Z' } : null } });
+  writeFileSync(join(root, 'data', 'cap-offres.json'), JSON.stringify({ schema: 1, items: {
+    1: tri('ecarte', 'garde'), 2: tri('ecarte', null), 3: tri(null, null),
+  } }));
+  const { rows } = loadInput(root);
+  const by = Object.fromEntries(rows.map((r) => [r.num, r.tri_verdict]));
+  assert.equal(by[1], 'garde');
+  assert.equal(by[2], 'ecarte');
+  assert.equal(by[3], null);
+  for (const r of rows) if (![1, 2, 3].includes(r.num)) assert.equal(r.tri_verdict, null);
 }));

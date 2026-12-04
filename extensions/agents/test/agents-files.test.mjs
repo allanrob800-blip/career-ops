@@ -58,7 +58,10 @@ const SPECIFIC = {
     '`letter.pdf` = le chemin du PDF, `validated_at` : `null`',
     // the candidate's choice (2026-11-29): a missing « Pourquoi » no longer blocks the letter; Claude's draft is marked
     "## Rédiger le pourquoi (quand le candidat n'a pas répondu)", '`letter.why_by` = `"claude"`', 'Ne jamais remplacer une réponse du candidat',
-    'ne pas le mettre dans `user_inputs`'],
+    'ne pas le mettre dans `user_inputs`',
+    // Task 12: the kit fields and the recruiter contact (modes/contacto.md), backfill, drafts only.
+    'a_short', 'letter.text', 'source_choice', 'contact', '3 requêtes', 'jamais de page LinkedIn', 'aucun nom inventé',
+    '`modes/contacto.md`', '--backfill', 'Site carrière de l\'entreprise', '`origin`', 'brouillons', 'Camille Test'],
   suivi: ['reply-watch', 'proposals.json', 'relances.json', 'lecture seule'],
   evaluateur: ['posting-guard.mjs', 'check-liveness.mjs', 'reserve-report-num.mjs', 'merge-tracker.mjs',
     "node capture-jd.mjs --find '<url>'", 'tu réutilises cette capture, sans relire la page',
@@ -69,6 +72,8 @@ const SPECIFIC = {
     '`**Verification:** active per rendered read (Firecrawl, AAAA-MM-JJ)`', '`**Verification:** unconfirmed (batch mode)`',
     // A Welcome to the Jungle company page is the employer's own publication.
     'Welcome to the Jungle : le verdict `employer_url` est accepté tel quel', '`isAggregatorUrl`',
+    // Optional salary header read by the dashboard.
+    '**Rémunération:**',
     // Republication with a material change: re-evaluation in place, on the existing tracker row (merge-tracker Pass 0).
     'republication de #NNN', '`**Supersedes:** report #NNN`', '## Ce qui a changé', 'jamais une deuxième ligne',
     "même `num`, même `company` et même `role` que la ligne existante", "l'URL de la ligne existante",
@@ -145,7 +150,10 @@ test('README: agents table, file contracts, routine, postule, Mac install, updat
     '## Mémoire partagée', 'data/journal/*.md merge=union', 'journal.mjs index --days 3', 'journal.mjs add --who routine',
     'journal.mjs add --who mac', 'fiche-entreprise.mjs --all', '.claude/skills/journal-de-bord/SKILL.md',
     // « Pourquoi » drafted by Claude
-    'select-for-prep.mjs --why-missing', '"why_by": "claude | candidat (facultatif)"']) {
+    'select-for-prep.mjs --why-missing', '"why_by": "claude | candidat (facultatif)"',
+    // Task 12: reliable routine and the new dossier fields
+    'routine-state.mjs due-employer-queries', 'routine-state.mjs mark-employer-queries', 'aging.mjs', 'data/routine-state.json',
+    '"a_short"', '"source_choice"', '"contact"', '"text"', 'J+7']) {
     assert.ok(text.includes(s), `missing: ${s}`);
   }
   assert.doesNotMatch(text, EMAIL);

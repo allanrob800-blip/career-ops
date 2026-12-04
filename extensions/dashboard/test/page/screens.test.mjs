@@ -691,23 +691,23 @@ function clipboardStub() {
 const requests = (p) => p.page.evaluate(() => Object.entries(window.__fake.db.docs).filter(([k]) => k.startsWith('requests/')).map(([, v]) => v));
 const toastText = (p, re) => p.page.waitForFunction((src) => [...document.querySelectorAll('#toasts .toast')].some((t) => new RegExp(src).test(t.textContent)), re.source);
 const sectionOrder = () => {
-  const keys = { '.strat': 'strategie', '.cv-open': 'voir-cv', '.letter-open': 'voir-lettre', '[data-dl=cv]': 'dl-cv', '[data-dl=letter]': 'dl-lettre',
-    '.msg-copy': 'copier', '#form-why': 'pourquoi', '#form-retouche': 'retouche', '#refuse-btn': 'refuser' };
-  const sec = document.querySelector('.cv-space');
+  const keys = { '#validate-btn': 'valider', '#form-retouche': 'retouche', '#refuse-btn': 'refuser', '.strat': 'strategie', '.cv-open': 'voir-cv', '.letter-open': 'voir-lettre',
+    '[data-dl=cv]': 'dl-cv', '[data-dl=letter]': 'dl-lettre', '.msg-copy': 'copier', '#form-why': 'pourquoi' };
+  const sec = document.querySelector('#app-detail .detail-main');
   return [...sec.querySelectorAll(Object.keys(keys).join(', '))].map((n) => keys[Object.keys(keys).find((k) => n.matches(k))]);
 };
 
-test('Espace CV: strategy, viewers, downloads, message, why, retouche, refusal, in this order; absent without a dossier', async () => {
+test('Sheet: decision (validate, retouche, refusal) then documents (strategy, viewers, downloads, message, why), in this order; absent without a dossier', async () => {
   const p = await openCv({ docs: withDossier(1), downloads: { mode: 'ok' }, init: clipboardStub });
   try {
     let dlg = await openSheet(p, 3);
-    assert.equal(await dlg.locator('.cv-space').count(), 0, 'no dossier, no Espace CV');
+    assert.equal(await dlg.locator('.cv-space, [data-block=decision], [data-block=documents]').count(), 0, 'no dossier, no Décision and no Documents');
     await p.page.keyboard.press('Escape');
     dlg = await openSheet(p, 1);
     const sec = dlg.locator('.cv-space');
-    assert.equal((await sec.locator('h3').innerText()).trim(), 'Espace CV');
+    assert.deepEqual(await dlg.locator('[data-block]:not([hidden]) > summary').allInnerTexts(), ['Offre', 'Décision', 'Documents', 'Suivi']);
     await sec.locator('[data-dl=cv]').waitFor();
-    assert.deepEqual(await p.page.evaluate(sectionOrder), ['strategie', 'voir-cv', 'voir-lettre', 'dl-cv', 'dl-lettre', 'copier', 'pourquoi', 'retouche', 'refuser']);
+    assert.deepEqual(await p.page.evaluate(sectionOrder), ['valider', 'retouche', 'refuser', 'strategie', 'voir-cv', 'voir-lettre', 'dl-cv', 'dl-lettre', 'copier', 'pourquoi']);
     // the strategy card: title, angle, proof with its source, kept keywords, dropped keywords with the reason, gaps
     const strat = await sec.locator('.strat').innerText();
     for (const t of ['Product Manager', 'Chef de produit qui relie les besoins des clients', 'Lancement d\'une application interne utilisée par trois équipes',
@@ -717,10 +717,10 @@ test('Espace CV: strategy, viewers, downloads, message, why, retouche, refusal, 
     assert.equal((await sec.locator('[data-dl=letter]').innerText()).trim(), 'Télécharger la lettre (PDF)');
     assert.equal((await sec.locator('.msg-text').innerText()).trim(), 'Bonjour, je vous propose ma candidature au poste de chef de produit.');
     assert.equal((await sec.locator('label[for=detail-why]').innerText()).trim(), 'Pourquoi cette entreprise ?');
-    assert.equal((await sec.locator('label[for=detail-retouche]').innerText()).trim(), 'Demander une retouche');
-    assert.equal((await sec.locator('#refuse-btn').innerText()).trim(), 'Refuser cette offre');
-    assert.equal((await sec.locator('.dossier-badge').innerText()).trim(), 'Prête');
-    assert.equal(await dlg.locator('.detail-links:not(.cv-viewers) .cv-open').count(), 0, '« Voir le CV » only once, in the Espace CV');
+    assert.equal((await dlg.locator('label[for=detail-retouche]').innerText()).trim(), 'Demander une retouche');
+    assert.equal((await dlg.locator('#refuse-btn').innerText()).trim(), 'Refuser l\'offre');
+    assert.equal((await dlg.locator('[data-block=head] .dossier-badge').innerText()).trim(), 'Prête');
+    assert.equal(await dlg.locator('.detail-links:not(.cv-viewers) .cv-open').count(), 0, '« Voir le CV » only once, in the Documents');
     assert.equal(await p.page.locator('a[href*="_blob"], a[download], object, embed').count(), 0);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
@@ -729,7 +729,7 @@ test('Espace CV: strategy, viewers, downloads, message, why, retouche, refusal, 
   try {
     const dlg = await openSheet(q, 1);
     await dlg.locator('[data-dl=cv]').waitFor();
-    assert.deepEqual(await q.page.evaluate(sectionOrder), ['strategie', 'voir-cv', 'dl-cv', 'copier', 'retouche', 'refuser']);
+    assert.deepEqual(await q.page.evaluate(sectionOrder), ['valider', 'retouche', 'refuser', 'strategie', 'voir-cv', 'dl-cv', 'copier']);
   } finally { await q.close(); }
   // a letter to complete but the why already given: no question either
   const r = await openCv({ docs: withDossier(1, { has_why: true }) });
@@ -768,10 +768,10 @@ test('Espace CV: hostile dossier values render as text, never as markup', async 
   try {
     const dlg = await openSheet(p, 1);
     await dlg.locator('[data-dl=cv]').waitFor();
-    assert.equal((await dlg.locator('.cv-space-head .dossier-badge').innerText()).trim(), 'À vérifier');
+    assert.equal((await dlg.locator('[data-block=head] .dossier-badge').innerText()).trim(), 'À vérifier');
     assert.equal(await p.page.locator('img').count(), 0);
     assert.equal(await dlg.locator('.letter-open, [data-dl=letter]').count(), 0, 'a hostile letter url/pages are dropped');
-    assert.ok((await dlg.locator('.cv-space').innerText()).split(HOSTILE).length >= 10);
+    assert.ok((await dlg.innerText()).split(HOSTILE).length >= 10);
     assert.equal(await p.page.locator('a[href^="javascript"], [src*="evil"]').count(), 0);
     await p.page.waitForTimeout(100);
     assert.deepEqual(p.dialogs, []);
@@ -1267,7 +1267,7 @@ test('Espace CV: « Valider pour envoi » writes a valider request and shows « 
     assert.ok(await box.locator('#unvalidate-btn').evaluate((b) => b.classList.contains('btn-soft')), 'secondary button');
     assert.equal(await box.locator('#validate-btn').count(), 0);
     assert.equal(await p.page.evaluate(() => document.activeElement?.id), 'unvalidate-btn');
-    assert.equal((await dlg.locator('.cv-space-head .dossier-badge').innerText()).trim(), 'Validée');
+    assert.equal((await dlg.locator('[data-block=head] .dossier-badge').innerText()).trim(), 'Validée');
     await p.page.waitForFunction(() => /validation pour envoi/.test(document.querySelector('#detail-pending')?.textContent || ''));
     // reopening the sheet keeps the validated state (the request is pending)
     await p.page.keyboard.press('Escape');
@@ -1278,7 +1278,7 @@ test('Espace CV: « Valider pour envoi » writes a valider request and shows « 
     assert.equal(await p.page.evaluate(() => document.activeElement?.id), 'validate-btn');
     const types = (await requests(p)).sort((a, b) => a.created_at.localeCompare(b.created_at)).map((r) => r.type);
     assert.deepEqual(types, ['valider', 'devalider']);
-    assert.equal((await again.locator('.cv-space-head .dossier-badge').innerText()).trim(), 'Prête');
+    assert.equal((await again.locator('[data-block=head] .dossier-badge').innerText()).trim(), 'Prête');
     await p.page.keyboard.press('Escape');
     again = await openSheet(p, 1);
     await again.locator('#validate-btn').waitFor();
@@ -1455,5 +1455,134 @@ test('Accueil « À envoyer »: a pending valider with a malformed created_at co
     await p.page.waitForTimeout(150);
     assert.equal(await p.page.locator('#to-send').innerHTML(), html);
     assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+// ---- Task 8: the sheet (fiche), one block per concern, opened from Offres ----
+const blockOrder = (p) => p.page.locator('#app-detail [data-block]').evaluateAll((els) => els.map((e) => e.dataset.block));
+const LETTER = 'Bonjour 😀 à tous.\n\nDeuxième paragraphe.\n\nCordialement';
+
+test('Sheet: blocks in the order head, decision, documents, kit, contact, suivi; no decision and no documents without a dossier', async () => {
+  const p = await openCv({ docs: withDossier(1) });
+  try {
+    await openSheet(p, 1);
+    assert.deepEqual(await blockOrder(p), ['head', 'decision', 'documents', 'kit', 'contact', 'suivi']);
+    assert.ok(await p.page.locator('#app-detail details.fiche-block').count() >= 6);
+    await p.page.keyboard.press('Escape');
+    await openSheet(p, 3);
+    assert.deepEqual(await blockOrder(p), ['head', 'kit', 'contact', 'suivi']);
+    assert.equal(await p.page.locator('#app-detail #validate-btn, #app-detail #form-retouche, #app-detail #refuse-btn, #app-detail .letter-text').count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Sheet head: score, « Pourquoi cette note » (two strengths then two gaps, cleaned), salary, age, links', async () => {
+  const p = await openCv({ docs: withApp(1, { salary: '55 à 60 k€ brut' }) });
+  try {
+    const dlg = await openSheet(p, 1);
+    const head = dlg.locator('[data-block=head]');
+    assert.match(await head.locator('.detail-chips').innerText(), /4[,.]2\/5/);
+    const why = head.locator('.fiche-why');
+    assert.equal((await why.locator('strong').innerText()).trim(), 'Pourquoi cette note');
+    assert.deepEqual(await why.locator('.why-item').allInnerTexts(), [
+      'five years leading product teams on B2B platforms', 'Strong overlap with the stated discovery practice',
+      'no direct experience with the French public sector', 'no certification mentioned in the posting is held']);
+    assert.equal(await why.locator('.why-item.good').count(), 2);
+    assert.equal(await why.locator('.why-item.gap').count(), 2);
+    assert.doesNotMatch(await why.innerText(), /[✅❌⚠]|Strength|Gap:/u);
+    assert.equal((await head.locator('.fiche-salary').innerText()).trim(), '55 à 60 k€ brut');
+    assert.match(await head.locator('.age-badge').innerText(), /annonce de 9 jours/);
+    const offer = head.locator('.detail-links a', { hasText: "Voir l'offre" });
+    assert.equal(await offer.getAttribute('href'), 'https://jobs.acme.fr/offres/product-manager-42');
+    assert.equal(await offer.getAttribute('rel'), 'noopener noreferrer');
+    const report = head.locator('button.report-open');
+    assert.equal((await report.innerText()).trim(), 'Rapport');
+    assert.equal(await head.locator('.report-box').evaluate((e) => e.open), false);
+    await report.click();
+    assert.equal(await head.locator('.report-box').evaluate((e) => e.open), true);
+    assert.match(await head.locator('.report-box').innerText(), /Product \/ Platform/);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  // no salary, no report, hostile url: none of them is shown, and nothing is a link to javascript:
+  const q = await openCv({ docs: withApp(1, { url: 'javascript:alert(1)', report_num: null }) });
+  try {
+    const dlg = await openSheet(q, 1);
+    assert.equal(await dlg.locator('.fiche-salary, .fiche-why, button.report-open').count(), 0);
+    assert.equal(await dlg.locator('a[href^="javascript"], a:has-text("Voir l\'offre")').count(), 0);
+    assert.deepEqual(q.errors, []);
+  } finally { await q.close(); }
+});
+
+test('Sheet documents: the letter\'s text in paragraphs with its counts and a « Copier » that copies plain text', async () => {
+  const p = await openCv({ docs: withDossier(1, { letter_text: LETTER }), init: clipboardStub });
+  try {
+    const dlg = await openSheet(p, 1);
+    const box = dlg.locator('[data-block=documents] .letter-box');
+    assert.equal((await box.locator('h4').innerText()).trim(), 'Texte de la lettre');
+    assert.deepEqual(await box.locator('.letter-text p').allInnerTexts(), ['Bonjour 😀 à tous.', 'Deuxième paragraphe.', 'Cordialement']);
+    assert.equal((await box.locator('.letter-count').innerText()).trim(), '7 mots · 53 caractères', 'words split on whitespace, characters are code points');
+    const btn = box.locator('.letter-copy');
+    assert.equal((await btn.innerText()).trim(), 'Copier');
+    await btn.click();
+    await toastText(p, /copiée/);
+    assert.deepEqual(await p.page.evaluate(() => window.__copied), [LETTER], 'plain text, paragraphs separated by a blank line');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  // a refused copy selects the text and says so
+  const q = await openCv({ docs: withDossier(1, { letter_text: LETTER }), init: clipboardStub });
+  try {
+    const dlg = await openSheet(q, 1);
+    await q.page.evaluate(() => { window.__clipFail = true; });
+    await dlg.locator('.letter-copy').click();
+    assert.match(await dlg.locator('#err-letter-copy').innerText(), /Copie impossible/);
+    assert.equal(await q.page.evaluate(() => getSelection().toString().includes('Deuxième paragraphe.')), true);
+    assert.deepEqual(q.errors, []);
+  } finally { await q.close(); }
+  // no letter_text: no block; hostile text stays text
+  const r = await openCv({ docs: withDossier(1, { letter_text: null }) });
+  try {
+    assert.equal(await (await openSheet(r, 1)).locator('.letter-box').count(), 0);
+  } finally { await r.close(); }
+  const h = await openCv({ docs: withDossier(1, { letter_text: `${HOSTILE}\n\n${HOSTILE}` }) });
+  try {
+    const dlg = await openSheet(h, 1);
+    assert.equal(await dlg.locator('.letter-text img').count(), 0);
+    assert.equal((await dlg.locator('.letter-text p').first().innerText()).trim(), HOSTILE);
+    assert.deepEqual(h.dialogs, []);
+  } finally { await h.close(); }
+});
+
+test('Sheet: the « Validée » badge only while the offer is Evaluated; focus goes back to the Offres row button on close', async () => {
+  const p = await openCv({ docs: withDossier(1, { validated_at: VALIDATED_AT }) });
+  try {
+    await go(p, 'offres');
+    const row = p.page.locator('.offer[data-num="1"] .row-open');
+    assert.match(await p.page.locator('.offer[data-num="1"] .dossier-badge').innerText(), /Validée/);
+    await row.focus();
+    await row.click();
+    const dlg = p.page.locator('#app-detail');
+    await dlg.waitFor();
+    assert.equal((await dlg.locator('[data-block=head] .dossier-badge').innerText()).trim(), 'Validée');
+    await p.page.keyboard.press('Escape');
+    await dlg.waitFor({ state: 'detached' });
+    assert.equal(await p.page.evaluate(() => document.activeElement?.classList.contains('row-open') && document.activeElement.closest('.offer')?.dataset.num), '1');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  const q = await openCv({ docs: withDossier(1, { validated_at: VALIDATED_AT }, { status: 'Applied' }) });
+  try {
+    const dlg = await openSheet(q, 1);
+    assert.equal((await dlg.locator('[data-block=head] .dossier-badge').innerText()).trim(), 'Prête');
+    assert.equal(await dlg.locator('#validate-box').count(), 0);
+  } finally { await q.close(); }
+});
+
+test('Sheet: CapFiche.refresh shows the pending requests of the row without rebuilding the sheet', async () => {
+  const p = await openCv({ docs: withDossier(1) });
+  try {
+    const dlg = await openSheet(p, 1);
+    await dlg.locator('#detail-note').fill('à garder');
+    await p.page.evaluate(() => CapFiche.refresh({ ...CapData.state, pending: [{ id: 'x', ref: 1, type: 'note', state: 'pending' }] }));
+    assert.match(await dlg.locator('#detail-pending').innerText(), /En attente de synchronisation/);
+    assert.equal(await dlg.locator('#detail-note').inputValue(), 'à garder');
   } finally { await p.close(); }
 });

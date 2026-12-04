@@ -345,12 +345,82 @@
     return `<span class="badge age-badge${n > AGE_RED_DAYS ? ' badge-late' : ''}">${label}</span>`;
   }
 
+  // ---- the pieces of an application row and of its sheet (Offres rows, the sheet): CV mark, dossier badge, pending badges ----
+  const pendingFor = (state, num) => state.pending.filter((p) => p.ref === num && (p.state === 'pending' || p.state === 'rejected'));
+
+  const REQ_LABEL = { note: 'note', why: 'pourquoi cette entreprise', retouche: 'retouche', valider: 'validation pour envoi', devalider: 'annulation de la validation' };
+  function pendingHtml(list) {
+    const { esc } = CapUI;
+    return list.map((p) => {
+      const what = p.type === 'status' ? `statut → ${statusLabel(p.to_status)}` : REQ_LABEL[p.type] || 'note';
+      if (p.state === 'rejected') return `<span class="badge badge-warn" title="${esc(p.reason || '')}">Demande refusée (${esc(what)})${p.reason ? ` : ${esc(p.reason)}` : ''}</span>`;
+      return `<span class="badge badge-pending"><i class="pulse" aria-hidden="true"></i>En attente de synchronisation <span class="badge-sub">(${esc(what)})</span></span>`;
+    }).join('');
+  }
+
+  // The CV is shown as its page images (/_blob/<asset id>, PNG): the frame refuses PDF links, downloads, <object>,
+  // <embed> and window.open, so cv_url (the PDF) is never linked. Only exact /_blob/<id> strings, at most 6 pages.
+  const CV_MAX_PAGES = 6;
+  const blobPages = (list) => (Array.isArray(list) ? list.map((v) => blobHref(v)).filter(Boolean).slice(0, CV_MAX_PAGES) : []);
+  const cvPages = (a) => blobPages(a.cv_pages);
+  const cvMark = (a) => (cvPages(a).length ? '<span class="cv-mark" title="CV disponible">CV</span>' : '');
+
+  // ---- the prepared dossier (apps[i].dossier, untrusted): only the expected shapes are kept ----
+  const DOSSIER_STATES = { pret: ['Prête', 'badge-good'], a_verifier: ['À vérifier', 'badge-warn'], a_refaire: ['Retouche demandée', 'badge-pending'] };
+  const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const txt = (v) => (typeof v === 'string' ? v.trim() : '');
+  const texts = (v) => (Array.isArray(v) ? v.map(txt).filter(Boolean) : []);
+  const pairs = (v, k1, k2) => (Array.isArray(v) ? v.filter(isObj).map((x) => [txt(x[k1]), txt(x[k2])]).filter(([x]) => x) : []);
+  // An ISO date string (validated_at, a request's created_at), else null.
+  const isoStamp = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+(?:Z|[+-]\d{2}:\d{2})?)?$/.test(v) && !Number.isNaN(Date.parse(v)) ? v : null);
+  const parisDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' });
+  function dossierOf(a) {
+    const d = a && a.dossier;
+    if (!isObj(d) || !Object.hasOwn(DOSSIER_STATES, d.state)) return null;
+    const s = isObj(d.strategy) ? d.strategy : null;
+    return {
+      state: d.state,
+      letter_state: d.letter_state, has_why: d.has_why === true,
+      why_draft: typeof d.why_draft === 'string' && d.why_draft.trim() !== '' ? d.why_draft : null,
+      retouche_pending: d.retouche_pending === true,
+      prepared_at: isoStamp(d.prepared_at),
+      validated_at: d.state === 'pret' ? isoStamp(d.validated_at) : null,
+      message: txt(d.message),
+      check_reasons: d.state === 'a_verifier' ? texts(d.check_reasons) : [],
+      strategy: s && {
+        titre_cv: txt(s.titre_cv), angle: txt(s.angle), lettre_angle: txt(s.lettre_angle),
+        preuves: pairs(s.preuves, 'texte', 'source'), repris: texts(s.mots_cles_repris),
+        ecartes: pairs(s.mots_cles_ecartes, 'mot', 'raison'), ecarts: pairs(s.ecarts, 'exigence', 'traitement'),
+      },
+      letter_text: typeof d.letter_text === 'string' && d.letter_text.trim() !== '' ? d.letter_text : null,
+      letter_url: blobHref(d.letter_url), letter_pages: blobPages(d.letter_pages), letter_stale: d.letter_stale === true,
+    };
+  }
+
+  // « Valider pour envoi »: the latest pending valider / devalider request of the row (this page's own included) decides,
+  // else the snapshot's validated_at. {on, at}: at is the ISO date of the validation (or of its pending request).
+  function validationOf(num, d) {
+    const p = globalThis.CapData && CapData.pendingValidation ? CapData.pendingValidation(num) : null;
+    if (p) return p.type === 'valider' ? { on: true, at: isoStamp(p.at) } : { on: false, at: null };
+    return { on: !!d.validated_at, at: d.validated_at };
+  }
+  // The status the row will have once the pending requests are applied, else its snapshot status.
+  const expectedOf = (a) => (globalThis.CapData && CapData.expectedStatus && CapData.expectedStatus(a.num)) || a.status;
+  // The dossier badge; a ready dossier the candidate validated, of an application still Evaluated, says « Validée ».
+  function dossierBadge(d, a) {
+    if (!d) return '';
+    const [label, cls] = d.state === 'pret' && a && expectedOf(a) === 'Evaluated' && validationOf(a.num, d).on ? ['Validée', 'badge-good'] : DOSSIER_STATES[d.state];
+    return `<span class="badge ${cls} dossier-badge">${esc(label)}</span>`;
+  }
+
+  const rowParts = { cvMark, dossierOf, dossierBadge, pendingFor, pendingHtml, validationOf, expectedOf, cvPages, blobPages, isoStamp, isObj, txt, parisDay };
+
   const intent = {}; // cross-screen requests: { openApp: 3 } for Offres (opens the sheet), { offerQuery: 'Acme' } for Offres
 
   globalThis.CapUI = {
     esc, safeHref, blobHref, hostOf, fold, countUp, toast, dialog, closeDialog, trapTab, gate, rebuild, reduced, emptyBlock, outlookNote, incompleteNote, INCOMPLETE,
     STATUSES, statusLabel, tone, isSent, figures, SENT, REPLIED, INTERVIEWED, OFFERED, CLOSED,
     today, parisHour, isoDay, addDays, daysBetween, week, fmtDay, fmtLong, fmtWeekday, fmtStamp, fmtNum, fmtPct, plural,
-    ICON, cleanBullet, ageBadge, intent, downloads, canDownload, downloadAsset, pdfName, copyText, COPY_FAILED,
+    ICON, cleanBullet, ageBadge, rowParts, intent, downloads, canDownload, downloadAsset, pdfName, copyText, COPY_FAILED,
   };
 })();

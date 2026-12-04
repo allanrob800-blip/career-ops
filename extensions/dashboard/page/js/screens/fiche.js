@@ -1,90 +1,19 @@
 /*
- * Candidatures: status filters, table (stacked cards on phones), columns by status above 1100px,
- * detail sheet with « Changer le statut » / « Ajouter une note » (written as requests, applied by Claude),
- * « Voir le CV » / « Voir la lettre »: the PDF's pages as images, shown in the same sheet (« ← Retour » or Escape
- * goes back), and the « Espace CV » of a prepared dossier: strategy, downloads, message, why, « Valider pour envoi »,
- * retouche, refusal.
+ * The sheet (« fiche ») of one offer, opened from Offres: collapsible blocks in a fixed order (head, decision, documents,
+ * kit, contact, suivi). Head: score and why, salary, age, links. Décision and Documents exist only for an offer with a
+ * prepared dossier: « Valider pour envoi », retouche, refusal; the CV and the letter (viewers, downloads, the letter's
+ * plain text to copy), the message, the « Pourquoi cette entreprise ? » answer. « ← Retour » or Escape leaves a viewer.
+ * kit and contact are empty placeholders the next tasks fill; suivi keeps the history, the status and the note requests.
  */
 (() => {
   'use strict';
-  const Screens = (globalThis.Screens = globalThis.Screens || {});
-  const EMPTY = ['Aucune candidature suivie pour l\'instant', 'Évaluez une offre dans career-ops : elle apparaîtra ici avec son statut et ses relances.'];
-  const ui = { filter: 'all', layout: 'table' };
-  let current = null; // { root, state }
+  const { dossierOf, dossierBadge, pendingFor, pendingHtml, validationOf, expectedOf, cvPages, parisDay } = CapUI.rowParts;
+  let current = null; // the last state handed to refresh()
   let detail = null; // { num, dlg }
-  const wide = globalThis.matchMedia ? matchMedia('(min-width: 1100px)') : { matches: false, addEventListener() {} };
-  const layout = () => (ui.layout === 'columns' && wide.matches ? 'columns' : 'table');
-  wide.addEventListener('change', () => { if (current && current.root && current.root.isConnected) { current.root.dataset.sig = ''; render(current.root, current.state); } });
-
-  const pendingFor = (state, num) => state.pending.filter((p) => p.ref === num && (p.state === 'pending' || p.state === 'rejected'));
-
-  const REQ_LABEL = { note: 'note', why: 'pourquoi cette entreprise', retouche: 'retouche', valider: 'validation pour envoi', devalider: 'annulation de la validation' };
-  function pendingHtml(list) {
-    const { esc } = CapUI;
-    return list.map((p) => {
-      const what = p.type === 'status' ? `statut → ${CapUI.statusLabel(p.to_status)}` : REQ_LABEL[p.type] || 'note';
-      if (p.state === 'rejected') return `<span class="badge badge-warn" title="${esc(p.reason || '')}">Demande refusée (${esc(what)})${p.reason ? ` : ${esc(p.reason)}` : ''}</span>`;
-      return `<span class="badge badge-pending"><i class="pulse" aria-hidden="true"></i>En attente de synchronisation <span class="badge-sub">(${esc(what)})</span></span>`;
-    }).join('');
-  }
-
-  // The CV is shown as its page images (/_blob/<asset id>, PNG): the frame refuses PDF links, downloads, <object>,
-  // <embed> and window.open, so cv_url (the PDF) is never linked. Only exact /_blob/<id> strings, at most 6 pages.
-  const CV_MAX_PAGES = 6;
-  const blobPages = (list) => (Array.isArray(list) ? list.map((v) => CapUI.blobHref(v)).filter(Boolean).slice(0, CV_MAX_PAGES) : []);
-  const cvPages = (a) => blobPages(a.cv_pages);
   const CV_STALE = '<p class="cv-stale small">Ce CV a été modifié depuis son envoi sur le tableau de bord.</p>';
   const LETTER_STALE = '<p class="cv-stale small">Cette lettre a été modifiée depuis son envoi sur le tableau de bord.</p>';
   const CV_MISSING = 'Page indisponible. Elle sera rétablie à la prochaine synchronisation.';
   const NO_PDF = '<p class="muted small cv-note">Le PDF n\'est pas téléchargeable depuis le tableau de bord : demandez-le à Claude dans la session.</p>';
-  const cvMark = (a) => (cvPages(a).length ? '<span class="cv-mark" title="CV disponible">CV</span>' : '');
-
-  // ---- the prepared dossier (apps[i].dossier, untrusted): only the expected shapes are kept ----
-  const DOSSIER_STATES = { pret: ['Prête', 'badge-good'], a_verifier: ['À vérifier', 'badge-warn'], a_refaire: ['Retouche demandée', 'badge-pending'] };
-  const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-  const txt = (v) => (typeof v === 'string' ? v.trim() : '');
-  const texts = (v) => (Array.isArray(v) ? v.map(txt).filter(Boolean) : []);
-  const pairs = (v, k1, k2) => (Array.isArray(v) ? v.filter(isObj).map((x) => [txt(x[k1]), txt(x[k2])]).filter(([x]) => x) : []);
-  // An ISO date string (validated_at, a request's created_at), else null.
-  const isoStamp = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+(?:Z|[+-]\d{2}:\d{2})?)?$/.test(v) && !Number.isNaN(Date.parse(v)) ? v : null);
-  const parisDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' });
-  function dossierOf(a) {
-    const d = a && a.dossier;
-    if (!isObj(d) || !Object.hasOwn(DOSSIER_STATES, d.state)) return null;
-    const s = isObj(d.strategy) ? d.strategy : null;
-    return {
-      state: d.state,
-      letter_state: d.letter_state, has_why: d.has_why === true,
-      why_draft: typeof d.why_draft === 'string' && d.why_draft.trim() !== '' ? d.why_draft : null,
-      retouche_pending: d.retouche_pending === true,
-      prepared_at: isoStamp(d.prepared_at),
-      validated_at: d.state === 'pret' ? isoStamp(d.validated_at) : null,
-      message: txt(d.message),
-      check_reasons: d.state === 'a_verifier' ? texts(d.check_reasons) : [],
-      strategy: s && {
-        titre_cv: txt(s.titre_cv), angle: txt(s.angle), lettre_angle: txt(s.lettre_angle),
-        preuves: pairs(s.preuves, 'texte', 'source'), repris: texts(s.mots_cles_repris),
-        ecartes: pairs(s.mots_cles_ecartes, 'mot', 'raison'), ecarts: pairs(s.ecarts, 'exigence', 'traitement'),
-      },
-      letter_url: CapUI.blobHref(d.letter_url), letter_pages: blobPages(d.letter_pages), letter_stale: d.letter_stale === true,
-    };
-  }
-
-  // « Valider pour envoi »: the latest pending valider / devalider request of the row (this page's own included) decides,
-  // else the snapshot's validated_at. {on, at}: at is the ISO date of the validation (or of its pending request).
-  function validationOf(num, d) {
-    const p = globalThis.CapData && CapData.pendingValidation ? CapData.pendingValidation(num) : null;
-    if (p) return p.type === 'valider' ? { on: true, at: isoStamp(p.at) } : { on: false, at: null };
-    return { on: !!d.validated_at, at: d.validated_at };
-  }
-  // The status the row will have once the pending requests are applied, else its snapshot status.
-  const expectedOf = (a) => (globalThis.CapData && CapData.expectedStatus && CapData.expectedStatus(a.num)) || a.status;
-  // The dossier badge; a ready dossier the candidate validated, of an application still Evaluated, says « Validée ».
-  function dossierBadge(d, a) {
-    if (!d) return '';
-    const [label, cls] = d.state === 'pret' && a && expectedOf(a) === 'Evaluated' && validationOf(a.num, d).on ? ['Validée', 'badge-good'] : DOSSIER_STATES[d.state];
-    return `<span class="badge ${cls} dossier-badge">${CapUI.esc(label)}</span>`;
-  }
   // The block is offered only for a ready dossier (with its prepared_at, sent with the request), with no retouche asked
   // for (snapshot or pending request), of an application that is (and will stay, given the pending requests) Evaluated.
   function canValidate(a, d, state) {
@@ -116,49 +45,6 @@
 
   const statusChip = (s) => `<span class="status s-${CapUI.tone(s)}">${CapUI.esc(CapUI.statusLabel(s))}</span>`;
 
-  function followHtml(a) {
-    if (!CapUI.isoDay(a.next_followup)) return '—';
-    const u = a.followup_urgency;
-    const cls = u === 'overdue' ? ' late' : u === 'urgent' ? ' soon' : '';
-    return `<span class="nowrap${cls}">${CapUI.esc(CapUI.fmtDay(a.next_followup))}</span>`;
-  }
-
-  function rowHtml(a, state) {
-    const { esc } = CapUI;
-    return `<tr data-num="${esc(a.num)}">
-      <td data-l="N°" class="num">${esc(a.num)}</td>
-      <td data-l="Entreprise" class="cell-co"><button type="button" class="row-open">${esc(a.company)}</button>${cvMark(a)}${dossierBadge(dossierOf(a), a)}<div class="row-pending">${pendingHtml(pendingFor(state, a.num))}</div></td>
-      <td data-l="Poste">${esc(a.role)}</td>
-      <td data-l="Note" class="num">${a.score != null ? esc(CapUI.fmtNum(a.score)) : '—'}</td>
-      <td data-l="Statut">${statusChip(a.status)}</td>
-      <td data-l="Envoyée le" class="nowrap">${esc(CapUI.fmtDay(a.applied_on))}</td>
-      <td data-l="Relance">${followHtml(a)}</td></tr>`;
-  }
-
-  function kanbanHtml(list, state) {
-    const { esc } = CapUI;
-    const cols = CapUI.STATUSES.map((s) => [s, list.filter((a) => a.status === s)]).filter(([, l]) => l.length);
-    return `<div class="kanban scroll">${cols.map(([s, l]) => `<section class="kcol" aria-label="${esc(CapUI.statusLabel(s))}">
-      <h3 class="kcol-head">${statusChip(s)}<span class="count">${esc(l.length)}</span></h3>
-      ${l.map((a) => `<article class="card glass kcard" data-num="${esc(a.num)}"><button type="button" class="row-open">${esc(a.company)}</button>${cvMark(a)}${dossierBadge(dossierOf(a), a)}
-        <p class="kcard-role">${esc(a.role)}</p><p class="kcard-meta">${a.score != null ? `${esc(CapUI.fmtNum(a.score))}/5` : ''}${CapUI.isoDay(a.next_followup) ? ` · relance ${esc(CapUI.fmtDay(a.next_followup))}` : ''}</p>
-        <div class="row-pending">${pendingHtml(pendingFor(state, a.num))}</div></article>`).join('')}</section>`).join('')}</div>`;
-  }
-
-  function listHtml(apps, state) {
-    const list = ui.filter === 'all' ? apps : apps.filter((a) => a.status === ui.filter);
-    if (!list.length) return '<p class="empty-inline">Aucune candidature avec ce statut.</p>';
-    if (layout() === 'columns') return kanbanHtml(list, state);
-    return `<table class="stack apps"><caption class="sr-only">Candidatures</caption><thead><tr>
-      <th scope="col" class="num">N°</th><th scope="col">Entreprise</th><th scope="col">Poste</th><th scope="col" class="num">Note</th>
-      <th scope="col">Statut</th><th scope="col">Envoyée le</th><th scope="col">Relance</th></tr></thead>
-      <tbody>${list.map((a) => rowHtml(a, state)).join('')}</tbody></table>`;
-  }
-
-  function sorted(snap) {
-    return [...(snap.apps || [])].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || b.num - a.num);
-  }
-
   // ---- detail sheet ----
   function historyHtml(a) {
     const ev = [[a.date, 'Évaluée'], [a.applied_on, 'Candidature envoyée'], [a.last_change, `Dernier changement · ${CapUI.statusLabel(a.status)}`]]
@@ -183,9 +69,55 @@
       ${list('Écarts', s.ecarts.map((p) => pair(p, ' : ')))}</div>`;
   }
 
-  // The « Espace CV » of a prepared dossier, in the order: strategy, viewers, downloads, message, why, « Valider pour
-  // envoi », retouche, refusal.
-  function cvSpaceHtml(a, d, state) {
+  const WHY_DONE = '<p class="req-done" role="status">Envoyé. Claude écrira la lettre à la prochaine session.</p>';
+  const block = (key, title, inner) => `<details class="fiche-block" data-block="${key}" open><summary>${CapUI.esc(title)}</summary><div class="fiche-body">${inner}</div></details>`;
+  // kit and contact: empty until the next tasks fill them (hidden, so the order test and the later fill keep the place)
+  const placeholder = (key) => `<details class="fiche-block" data-block="${key}" hidden></details>`;
+
+  // Plain text, paragraphs separated by blank lines; counted on what is copied.
+  const countWords = (s) => String(s).split(/\s+/).filter(Boolean).length;
+  const countChars = (s) => [...String(s)].length;
+  function letterTextHtml(text) {
+    const { esc } = CapUI;
+    const paras = text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
+    return `<div class="msg-box letter-box"><h4 class="strat-h">Texte de la lettre</h4>
+      <div class="letter-text">${paras.map((p) => `<p>${esc(p)}</p>`).join('')}</div>
+      <p class="muted small letter-count">${esc(CapUI.plural(countWords(text), 'mot', 'mots'))} · ${esc(CapUI.plural(countChars(text), 'caractère', 'caractères'))}</p>
+      <div class="req-row"><button type="button" class="btn btn-soft letter-copy">${CapUI.ICON.copy}<span>Copier</span></button></div>
+      <p class="req-err" id="err-letter-copy" role="alert" hidden></p></div>`;
+  }
+
+  // « Pourquoi cette note » : two strengths then two gaps of the report, cleaned.
+  function whyScoreHtml(report) {
+    if (!report) return '';
+    const { esc } = CapUI;
+    const pick = (arr, n) => (Array.isArray(arr) ? arr : []).map(CapUI.cleanBullet).filter(Boolean).slice(0, n);
+    const items = [...pick(report.strengths, 2).map((t) => ['good', CapUI.ICON.check, t]), ...pick(report.gaps, 2).map((t) => ['gap', CapUI.ICON.gap, t])];
+    if (!items.length) return '';
+    return `<p class="fiche-why"><strong>Pourquoi cette note</strong>${items.map(([c, icon, t]) => `<span class="why-item ${c}">${icon}<span>${esc(t)}</span></span>`).join('')}</p>`;
+  }
+
+  // Décision: the checks, « Valider pour envoi », retouche, refusal.
+  function decisionHtml(a, d, state) {
+    const { esc } = CapUI;
+    return `${d.check_reasons.length ? `<ul class="check-reasons small">${d.check_reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
+      ${canValidate(a, d, state) ? `<div class="req validate" id="validate-box" aria-live="polite">${letterPending(a, d, state) ? LETTER_WAIT : validateHtml(validationOf(a.num, d))}</div>` : ''}
+      <form class="req" id="form-retouche" novalidate>
+        <label for="detail-retouche">Demander une retouche</label>
+        <textarea id="detail-retouche" rows="3" maxlength="500" placeholder="Ex. : mettre le projet le plus récent en avant"></textarea>
+        <div class="req-row"><span class="muted small">500 caractères au plus</span>
+          <button type="submit" class="btn btn-acc" id="retouche-send">Demander la retouche</button></div>
+        <p class="req-err" id="err-retouche" role="alert" hidden></p></form>
+      <div class="refuse" id="refuse">
+        <div class="req-row refuse-ask"><button type="button" class="btn btn-soft" id="refuse-btn">Refuser l'offre</button></div>
+        <div class="req-row refuse-confirm" hidden><span class="small">La candidature passera en « ${esc(CapUI.statusLabel('Discarded'))} ».</span>
+          <span class="refuse-actions"><button type="button" class="btn btn-acc" id="refuse-confirm">Confirmer le refus</button>
+          <button type="button" class="btn btn-soft" id="refuse-cancel">Annuler</button></span></div>
+        <p class="req-err" id="err-refuse" role="alert" hidden></p></div>`;
+  }
+
+  // Documents: strategy, viewers, downloads, the letter's text, message, why.
+  function documentsHtml(a, d, state) {
     const { esc } = CapUI;
     const pend = pendingFor(state, a.num).filter((p) => p.state === 'pending');
     const viewers = [cvPages(a).length ? cvOpenBtn() : '', d.letter_pages.length ? `<button type="button" class="btn btn-soft letter-open">${CapUI.ICON.doc}<span>Voir la lettre</span></button>` : ''].join('');
@@ -198,13 +130,11 @@
     const whyDraft = d.why_draft !== null ? `<div class="msg-box" id="why-draft"><h4 class="strat-h">Pourquoi cette entreprise ?</h4>
         <p class="muted small">Réponse rédigée par Claude, à partir de votre profil et de ce que l'entreprise publie. Si elle ne vous ressemble pas, remplacez-la : la lettre sera réécrite.</p>
         <p class="msg-text">${esc(d.why_draft)}</p></div>` : '';
-    const WHY_DONE = '<p class="req-done" role="status">Envoyé. Claude écrira la lettre à la prochaine session.</p>';
-    return `<section class="cv-space" aria-labelledby="cv-space-title">
-      <div class="cv-space-head"><h3 class="sub-title" id="cv-space-title">Espace CV</h3>${dossierBadge(d, a)}</div>
-      ${d.check_reasons.length ? `<ul class="check-reasons small">${d.check_reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
+    return `<div class="cv-space">
       ${d.strategy ? strategyHtml(d.strategy) : ''}
       ${viewers ? `<div class="detail-links cv-viewers">${viewers}</div>` : ''}
       ${dls ? `<div class="detail-links cv-downloads" hidden>${dls}</div>` : ''}
+      ${d.letter_text ? letterTextHtml(d.letter_text) : ''}
       ${d.message ? `<div class="msg-box"><h4 class="strat-h">Message au recruteur</h4><p class="msg-text">${esc(d.message)}</p>
         <div class="req-row"><button type="button" class="btn btn-soft msg-copy">${CapUI.ICON.copy}<span>Copier</span></button></div>
         <p class="req-err" id="err-copy" role="alert" hidden></p></div>` : ''}
@@ -214,45 +144,38 @@
         <textarea id="detail-why" rows="3" maxlength="500" placeholder="Ce qui vous attire chez elle, en une ou deux phrases"></textarea>
         <div class="req-row"><span class="muted small">Claude s'en sert pour écrire la lettre.</span>
           <button type="submit" class="btn btn-acc" id="why-send">Envoyer</button></div>
-        <p class="req-err" id="err-why" role="alert" hidden></p></form>`) : ''}
-      ${canValidate(a, d, state) ? `<div class="req validate" id="validate-box" aria-live="polite">${letterPending(a, d, state) ? LETTER_WAIT : validateHtml(validationOf(a.num, d))}</div>` : ''}
-      <form class="req" id="form-retouche" novalidate>
-        <label for="detail-retouche">Demander une retouche</label>
-        <textarea id="detail-retouche" rows="3" maxlength="500" placeholder="Ex. : mettre le projet le plus récent en avant"></textarea>
-        <div class="req-row"><span class="muted small">500 caractères au plus</span>
-          <button type="submit" class="btn btn-acc" id="retouche-send">Demander la retouche</button></div>
-        <p class="req-err" id="err-retouche" role="alert" hidden></p></form>
-      <div class="refuse" id="refuse">
-        <div class="req-row refuse-ask"><button type="button" class="btn btn-soft" id="refuse-btn">Refuser cette offre</button></div>
-        <div class="req-row refuse-confirm" hidden><span class="small">La candidature passera en « ${esc(CapUI.statusLabel('Discarded'))} ».</span>
-          <span class="refuse-actions"><button type="button" class="btn btn-acc" id="refuse-confirm">Confirmer le refus</button>
-          <button type="button" class="btn btn-soft" id="refuse-cancel">Annuler</button></span></div>
-        <p class="req-err" id="err-refuse" role="alert" hidden></p></div></section>`;
+        <p class="req-err" id="err-why" role="alert" hidden></p></form>`) : ''}</div>`;
   }
 
-  function detailHtml(a, snap, state) {
+  function headHtml(a, snap, d) {
     const { esc } = CapUI;
     const href = CapUI.safeHref(a.url);
     const cv = cvPages(a).length > 0;
-    const d = dossierOf(a);
+    const report = (snap.reports || []).find((r) => r && r.num === a.report_num && a.report_num != null);
+    const salary = typeof a.salary === 'string' ? a.salary.trim() : '';
+    const urg = { overdue: 'en retard', urgent: 'urgente', waiting: 'à venir', cold: 'sans réponse' }[a.followup_urgency] || '';
     const links = [
       href ? `<a class="btn btn-soft" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${CapUI.ICON.link}<span>Voir l'offre</span></a>` : '',
-      cv && !d ? cvOpenBtn() : '', // with a dossier, « Voir le CV » sits in the Espace CV
+      report && CapUI.reportHtml ? `<button type="button" class="btn btn-soft report-open">${CapUI.ICON.doc}<span>Rapport</span></button>` : '',
+      cv && !d ? cvOpenBtn() : '', // with a dossier, « Voir le CV » sits in the Documents
     ].join('');
-    const report = (snap.reports || []).find((r) => r && r.num === a.report_num && a.report_num != null);
-    const urg = { overdue: 'en retard', urgent: 'urgente', waiting: 'à venir', cold: 'sans réponse' }[a.followup_urgency] || '';
-    const opts = CapUI.STATUSES.map((s) => `<option value="${s}"${s === a.status ? ' selected' : ''}>${esc(CapUI.statusLabel(s))} (${s})</option>`).join('');
-    return `<div class="detail-main"><p class="detail-role">${esc(a.role)}</p>
-      <div class="detail-chips">${statusChip(a.status)}${a.score != null ? `<span class="status s-base">${esc(CapUI.fmtNum(a.score))}/5</span>` : ''}</div>
+    return `<p class="detail-role">${esc(a.role)}</p>
+      <div class="detail-chips">${statusChip(a.status)}${a.score != null ? `<span class="status s-base">${esc(CapUI.fmtNum(a.score))}/5</span>` : ''}${d ? dossierBadge(d, a) : ''}${CapUI.ageBadge(a)}</div>
+      ${whyScoreHtml(report)}
       <dl class="facts">
+        ${salary ? `<div><dt>Rémunération</dt><dd class="fiche-salary">${esc(salary)}</dd></div>` : ''}
         <div><dt>Envoyée le</dt><dd>${esc(CapUI.fmtDay(a.applied_on))}</dd></div>
         <div><dt>Prochaine relance</dt><dd>${esc(CapUI.fmtDay(a.next_followup))}${urg && CapUI.isoDay(a.next_followup) ? ` · ${esc(urg)}` : ''}</dd></div>
         <div><dt>Clôture de l'offre</dt><dd>${esc(CapUI.fmtDay(a.closes_at))}</dd></div></dl>
       ${links ? `<div class="detail-links">${links}</div>` : ''}
       ${cv && a.cv_stale === true ? CV_STALE : ''}
-      ${d ? cvSpaceHtml(a, d, state) : ''}
-      <h3 class="sub-title">Historique</h3><ol class="history">${historyHtml(a) || '<li class="muted">Pas encore d\'historique.</li>'}</ol>
-      ${report && CapUI.reportHtml ? `<details class="report-box"><summary>Résumé du rapport</summary>${CapUI.reportHtml(report)}</details>` : ''}
+      ${report && CapUI.reportHtml ? `<details class="report-box"><summary>Résumé du rapport</summary>${CapUI.reportHtml(report)}</details>` : ''}`;
+  }
+
+  function suiviHtml(a, state) {
+    const { esc } = CapUI;
+    const opts = CapUI.STATUSES.map((s) => `<option value="${s}"${s === a.status ? ' selected' : ''}>${esc(CapUI.statusLabel(s))} (${s})</option>`).join('');
+    return `<h3 class="sub-title">Historique</h3><ol class="history">${historyHtml(a) || '<li class="muted">Pas encore d\'historique.</li>'}</ol>
       <div id="detail-pending" class="detail-pending"></div>
       <form class="req" id="form-status" novalidate>
         <label for="detail-status">Changer le statut</label>
@@ -265,7 +188,19 @@
         <div class="req-row"><span class="muted small" id="note-left">500 caractères au plus</span>
           <button type="submit" class="btn btn-acc" id="detail-note-send">Ajouter la note</button></div>
         <p class="req-err" id="err-note" role="alert" hidden></p></form>
-      <p class="muted small">Claude applique ces demandes à la prochaine session career-ops.</p></div>`;
+      <p class="muted small">Claude applique ces demandes à la prochaine session career-ops.</p>`;
+  }
+
+  // The blocks, in order: head, decision, documents, kit, contact, suivi. An offer without a dossier has no decision
+  // and no documents.
+  function detailHtml(a, snap, state) {
+    const d = dossierOf(a);
+    return `<div class="detail-main">
+      ${block('head', 'Offre', headHtml(a, snap, d))}
+      ${d ? block('decision', 'Décision', decisionHtml(a, d, state)) : ''}
+      ${d ? block('documents', 'Documents', documentsHtml(a, d, state)) : ''}
+      ${placeholder('kit')}${placeholder('contact')}
+      ${block('suivi', 'Suivi', suiviHtml(a, state))}</div>`;
   }
 
   // The two page viewers of the sheet: the CV, and the letter of a prepared dossier.
@@ -309,10 +244,10 @@
     }
   }
 
-  function bindCvSpace(dlg, a, num, showErr) {
-    const space = dlg.el.querySelector('.cv-space');
-    if (!space) return;
+  function bindDossier(dlg, a, num, showErr) {
+    const space = dlg.el; // Décision and Documents exist only with a dossier
     const d = dossierOf(a);
+    if (!d) return;
     const dlRow = space.querySelector('.cv-downloads');
     if (dlRow) {
       CapUI.downloads().then((ns) => { if (!ns) dlRow.remove(); else dlRow.hidden = false; });
@@ -323,6 +258,15 @@
         if (!btn) return;
         const res = await CapUI.downloadAsset(...target[btn.dataset.dl]());
         if (res === 'unavailable') dlRow.remove();
+      });
+    }
+
+    const lcopy = space.querySelector('.letter-copy');
+    if (lcopy) {
+      lcopy.addEventListener('click', async () => {
+        showErr('#err-letter-copy', '');
+        if (await CapUI.copyText(d.letter_text, space.querySelector('.letter-text'))) CapUI.toast('Lettre copiée.');
+        else showErr('#err-letter-copy', CapUI.COPY_FAILED);
       });
     }
 
@@ -375,7 +319,7 @@
           try {
             await (on ? CapData.requestValidate(num, d.prepared_at) : CapData.requestUnvalidate(num));
             vbox.innerHTML = validateHtml(validationOf(num, d));
-            const badge = space.querySelector('.cv-space-head .dossier-badge');
+            const badge = space.querySelector('[data-block=head] .dossier-badge');
             if (badge) badge.outerHTML = dossierBadge(d, a);
             vbox.querySelector('button').focus();
           } catch (ex) { showErr('#err-validate', (ex && ex.message) || 'La demande n\'a pas pu être enregistrée.'); }
@@ -402,7 +346,7 @@
   }
 
   function openDetail(num) {
-    const st = current && current.state;
+    const st = current;
     const a = st && st.snapshot && (st.snapshot.apps || []).find((x) => x.num === num);
     if (!a) return;
     const title = String(a.company ?? '');
@@ -462,8 +406,11 @@
       const btn = main.querySelector(VIEWS[kind].opener);
       if (btn) btn.addEventListener('click', () => showView(kind));
     }
+    // « Rapport »: opens the report summary of the head block, in the sheet
+    const rep = main.querySelector('.report-open');
+    if (rep) rep.addEventListener('click', () => { const box = main.querySelector('.report-box'); if (box) { box.open = true; box.querySelector('summary').focus(); } });
     const showErr = (id, msg) => { const e = dlg.el.querySelector(id); e.textContent = msg; e.hidden = !msg; };
-    bindCvSpace(dlg, a, num, showErr);
+    bindDossier(dlg, a, num, showErr);
     const statusBtn = dlg.el.querySelector('#detail-status-send');
     dlg.el.querySelector('#form-status').addEventListener('submit', (e) => {
       e.preventDefault();
@@ -491,47 +438,9 @@
     });
   }
 
-  function bind(root) {
-    if (root.__capCand) return;
-    root.__capCand = true;
-    root.addEventListener('click', (e) => {
-      const f = e.target.closest('[data-filter]');
-      if (f) { ui.filter = f.dataset.filter; root.dataset.sig = ''; render(root, current.state); return; }
-      const l = e.target.closest('[data-layout]');
-      if (l) { ui.layout = l.dataset.layout; root.dataset.sig = ''; render(root, current.state); return; }
-      const o = e.target.closest('.row-open');
-      if (o) { const n = parseInt(o.closest('[data-num]').dataset.num, 10); if (Number.isInteger(n)) openDetail(n); }
-    });
-  }
-
-  function render(root, state) {
-    current = { root, state };
-    bind(root);
-    if (!CapUI.gate(root, state, EMPTY)) return;
-    const snap = state.snapshot;
-    const apps = sorted(snap);
-    if (ui.filter !== 'all' && !apps.some((a) => a.status === ui.filter)) ui.filter = 'all';
-    const sig = JSON.stringify([snap.generation, state.pending.map((p) => p.id + p.state), ui.filter, layout()]);
-    CapUI.rebuild(root, 'candidatures', sig, () => {
-      const { esc } = CapUI;
-      if (!apps.length) { root.innerHTML = CapUI.emptyBlock(...EMPTY); return; }
-      const counts = CapUI.STATUSES.map((s) => [s, apps.filter((a) => a.status === s).length]).filter(([, n]) => n);
-      const chip = (key, label, n) => `<button type="button" class="fchip" data-filter="${esc(key)}" aria-pressed="${ui.filter === key}">${esc(label)}<span class="fchip-n">${esc(n)}</span></button>`;
-      root.innerHTML = `<div class="toolbar">
-          <div class="chips scroll" role="group" aria-label="Filtrer par statut">${chip('all', 'Toutes', apps.length)}${counts.map(([s, n]) => chip(s, CapUI.statusLabel(s), n)).join('')}</div>
-          <div class="seg layout-seg" role="group" aria-label="Affichage">
-            <button type="button" data-layout="table" aria-pressed="${ui.layout === 'table'}">Tableau</button><button type="button" data-layout="columns" aria-pressed="${ui.layout === 'columns'}">Colonnes</button></div></div>
-        <div id="app-list" class="app-list layout-${layout()}">${listHtml(apps, state)}</div>`;
-    });
-    refreshDetail(state);
-  }
-
-  // Temporary (Task 8 replaces it with fiche.js under the same name): Candidatures is no longer a screen,
-  // Offres hands it the state on every render and asks it to open an application's sheet.
-  // The row pieces Offres shows (CV mark, dossier badge, pending badges), until Task 8 moves them next to the sheet.
-  CapUI.rowParts = { cvMark, dossierOf, dossierBadge, pendingFor, pendingHtml };
+  // Offres hands it the state on every render (refresh) and asks it to open an application's sheet (open).
   globalThis.CapFiche = {
-    update(state) { current = { root: current && current.root, state }; refreshDetail(state); },
+    refresh(state) { current = state; refreshDetail(state); },
     open: openDetail,
   };
 })();

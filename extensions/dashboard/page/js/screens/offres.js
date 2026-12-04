@@ -104,7 +104,7 @@
   let lastSnap = null;
   let lastState = null;
   function render(root, state) {
-    if (globalThis.CapFiche) CapFiche.update(state);
+    if (globalThis.CapFiche) CapFiche.refresh(state);
     if (!CapUI.gate(root, state, EMPTY)) return;
     const snap = state.snapshot;
     lastSnap = snap;

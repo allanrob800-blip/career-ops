@@ -181,7 +181,6 @@ svg text { paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-lin
 .badge-sub { font-weight: 500; color: var(--muted); }
 .pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--acc); flex: none; animation: pulse 1.6s ease-in-out infinite; }
 .status { display: inline-block; justify-self: start; width: max-content; max-width: 100%; padding: 3px 10px; border-radius: 999px; font-size: .8rem; font-weight: 700; white-space: nowrap; background: var(--track); overflow-wrap: anywhere; }
-.stack .status { white-space: normal; }
 .s-acc { background: var(--soft-acc); color: var(--acc-ink); }
 .s-good { background: color-mix(in srgb, var(--good) 15%, transparent); color: var(--good); }
 .s-off { color: var(--muted); }
@@ -367,48 +366,33 @@ svg text { paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-lin
 .offer-co { font-weight: 800; overflow-wrap: anywhere; }
 .offer-role { overflow-wrap: anywhere; }
 .offer-meta { font-size: .85rem; color: var(--muted); overflow-wrap: anywhere; }
+/* the sheet: collapsible blocks in a fixed order */
+.fiche-block { margin-top: 16px; border-top: 1px solid var(--line); min-width: 0; }
+.fiche-block:first-child { margin-top: 0; border-top: 0; }
+.fiche-block[hidden] { display: none; }
+.fiche-block > summary { cursor: pointer; font: 700 .95rem/20px var(--font-text); padding: 12px 0; min-height: 44px; box-sizing: border-box; }
+.fiche-body { padding-bottom: 4px; min-width: 0; }
+.fiche-why { display: grid; gap: 4px; margin-top: 12px; font-size: .9rem; }
+.why-item { display: flex; gap: 8px; align-items: flex-start; overflow-wrap: anywhere; }
+.why-item svg { flex: none; width: 20px; height: 20px; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.why-item.good svg { stroke: var(--good); }
+.why-item.gap svg { stroke: var(--warn); }
+.letter-text { display: grid; gap: 10px; user-select: text; overflow-wrap: anywhere; }
+.letter-text p { margin: 0; white-space: pre-wrap; }
+.letter-count { font-variant-numeric: tabular-nums; }
 .report-box { margin-top: 16px; padding: 12px 14px; border-radius: 16px; background: var(--track); }
 .report-box summary { cursor: pointer; font-weight: 700; padding: 12px 0; line-height: 20px; }
 
-/* ---------- Candidatures ---------- */
+/* ---------- Offres chips, the sheet ---------- */
 .chips { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; padding: 2px; flex: 1 1 100%; }
 .fchip { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--field); font-weight: 700; font-size: .9rem; white-space: nowrap; cursor: pointer; flex: none; }
 .fchip-n { font-size: .78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .fchip[aria-pressed=true] { background: var(--text); color: var(--bg); border-color: transparent; }
 .fchip[aria-pressed=true] .fchip-n { color: inherit; opacity: .8; }
-.layout-seg { display: none; }
-@media (min-width: 1100px) { .layout-seg { display: inline-flex; } .chips { flex: 1 1 0; } }
+@media (min-width: 1100px) { .chips { flex: 1 1 0; } }
 .row-open { border: 0; background: none; padding: 0; min-height: 44px; font-weight: 800; text-align: left; cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--acc) 45%, transparent); text-underline-offset: 3px; overflow-wrap: anywhere; }
-.row-pending { display: flex; flex-wrap: wrap; gap: 6px; }
-.row-pending:empty { display: none; }
-table.apps { width: 100%; border-collapse: collapse; }
-.apps th { text-align: left; font-size: .78rem; font-weight: 700; color: var(--muted); padding: 10px 12px; border-bottom: 1px solid var(--line); }
-.apps td { padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: middle; }
-.apps tr:last-child td { border-bottom: 0; }
-.apps .num { text-align: right; font-variant-numeric: tabular-nums; }
 .late { color: var(--warn); font-weight: 700; }
 .soon { color: var(--acc-ink); font-weight: 700; }
-.app-list.layout-table { border-radius: var(--r); background: var(--glass); border: 1px solid var(--line); box-shadow: var(--shadow); padding: 6px 6px; }
-@media (max-width: 759px) {
-  .app-list.layout-table { background: none; border: 0; box-shadow: none; padding: 0; }
-  table.stack thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  table.stack, .stack tbody { display: grid; gap: 10px; }
-  .stack tr { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; padding: 12px 14px; border-radius: 18px; background: var(--glass-solid); border: 1px solid var(--line); }
-  .stack td { display: grid; gap: 2px; align-content: start; border: 0; padding: 0; text-align: left; }
-  .stack td::before { content: attr(data-l); font-size: .75rem; color: var(--muted); font-weight: 600; }
-  .stack td.num { text-align: left; }
-  .stack td.cell-co { grid-column: 1 / -1; order: -2; }
-  .stack td[data-l="Poste"] { grid-column: 1 / -1; order: -1; }
-  .stack td.cell-co::before, .stack td[data-l="Poste"]::before, .stack td[data-l="N°"] { display: none; }
-  .stack td.cell-co .row-open { font-size: 1.05rem; }
-}
-@media (max-width: 399px) { .stack tr { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.kanban { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(230px, 1fr); gap: 14px; overflow-x: auto; padding-bottom: 8px; }
-.kcol { display: grid; gap: 10px; align-content: start; }
-.kcol-head { display: flex; align-items: center; justify-content: space-between; font-size: 1rem; padding: 4px 6px; }
-.kcard { padding: 12px 14px; display: grid; gap: 2px; border-radius: 18px; }
-.kcard-role { font-size: .9rem; }
-.kcard-meta { font-size: .8rem; color: var(--muted); }
 .detail-role { font-size: 1.05rem; overflow-wrap: anywhere; }
 .detail-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .history { display: grid; gap: 0; border-left: 2px solid var(--line); margin-left: 6px; }
@@ -432,14 +416,10 @@ table.apps { width: 100%; border-collapse: collapse; }
 }
 .cv-mark { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 999px; font-size: .72rem; font-weight: 700; letter-spacing: .02em; vertical-align: middle; background: var(--track); color: var(--muted); }
 /* Espace CV (a prepared dossier, inside the detail sheet) */
-.cv-space { margin-top: 18px; padding-top: 4px; border-top: 1px solid var(--line); min-width: 0; }
-.cv-space-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 18px 0 8px; }
-.cv-space-head .sub-title { margin: 0; }
+.cv-space { min-width: 0; display: grid; gap: 4px; }
 .cv-space .btn { white-space: normal; text-align: center; max-width: 100%; }
 .badge-good { background: color-mix(in srgb, var(--good) 15%, transparent); color: var(--good); }
 .dossier-badge { margin-left: 8px; vertical-align: middle; justify-self: start; width: max-content; max-width: 100%; }
-.stack td.cell-co .dossier-badge { margin-left: 0; }
-.cv-space-head .dossier-badge { margin-left: 0; }
 .check-reasons { color: var(--warn); padding-left: 1.2em; list-style: disc; overflow-wrap: anywhere; }
 .strat { display: grid; gap: 6px; padding: 12px 14px; border-radius: 16px; background: var(--track); overflow-wrap: anywhere; min-width: 0; }
 .strat-title { font-weight: 700; }
@@ -450,7 +430,7 @@ table.apps { width: 100%; border-collapse: collapse; }
 .kw .chip { white-space: normal; overflow-wrap: anywhere; }
 .msg-box { display: grid; gap: 8px; margin-top: 16px; min-width: 0; }
 .msg-box .strat-h { margin: 0; }
-.msg-text { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--field); user-select: text; }
+.msg-text, .letter-text { white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--field); user-select: text; }
 .req-done { font-weight: 600; color: var(--good); }
 /* « Valider pour envoi » */
 .validate-state { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }

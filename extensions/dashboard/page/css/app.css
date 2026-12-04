@@ -468,8 +468,14 @@ button.m-card { cursor: pointer; }
 .m-badge { font-size: 11px; font-weight: 700; letter-spacing: .03em; color: var(--on-acc); background: var(--acc-fill); border-radius: 6px; padding: 2px 7px; }
 .m-score { font-size: 17px; font-variant-numeric: tabular-nums; }
 .m-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--good); flex: none; }
-.m-out { display: grid; gap: 1px; padding: 10px 14px; border-radius: 14px; background: var(--track); overflow-wrap: anywhere; }
-.m-out-title { text-decoration: line-through; color: var(--text-2); }
+/* a set-aside offer, at rest: dimmed card, struck title, slid left and a little smaller; the reason stays AA (no
+   opacity on the text: the card and the title dim instead) */
+.m-out {
+  display: grid; gap: 1px; padding: 10px 14px; border-radius: 14px; overflow-wrap: anywhere;
+  background: var(--out-bg); color: var(--muted); transform: translateX(-8px) scale(.97); transform-origin: left center;
+  --out-bg: color-mix(in srgb, var(--track) 50%, transparent);
+}
+.m-out-title { text-decoration: line-through; }
 .m-why { font-size: 13px; color: var(--muted); }
 .m-more { font-size: 13px; color: var(--muted); padding: 0 4px; }
 .m-actions { display: flex; gap: 10px; margin-top: 4px; }
@@ -481,12 +487,16 @@ button.m-card { cursor: pointer; }
 .matin.is-playing .m-head { animation: m-rise .5s cubic-bezier(.2,.8,.2,1) both; }
 .matin.is-playing .m-group > h2, .matin.is-playing .m-more { animation: m-fade .4s ease-out both; animation-delay: var(--d, 0ms); }
 .matin.is-playing :is([data-m-offer], [data-m-reply], [data-m-check]) { animation: m-rise .55s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(var(--d, 0ms) + var(--i, 0) * 90ms); }
-.matin.is-playing [data-m-out] { animation: m-away .9s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(var(--d, 0ms) + var(--i, 0) * 90ms); }
+.matin.is-playing [data-m-out] { animation: m-away 1.4s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(var(--d, 0ms) + var(--i, 0) * 90ms); }
 .matin.is-playing .m-actions { animation: m-fade .4s ease-out both; animation-delay: .15s; }
 @keyframes m-rise { from { opacity: 0; transform: translateY(18px) scale(.97); } to { opacity: 1; transform: none; } }
 @keyframes m-fade { from { opacity: 0; } to { opacity: 1; } }
-/* a set-aside offer slides in from the right and settles to the left, fading in, with its reason */
-@keyframes m-away { from { opacity: 0; transform: translateX(48px); } to { opacity: 1; transform: none; } }
+/* a set-aside offer appears like the others, then slides left and fades to its dimmed resting state */
+@keyframes m-away {
+  0% { opacity: 0; transform: translateY(18px); background: var(--track); color: var(--text-2); }
+  35% { opacity: 1; transform: none; background: var(--track); color: var(--text-2); }
+  100% { opacity: 1; transform: translateX(-8px) scale(.97); background: var(--out-bg); color: var(--muted); }
+}
 
 /* ---------- motion (all off under reduced motion) ---------- */
 .is-entering .screen-body { animation: screen-in .4s cubic-bezier(.2,.8,.2,1) both; }

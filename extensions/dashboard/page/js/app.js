@@ -153,19 +153,23 @@
     render();
     paintMorning(true);
   }
+  // A live update that leaves every group empty closes the screen on Accueil without recording the visit (the
+  // candidate has not seen anything; never a screen with only its title and buttons).
   function paintMorning(play) {
-    try { CapMatin.render(matinEl, morningView(), { visitAt: morning.visitAt, now: morning.now, play }); }
+    let drawn = true;
+    try { drawn = CapMatin.render(matinEl, morningView(), { visitAt: morning.visitAt, now: morning.now, play }) !== false; }
     catch (e) { console.error('Cap: morning screen failed', e); }
+    if (!drawn) leaveMorning('accueil', { save: false });
   }
   // Leaves the morning screen for a tab and records the visit (at leaving time). A failed write is not an error to
   // show: the screen comes back at the next opening.
-  function leaveMorning(route) {
+  function leaveMorning(route, { save = true } = {}) {
     if (morning.phase !== 'open') return;
     morning.phase = 'done';
     const hadFocus = matinEl.contains(document.activeElement);
     clearTimeout(matinEl.__capMatin);
     matinEl.classList.remove('is-playing');
-    if (globalThis.CapData) CapData.saveVisit(new Date().toISOString()).catch(() => {});
+    if (save && globalThis.CapData) CapData.saveVisit(new Date().toISOString()).catch(() => {});
     if (ROUTES.includes(route) && currentRoute() !== route) location.hash = route;
     render(); // at once (the hashchange that follows repaints nothing new), so the focus can land on the tab's title
     const h1 = $(`#h-${currentRoute()}`);

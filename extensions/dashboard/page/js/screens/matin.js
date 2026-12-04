@@ -9,9 +9,9 @@
 (() => {
   'use strict';
   const DAY_MS = 86400000;
-  const MAX_OFFERS = 8; // beyond: « et {n} autres »
+  const MAX_SHOWN = 8; // offers and set-aside ones: beyond, « et {n} autres »
   const STEP_MS = 90; // offers appear one by one, this far apart
-  const OUT_MS = 900; // the slide of a set-aside offer
+  const OUT_MS = 1400; // a set-aside offer appears, then slides left and dims
   const RISE_MS = 550;
   const VERDICTS = ['garde', 'a_verifier', 'ecarte'];
   const parisDayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -131,6 +131,7 @@
     const title = [e.company, e.role].filter(Boolean).join(' · ');
     return `<li data-m-out style="--i:${i}" class="m-out"><span class="m-out-title">${esc(title)}</span>${e.raison ? `<span class="m-why">${esc(e.raison)}</span>` : ''}</li>`;
   }
+  const moreHtml = (more) => (more > 0 ? `<p class="m-more">et ${CapUI.esc(CapUI.fmtNum(more))} ${more > 1 ? 'autres' : 'autre'}</p>` : '');
   function group(id, title, delay, rows, extra = '') {
     return `<section class="m-group m-${id}" style="--d:${delay}ms" aria-labelledby="m-${id}-t"><h2 id="m-${id}-t">${title}</h2><ul class="m-list">${rows}</ul>${extra}</section>`;
   }
@@ -144,19 +145,18 @@
     const parts = [];
     const next = (n, step = STEP_MS) => { const start = d; d += Math.max(1, n) * step + 120; return start; };
     if (it.offres.length) {
-      const shown = it.offres.slice(0, MAX_OFFERS);
-      const more = it.offres.length - shown.length;
-      const start = next(shown.length);
-      parts.push(group('offres', 'Nouvelles offres, par note', start, shown.map(offerHtml).join(''),
-        more > 0 ? `<p class="m-more">et ${esc(CapUI.fmtNum(more))} ${more > 1 ? 'autres' : 'autre'}</p>` : ''));
+      const shown = it.offres.slice(0, MAX_SHOWN);
+      parts.push(group('offres', 'Nouvelles offres, par note', next(shown.length), shown.map(offerHtml).join(''), moreHtml(it.offres.length - shown.length)));
     }
     if (it.reponses.length) parts.push(group('reponses', 'Réponses reçues', next(it.reponses.length), it.reponses.map(replyHtml).join('')));
     if (it.verifier.length) parts.push(group('verifier', 'À vérifier', next(it.verifier.length), it.verifier.map(checkHtml).join('')));
     let end = d + RISE_MS;
     if (it.ecartees.length) {
-      const start = next(it.ecartees.length);
-      parts.push(group('ecartees', 'Écartées automatiquement', start, it.ecartees.map(outHtml).join('')));
-      end = start + (it.ecartees.length - 1) * STEP_MS + OUT_MS;
+      // « Écartées »: by the routine's sort, or by the candidate (« Écartée par toi »)
+      const shown = it.ecartees.slice(0, MAX_SHOWN);
+      const start = next(shown.length);
+      parts.push(group('ecartees', 'Écartées', start, shown.map(outHtml).join(''), moreHtml(it.ecartees.length - shown.length)));
+      end = start + (shown.length - 1) * STEP_MS + OUT_MS;
     }
     const html = `<header class="m-head"><p class="m-date">${esc(cap(CapUI.fmtLong(dayOf(msOf(now)))))}</p>
       <h1 id="h-matin">${esc(first ? `Bonjour ${first}` : 'Bonjour')}</h1><p class="m-since">${esc(sinceLine(visitAt, now))}</p></header>
@@ -179,9 +179,11 @@
 
   // Draws the screen for the visit and the moment it was opened for. `opts.play`: start the animation (first draw).
   // A later draw with other items (a new snapshot, Outlook answering) shows them at once, without replaying.
+  // Returns false, drawing nothing, when every group is empty (a live update took the last item away).
   function render(root, state, opts) {
     const { visitAt = null, now = Date.now() } = opts || {};
     const it = items(state, visitAt, now);
+    if (!any(it)) return false;
     const { html, total } = build(state, it, visitAt, now);
     if (root.dataset.sig !== html) {
       root.innerHTML = html;
@@ -191,6 +193,7 @@
       if (!(opts && opts.play)) { clearTimeout(root.__capMatin); root.classList.remove('is-playing'); }
     }
     if (opts && opts.play) play(root);
+    return true;
   }
 
   globalThis.CapMatin = { items, shouldShow, render, replay: play, sinceLine };

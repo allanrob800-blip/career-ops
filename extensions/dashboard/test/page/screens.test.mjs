@@ -2396,6 +2396,9 @@ test('morning screen: nothing new since yesterday\'s visit → Accueil opens dir
     await go(p, 'accueil');
     await p.page.waitForTimeout(150);
     assert.equal(await matin(p).isVisible(), false);
+    // hidden because nothing is new, not because the data was missing
+    assert.equal(await p.page.evaluate(() => CapApp.state().visit_loaded && CapApp.state().status), 'ok');
+    assert.equal(await p.page.evaluate(() => CapMatin.shouldShow(CapApp.state(), Date.now())), false);
   } finally { await p.close(); }
 });
 
@@ -2531,7 +2534,7 @@ test('morning screen: replies (a new status proposal) and set-aside offers of th
   try {
     await waitMatin(p);
     const titles = await p.page.locator('#matin .m-group h2').allInnerTexts();
-    assert.deepEqual(titles, ['Réponses reçues', 'Écartées automatiquement']);
+    assert.deepEqual(titles, ['Réponses reçues', 'Écartées']);
     assert.match(await p.page.locator('#matin [data-m-reply]').innerText(), /Cobalt SAS[\s\S]*Invitation à un entretien/);
     // the triage line of 2026-11-26T06:31Z is after the visit; Kilo (2026-11-25) is not
     const out = await p.page.locator('#matin [data-m-out]').allInnerTexts();
@@ -2578,5 +2581,75 @@ test('style: system font, no Google Fonts, light grey page and white cards', asy
     assert.equal(st.bg, 'rgb(242, 242, 247)');
     assert.equal(st.h1, '34px');
     assert.equal(st.w, '800');
+  } finally { await p.close(); }
+});
+
+// ---- Task 10, fix round 1 ----
+test('morning screen: set-aside offers stop at 8 with « et n autres »; at rest they are dimmed and slid left, the reason AA', async () => {
+  const docs = morningDocs(YESTERDAY_EVENING);
+  const part = Object.keys(docs).find((k) => k.startsWith('snapshot/apps-'));
+  const acme = docs[part].items.find((a) => a.num === 1);
+  for (let i = 0; i < 11; i++) {
+    docs[part].items.push({ ...structuredClone(acme), num: 600 + i, company: `Lointaine ${i}`, dossier: null, first_seen_at: '2026-11-27T06:00:00.000Z', tri: { verdict: 'ecarte', raison: 'Hors zone : Ville-Lointaine, 105 km', par_candidat: false, at: '2026-11-27T06:01:00.000Z' } });
+  }
+  const p = await open({ docs, mcp: { mode: 'null' }, reducedMotion: true });
+  try {
+    await waitMatin(p);
+    assert.deepEqual(await p.page.locator('#matin .m-group h2').allInnerTexts(), ['Écartées']);
+    assert.equal(await p.page.locator('#matin [data-m-out]').count(), 8);
+    assert.match(await p.page.locator('#matin .m-ecartees .m-more').innerText(), /^et 3 autres$/);
+    // reduced motion: the final, dimmed state at once, with no opacity on the text
+    const rest = await p.page.evaluate(() => {
+      const li = document.querySelector('#matin [data-m-out]');
+      const why = li.querySelector('.m-why');
+      const cv = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+      const rgb = (c) => { cv.clearRect(0, 0, 1, 1); cv.fillStyle = getComputedStyle(document.body).backgroundColor; cv.fillRect(0, 0, 1, 1); cv.fillStyle = c; cv.fillRect(0, 0, 1, 1); return [...cv.getImageData(0, 0, 1, 1).data].slice(0, 3).map((v) => v / 255); };
+      const lum = (c) => { const [r, g, b] = rgb(c).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+      const x = lum(getComputedStyle(why).color), y = lum(getComputedStyle(li).backgroundColor);
+      return { transform: getComputedStyle(li).transform, opacity: getComputedStyle(li).opacity, whyOpacity: getComputedStyle(why).opacity, cr: (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05) };
+    });
+    assert.notEqual(rest.transform, 'none');
+    assert.equal(rest.opacity, '1');
+    assert.equal(rest.whyOpacity, '1');
+    assert.ok(rest.cr >= 4.5, `reason contrast ${rest.cr.toFixed(2)}`);
+    assert.equal(await p.page.evaluate(() => document.getAnimations().length), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('morning screen with motion: a set-aside offer ends dimmed and slid left, like its resting state', async () => {
+  const docs = morningDocs(YESTERDAY_EVENING);
+  const part = Object.keys(docs).find((k) => k.startsWith('snapshot/apps-'));
+  const acme = docs[part].items.find((a) => a.num === 1);
+  docs[part].items.push({ ...structuredClone(acme), num: 700, company: 'Lointaine SA', dossier: null, first_seen_at: '2026-11-27T06:00:00.000Z', tri: { verdict: 'ecarte', raison: 'Hors zone', par_candidat: false, at: '2026-11-27T06:01:00.000Z' } });
+  const p = await open({ docs, mcp: { mode: 'null' }, reducedMotion: false });
+  try {
+    await waitMatin(p);
+    const frames = await p.page.evaluate(() => {
+      const a = document.getAnimations().find((x) => x.animationName === 'm-away');
+      return a ? a.effect.getKeyframes().map((k) => ({ opacity: k.opacity, transform: k.transform })) : null;
+    });
+    assert.ok(frames, 'm-away runs');
+    assert.equal(frames[0].opacity, '0');
+    assert.match(frames.at(-1).transform, /translateX\(-8px\) scale\(0?\.97\)/);
+    await p.page.waitForFunction(() => document.getAnimations().length === 0, null, { timeout: 5000 });
+    assert.notEqual(await p.page.evaluate(() => getComputedStyle(document.querySelector('#matin [data-m-out]')).transform), 'none');
+  } finally { await p.close(); }
+});
+
+test('morning screen: when a live update empties every group, Accueil is shown and the visit is not recorded', async () => {
+  const docs = withProposals([proposal(P_COBALT, 3, 'Cobalt SAS', 'Applied', 'Interview', { date: '2026-11-27T07:15:00Z', subject: 'Invitation à un entretien' })], morningDocs(YESTERDAY_EVENING));
+  const p = await open({ docs, mcp: { mode: 'null' } });
+  try {
+    await waitMatin(p);
+    assert.equal(await p.page.locator('#matin [data-m-reply]').count(), 1);
+    // the proposal is handled elsewhere (another device): the only group empties
+    await p.page.evaluate((id) => CapData.markHandled(id), P_COBALT);
+    await p.page.locator('#screen-accueil').waitFor();
+    assert.equal(await matin(p).isVisible(), false);
+    assert.equal(await p.page.evaluate(() => CapApp.currentRoute()), 'accueil');
+    await p.page.waitForTimeout(100);
+    assert.equal(await p.page.evaluate(() => window.__fake.db.docs['settings/visite'].at), YESTERDAY_EVENING);
+    assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });

@@ -4,6 +4,9 @@ const ARRAYS = ['apps', 'offers', 'reports', 'proposals'];
 const META = 'snapshot/meta';
 const MAX_OPS = 50; // db_write: 1 to 50 ops per call
 const MAX_BYTES = 60000;
+// Each db_write is retyped by an agent into a tool call, and very large calls fail: parts aim at this size and
+// each write of new parts stays under it (a single larger item still gets a part of its own, up to MAX_BYTES).
+const TARGET_BYTES = 16000;
 
 const bytes = (v) => Buffer.byteLength(JSON.stringify(v));
 
@@ -21,7 +24,7 @@ export function fitsInPart(item, generation, maxBytes = MAX_BYTES) {
 
 // Part ids are per generation (snapshot/<kind>-<genId>-<n>): a new sync never overwrites a part the stored
 // meta still lists, so a sync cut short leaves the previous generation whole.
-function chunkArray(name, items, generation, maxBytes) {
+function chunkArray(name, items, generation, maxBytes, targetBytes) {
   const prefix = `snapshot/${name}-${genId(generation)}`;
   const overhead = bytes({ generation, items: [] });
   const docs = [];
@@ -38,7 +41,7 @@ function chunkArray(name, items, generation, maxBytes) {
       throw new Error(`snapshot/${name}: a single item is ${overhead + b} bytes, over maxBytes (${maxBytes})`);
     }
     const add = b + (cur.length ? 1 : 0);
-    if (size + add > maxBytes) flush();
+    if (size + add > targetBytes) flush();
     size += b + (cur.length ? 1 : 0);
     cur.push(item);
   }
@@ -46,9 +49,9 @@ function chunkArray(name, items, generation, maxBytes) {
   return docs;
 }
 
-function split(snapshot, maxBytes) {
+function split(snapshot, maxBytes, targetBytes = Math.min(TARGET_BYTES, maxBytes)) {
   const parts = [];
-  for (const name of ARRAYS) parts.push(...chunkArray(name, snapshot[name] ?? [], snapshot.generation, maxBytes));
+  for (const name of ARRAYS) parts.push(...chunkArray(name, snapshot[name] ?? [], snapshot.generation, maxBytes, targetBytes));
   const meta = {};
   for (const k of META_KEYS) meta[k] = snapshot[k];
   meta.parts = parts.map((d) => d.path);
@@ -72,15 +75,27 @@ const chunks = (ops, size = MAX_OPS) => {
   return out;
 };
 
+// Batches of at most MAX_OPS ops and about targetBytes of JSON; an op larger than the target goes alone.
+const byteChunks = (ops, targetBytes) => {
+  const out = [];
+  let cur = [];
+  for (const op of ops) {
+    if (cur.length && (cur.length >= MAX_OPS || bytes([...cur, op]) > targetBytes)) { out.push(cur); cur = []; }
+    cur.push(op);
+  }
+  if (cur.length) out.push(cur);
+  return out;
+};
+
 /**
  * The db_write calls of one sync, in order. `docs` comes from toDocs; `current` is what `db_list snapshot`
  * returned ({id, data, version}; id with or without the `snapshot/` prefix).
- *   1. every new part, `set` (new documents: no ifVersion), in batches of at most 50;
+ *   1. every new part, `set` (new documents: no ifVersion), in batches of at most 50 ops and about targetBytes;
  *   2. ONE batch: `snapshot/meta` set (ifVersion when it exists) and the deletes (ifVersion) of the stored
  *      documents the new meta does not list; deletes that do not fit follow in later batches, after the flip.
  * Returns {batches: [[op, …], …]}.
  */
-export function syncPlan(docs, current = []) {
+export function syncPlan(docs, current = [], targetBytes = TARGET_BYTES) {
   const stored = new Map();
   for (const e of Array.isArray(current) ? current : []) {
     if (!e || typeof e.id !== 'string' || !e.id) continue;
@@ -93,5 +108,5 @@ export function syncPlan(docs, current = []) {
   const sets = docs.filter((d) => d.path !== META).map((d) => guard({ op: 'set', path: d.path, data: d.data }, d.path));
   const deletes = [...stored.keys()].filter((p) => p !== META && !keep.has(p)).map((p) => guard({ op: 'delete', path: p }, p));
   const flip = [guard({ op: 'set', path: META, data: meta.data }, META), ...deletes.slice(0, MAX_OPS - 1)];
-  return { batches: [...chunks(sets), flip, ...chunks(deletes.slice(MAX_OPS - 1))] };
+  return { batches: [...byteChunks(sets, targetBytes), flip, ...chunks(deletes.slice(MAX_OPS - 1))] };
 }

@@ -63,7 +63,9 @@ const SPECIFIC = {
     'ne pas le mettre dans `user_inputs`',
     // Task 12: the kit fields and the recruiter contact (modes/contacto.md), backfill, drafts only.
     'a_short', 'letter.text', 'source_choice', 'contact', '3 requêtes', 'jamais de page LinkedIn', 'aucun nom inventé',
-    '`modes/contacto.md`', '--backfill', 'Site carrière de l\'entreprise', '`origin`', 'brouillons', 'Camille Test'],
+    '`modes/contacto.md`', '--backfill', 'Site carrière de l\'entreprise', '`origin`', 'brouillons', 'Camille Test',
+    // unattended: the interactive steps of contacto are skipped, contacts.tsv is never touched; search_url as in the spec
+    'Aucune étape interactive', "l'étape 0", "l'étape 7", 'Ne jamais lire ni écrire `data/contacts.tsv`', '<entreprise> recrutement <ville de l\'offre'],
   suivi: ['reply-watch', 'proposals.json', 'relances.json', 'lecture seule'],
   evaluateur: ['posting-guard.mjs', 'check-liveness.mjs', 'reserve-report-num.mjs', 'merge-tracker.mjs',
     "node capture-jd.mjs --find '<url>'", 'tu réutilises cette capture, sans relire la page',

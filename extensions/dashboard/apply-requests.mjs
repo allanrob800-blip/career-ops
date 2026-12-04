@@ -13,6 +13,7 @@
 // Only entries whose data.state is exactly "pending" are considered. They run in created_at order, then id.
 // The dossier requests of one run (why, retouche, valider, devalider, contacte) change one in-memory store, written once
 // at the end (not in --dry-run). preparer writes data/prep-requests.json and relance data/follow-ups.md, likewise once.
+// remettre / ecarter write data/cap-offres.json (par_candidat) and remettre_url adds a line to data/pipeline.md, likewise once.
 // Every non-dry-run pass also removes the recruiter contact of the dossiers whose row is Rejected, Discarded or SKIP.
 import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync, existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -26,6 +27,8 @@ import { parseTrackerRow, resolveColumns } from '../../tracker-parse.mjs';
 import { parseFollowups } from '../../followup-cadence.mjs';
 import { parseDbLines } from './lib/db-lines.mjs';
 import { readDossiers, writeDossiers, setWhy, addRetouche, setValidated, clearValidated, setContacted, purgeContact, normalizeText } from '../agents/lib/dossiers.mjs';
+import { readCapOffres, writeCapOffres, itemOf, isoOrNull } from '../agents/lib/cap-offres.mjs';
+import { keyOf, scanIndex, pendingKeys } from './lib/cap-view.mjs';
 import { readPrepRequests, writePrepRequests } from '../agents/lib/prep-requests.mjs';
 import { exclusion, loadInput } from '../agents/select-for-prep.mjs';
 
@@ -53,6 +56,10 @@ const PREPARED = new Set(['pret', 'a_verifier']);
 // Requests with no data beyond the ref.
 const REF_ONLY = new Set(['preparer', 'relance']);
 const TEXT_TYPES = new Set(['why', 'retouche']);
+// « Remettre » / « Écarter » (the candidate's verdict on an evaluated offer) and « Remettre dans la liste » (a posting
+// set aside at triage, by URL; no ref).
+const SORT_VERDICT = { remettre: 'garde', ecarter: 'ecarte' };
+const URL_MAX = 500;
 const isDossierType = (type) => typeof type === 'string' && Object.hasOwn(DOSSIER_UPDATES, type);
 
 const short = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 300) || 'set-status failed';
@@ -65,8 +72,15 @@ export const parisDay = (iso) => dayFmt.format(new Date(Date.parse(iso)));
 /** Returns an error string, or null when the request data is valid. */
 export function validate(data) {
   if (!isObj(data)) return 'missing or malformed data';
-  if (data.type !== 'status' && data.type !== 'note' && !isDossierType(data.type) && !REF_ONLY.has(data.type)) return 'unknown request type';
-  if (!Number.isInteger(data.ref) || data.ref <= 0) return 'ref must be a positive integer';
+  if (data.type !== 'status' && data.type !== 'note' && !isDossierType(data.type) && !REF_ONLY.has(data.type) && data.type !== 'remettre_url' && !Object.hasOwn(SORT_VERDICT, data.type)) return 'unknown request type';
+  if (data.type === 'remettre_url') {
+    if (typeof data.url !== 'string' || data.url.length > URL_MAX || CONTROL_CHARS.test(data.url) || /[\s|]/.test(data.url)) {
+      return 'url must be an https URL of at most 500 characters, with no control character, space or |';
+    }
+    let protocol = null;
+    try { protocol = new URL(data.url).protocol; } catch { /* not a URL */ }
+    if (protocol !== 'https:' || !keyOf(data.url)) return 'url must be an https URL of at most 500 characters, with no control character, space or |';
+  } else if (!Number.isInteger(data.ref) || data.ref <= 0) return 'ref must be a positive integer';
   if (typeof data.created_at !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(data.created_at) || Number.isNaN(Date.parse(data.created_at))) {
     return 'created_at is not a valid date';
   }
@@ -83,8 +97,10 @@ export function validate(data) {
     if (typeof data.prepared_at !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(data.prepared_at) || Number.isNaN(Date.parse(data.prepared_at))) {
       return 'prepared_at must be the ISO date of the dossier the page showed';
     }
-  } else if (isDossierType(data.type) || REF_ONLY.has(data.type)) {
-    // devalider, contacte, preparer, relance: nothing more to check
+  } else if (isDossierType(data.type) || REF_ONLY.has(data.type) || data.type === 'remettre_url') {
+    // devalider, contacte, preparer, relance, remettre_url: nothing more to check
+  } else if (Object.hasOwn(SORT_VERDICT, data.type)) {
+    if (!isoOrNull(data.created_at)) return 'created_at must be an ISO timestamp';
   } else if (data.type === 'status') {
     if (!CANONICAL_STATUSES.includes(data.to_status)) return 'to_status is not a canonical status';
     if (!CANONICAL_STATUSES.includes(data.from_status)) {
@@ -278,6 +294,120 @@ function followupsSession(writeText = writeTextAtomic) {
   };
 }
 
+// « Remettre » / « Écarter » requests of one run: par_candidat of data/cap-offres.json, written once. The most recent
+// created_at wins (requests run in that order; an older request never overwrites a newer choice already stored).
+function capSession(writeReg = writeCapOffres) {
+  let root = null;
+  let reg = null;
+  let changed = false;
+  let readError = null;
+  return {
+    apply(data) {
+      if (readError) return readError;
+      if (!reg) {
+        try { root = getCareerOpsRoot(); reg = readCapOffres(root); } catch (e) {
+          readError = short(`cannot read data/cap-offres.json: ${e.message}`);
+          return readError;
+        }
+      }
+      const item = itemOf(reg, data.ref);
+      const cur = item.tri.par_candidat;
+      if (cur && Date.parse(cur.at) > Date.parse(data.created_at)) return null;
+      item.tri.par_candidat = { verdict: SORT_VERDICT[data.type], at: data.created_at };
+      changed = true;
+      return null;
+    },
+    save() {
+      if (!changed) return null;
+      try {
+        writeReg(root, reg);
+        return null;
+      } catch (e) {
+        return short(`cannot write data/cap-offres.json: ${e.message}`);
+      }
+    },
+  };
+}
+
+const oneLineText = (v) => String(v ?? '').replace(/[\s\p{Cc}|]+/gu, ' ').trim().slice(0, 120);
+const PENDING_HEADING = /^#{1,6}\s*Pending\b/i;
+const ANY_HEADING = /^#{1,6}\s/;
+
+// « Remettre dans la liste » requests of one run: lines added to data/pipeline.md, written once.
+// A URL already Pending in the file (this run's lines included) is refused, so two identical requests add one line.
+function pipelineSession(writeText = writeTextAtomic) {
+  let file = null;
+  let eol = '\n';
+  let lines = null;
+  let changed = false;
+  let readError = null;
+  let discards = null;
+  let scan = null;
+  let tracked = null;
+  const load = () => {
+    if (readError || lines) return;
+    try {
+      const root = getCareerOpsRoot();
+      file = join(root, 'data', 'pipeline.md');
+      const text = existsSync(file) ? readFileSync(file, 'utf8') : '# Pipeline\n\n## Pending\n';
+      eol = text.includes('\r\n') ? '\r\n' : '\n';
+      lines = text.replace(/(\r?\n)+$/, '').split(/\r?\n/);
+      const read = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
+      discards = new Set(read(join(root, 'data', 'discard.log')).split(/\r?\n/)
+        .map((l) => l.split('\t')).filter((c) => c.length >= 3).map((c) => keyOf(c[1].trim())).filter(Boolean));
+      scan = scanIndex(read(join(root, 'data', 'scan-history.tsv')));
+      tracked = new Set();
+      const content = trackerContent();
+      const colmap = resolveColumns(content.split('\n'));
+      for (const l of content.split('\n')) {
+        const row = parseTrackerRow(l, colmap);
+        const k = row && row.url ? keyOf(row.url) : null;
+        if (k) tracked.add(k);
+      }
+      for (const r of loadInput(root).rows) { const k = r.url ? keyOf(r.url) : null; if (k) tracked.add(k); }
+    } catch (e) {
+      readError = short(`cannot read data/pipeline.md or its sources: ${e.message}`);
+    }
+  };
+  return {
+    /** Adds the line of one request: null, or the reason it was refused. */
+    apply(data) {
+      load();
+      if (readError) return readError;
+      const key = keyOf(data.url);
+      if (!discards.has(key)) return 'not in discard log';
+      if (tracked.has(key) || pendingKeys(lines.join('\n')).has(key)) return 'already in pipeline';
+      const s = scan.get(key);
+      const company = s ? oneLineText(s.company) : '';
+      const role = s ? oneLineText(s.title) : '';
+      const line = `- [ ] ${data.url}${company ? ` | ${company}${role ? ` | ${role}` : ''}` : ''}`;
+      // After the last pending line of the Pending section; else at the end of that section; else at the end of the file.
+      const start = lines.findIndex((l) => PENDING_HEADING.test(l));
+      let at = lines.length;
+      if (start >= 0) {
+        let end = lines.length;
+        for (let i = start + 1; i < lines.length; i++) if (ANY_HEADING.test(lines[i])) { end = i; break; }
+        let last = start;
+        for (let i = start + 1; i < end; i++) if (/^\s*-\s*\[ \]/.test(lines[i])) last = i;
+        if (last === start) for (let i = start + 1; i < end; i++) if (lines[i].trim()) last = i;
+        at = last + 1;
+      }
+      lines.splice(at, 0, line);
+      changed = true;
+      return null;
+    },
+    save() {
+      if (!changed) return null;
+      try {
+        writeText(file, `${lines.join(eol)}${eol}`);
+        return null;
+      } catch (e) {
+        return short(`cannot write data/pipeline.md: ${e.message}`);
+      }
+    },
+  };
+}
+
 // The tracker row of a ref: {status, company, role}, or null.
 function trackerRow(ref) {
   const content = trackerContent();
@@ -291,7 +421,7 @@ function trackerRow(ref) {
   return null;
 }
 
-async function applyOne(entry, dryRun, { dossiers, prep, followups }) {
+async function applyOne(entry, dryRun, { dossiers, prep, followups, cap, pipeline }) {
   const id = entry.id;
   const data = entry.data;
   const reject = (reason, seen) => ({ id, state: 'rejected', reason, applied_at: null, ...(seen ? { from_status_seen: seen } : {}) });
@@ -314,6 +444,19 @@ async function applyOne(entry, dryRun, { dossiers, prep, followups }) {
     try { unprepared = prep.unpreparable(data.ref); } catch (e) { unprepared = short(`cannot read the tracker or reports: ${e.message}`); }
     if (unprepared) return reject(unprepared);
     prep.apply(data);
+    return done();
+  }
+  if (Object.hasOwn(SORT_VERDICT, data.type)) {
+    const row = trackerRow(data.ref);
+    if (!row) return reject('row not found');
+    if (row.status !== 'Evaluated') return reject('only an evaluated offer can be sorted');
+    const refused = cap.apply(data);
+    if (refused) return reject(refused);
+    return done();
+  }
+  if (data.type === 'remettre_url') {
+    const refused = pipeline.apply(data);
+    if (refused) return reject(refused);
     return done();
   }
   if (data.type === 'relance') {
@@ -364,12 +507,12 @@ function byCreated(a, b) {
  * Pending entries only, oldest first. Returns the results in the order they were applied.
  * writeStore(root, store) writes the dossier store at the end of the run (default writeDossiers; injectable for tests).
  */
-export async function applyRequests(entries, { dryRun = false, writeStore = writeDossiers, writePrep = writePrepRequests, writeFollowups = writeTextAtomic } = {}) {
+export async function applyRequests(entries, { dryRun = false, writeStore = writeDossiers, writePrep = writePrepRequests, writeFollowups = writeTextAtomic, writeCapOffres: writeCap = writeCapOffres, writePipeline = writeTextAtomic } = {}) {
   const pending = (Array.isArray(entries) ? entries : [])
     .filter((e) => isObj(e) && isObj(e.data) && e.data.state === 'pending')
     .sort(byCreated);
-  const sessions = { dossiers: dossierSession(writeStore), prep: prepSession(writePrep), followups: followupsSession(writeFollowups) };
-  const sessionOf = (type) => (isDossierType(type) ? sessions.dossiers : type === 'preparer' ? sessions.prep : type === 'relance' ? sessions.followups : null);
+  const sessions = { dossiers: dossierSession(writeStore), prep: prepSession(writePrep), followups: followupsSession(writeFollowups), cap: capSession(writeCap), pipeline: pipelineSession(writePipeline) };
+  const sessionOf = (type) => (isDossierType(type) ? sessions.dossiers : type === 'preparer' ? sessions.prep : type === 'relance' ? sessions.followups : Object.hasOwn(SORT_VERDICT, type) ? sessions.cap : type === 'remettre_url' ? sessions.pipeline : null);
   const out = [];
   for (const entry of pending) out.push({ result: await applyOne(entry, dryRun, sessions), version: entry.version });
   if (!dryRun) {

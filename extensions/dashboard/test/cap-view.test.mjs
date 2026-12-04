@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeDoublons, archive, triageDiscards } from '../lib/cap-view.mjs';
+import { mergeDoublons, archive, triageDiscards, pendingKeys, scanIndex, keyOf } from '../lib/cap-view.mjs';
 
 const NOW = new Date('2026-11-27T10:00:00Z');
 const app = (num, status, extra = {}) => ({ num, status, url: `https://jobs.exemple.test/offre/${num}`, notes: '', date: '2026-11-20', last_change: null, tri: null, ...extra });
@@ -125,6 +125,14 @@ test('triageDiscards: a URL already Pending or in the tracker is absent (compare
     + '2026-11-25T06:00:00.000Z\thttps://jobs.exemple.test/offre/1?utm_source=x\tRaison\n';
   const pipe = '- [ ] https://boards.greenhouse.io/exemple/jobs/123456\n';
   assert.deepEqual(triageDiscards(log, '', pipe, [app(1, 'Evaluated')], NOW), []);
+});
+
+test('pendingKeys: both `- [ ]` and `- [!]` lines are pending, `- [x]` is not; scanIndex and keyOf are shared helpers', () => {
+  const keys = pendingKeys('- [ ] https://jobs.exemple.test/offre/1 | A | B\n- [!] https://jobs.exemple.test/offre/2 — JD unavailable\n- [x] https://jobs.exemple.test/offre/3\n');
+  assert.deepEqual([...keys].sort(), [keyOf('https://jobs.exemple.test/offre/1'), keyOf('https://jobs.exemple.test/offre/2')].sort());
+  assert.deepEqual(scanIndex(SCAN).get(keyOf('https://jobs.exemple.test/offre/connue')), { company: 'Exemple SA', title: 'Chargée de clientèle' });
+  const log = '2026-11-25T06:00:00.000Z\thttps://jobs.exemple.test/offre/2\tRaison\n';
+  assert.deepEqual(triageDiscards(log, '', '- [!] https://jobs.exemple.test/offre/2 — JD unavailable\n', [], NOW), []);
 });
 
 test('triageDiscards: at most 50 entries, each text at most 120 characters, empty or absent inputs give []', () => {

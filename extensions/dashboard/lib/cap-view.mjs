@@ -30,7 +30,8 @@ const text = (v) => {
   return t ? clip(t, TEXT_MAX) : null;
 };
 
-function keyOf(url) {
+/** The posting key of a URL (url-key.mjs postingKey), or null. */
+export function keyOf(url) {
   try { return postingKey(String(url ?? '')) || null; } catch { return null; }
 }
 
@@ -125,7 +126,7 @@ export function archive(apps, now) {
 }
 
 /** scan-history.tsv text -> Map(postingKey -> {company, title}), columns read by header name, first row wins. */
-function scanIndex(content) {
+export function scanIndex(content) {
   const index = new Map();
   const lines = String(content ?? '').split(/\r?\n/);
   const header = (lines.shift() ?? '').split('\t');
@@ -143,11 +144,11 @@ function scanIndex(content) {
   return index;
 }
 
-/** The posting keys of the « Pending » lines of pipeline.md (`- [ ] <url> …`). */
-function pendingKeys(content) {
+/** The posting keys of the pending lines of pipeline.md: `- [ ] <url> …`, and `- [!] <url> …` (JD unavailable). */
+export function pendingKeys(content) {
   const keys = new Set();
   for (const line of String(content ?? '').split(/\r?\n/)) {
-    const m = /^\s*-\s*\[ \]\s*(\S+)/.exec(line);
+    const m = /^\s*-\s*\[[ !]\]\s*(\S+)/.exec(line);
     const k = m ? keyOf(m[1].replace(/\|.*$/, '')) : null;
     if (k) keys.add(k);
   }

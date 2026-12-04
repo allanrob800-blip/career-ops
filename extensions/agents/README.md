@@ -240,6 +240,8 @@ Lancée par une tâche programmée (nouvelle session à chaque fois, avec les d�
 
 **Vieillissement** : avant la notification, `node extensions/agents/aging.mjs` (lecture seule) rend `{"ready_over_3_days":[{num, company, days}], "postings_over_21_days":[{num, company, days}]}` : les dossiers prêts non validés depuis plus de 3 jours (ligne encore `Evaluated`, ni écartée ni à vérifier) et ceux dont l'annonce, d'après une date de publication, a plus de 21 jours. La notification cite cette sortie (numéros, entreprises, jours) quand une liste n'est pas vide.
 
+**Offres à revérifier** : `node extensions/agents/expirees.mjs list [--today AAAA-MM-JJ]` (lecture seule) rend `{"items":[{num, company, url}]}` : les lignes `Evaluated` (verdict `garde`, `a_verifier` ou absent, dossier non validé, URL `https:`) vues il y a plus de 10 jours et dont `verifiee_at` est vide ou date de plus de 7 jours (jours de Paris), triées par numéro. Le script n'écrit rien : la revérification elle-même relève de la routine.
+
 **Relances** : une candidature `Applied` est due à J+7 (`followup`, lu par le Suivi) ; la notification les compte avec « relances dues ».
 
 **Toute étape sautée est un Échec** : la ligne finale de la session, l'entrée de journal et la notification la nomment « Échec : {étape}, {cause} », même quand l'étape ne bloque rien d'autre (Indeed après sa nouvelle tentative, la synchronisation, `routine-state.mjs`, `aging.mjs`). Une routine sans échec le dit ; une étape non faite n'est jamais présentée comme faite.

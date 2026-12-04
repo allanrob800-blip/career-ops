@@ -1688,6 +1688,9 @@ test('Kit: the copied text is plain (no ** and no leading list marker); a refuse
     await dlg.locator('.kit-answer .kit-copy').click();
     assert.match(await dlg.locator('#err-kit-copy').innerText(), /électionnez le texte/i);
     assert.equal(await p.page.evaluate(() => getSelection().toString().includes('seconde puce')), true);
+    const sel = await p.page.evaluate(() => getSelection().toString());
+    assert.doesNotMatch(sel, /\*\*|__|^\s*[-*+] |^#/m, 'the selected text is plain too');
+    assert.match(await dlg.locator('.kit-answer .kit-text').innerText(), /^Très motivé\./);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
   const k = await openCv({ docs: DOCS, init: clipboardStub });
@@ -1754,3 +1757,22 @@ for (const width of [360, 430]) {
     } finally { await p.close(); }
   });
 }
+
+test('Kit: a fixed value starting with + or # is copied unchanged; the letter counter counts the copied plain text', async () => {
+  const kit = [{ key: 'phone_intl', label: 'Téléphone', value: '+ 33 6 12 34 56 78' }, { key: 'city', label: 'Adresse', value: '# 12 rue X' }];
+  const p = await openCv({ docs: withKit(DOCS, kit), init: clipboardStub });
+  try {
+    const dlg = await openSheet(p, 3);
+    await dlg.locator('.kit-fixed .kit-row').nth(0).locator('.kit-copy').click();
+    await dlg.locator('.kit-fixed .kit-row').nth(1).locator('.kit-copy').click();
+    assert.deepEqual(await copied(p), ['+ 33 6 12 34 56 78', '# 12 rue X']);
+  } finally { await p.close(); }
+  const q = await openCv({ docs: withDossier(1, { letter_text: 'Un **gras** mot.\n\n- puce' }), init: clipboardStub });
+  try {
+    const dlg = await openSheet(q, 1);
+    assert.equal((await dlg.locator('.letter-count').innerText()).trim(), '4 mots · 18 caractères', 'counted on « Un gras mot.\n\npuce »');
+    assert.equal((await dlg.locator('.letter-text').innerText()).includes('**'), false);
+    await dlg.locator('.letter-copy').click();
+    assert.deepEqual(await copied(q), ['Un gras mot.\n\npuce']);
+  } finally { await q.close(); }
+});

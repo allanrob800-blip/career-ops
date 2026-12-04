@@ -79,6 +79,7 @@
   const countChars = (s) => [...String(s)].length;
   function letterTextHtml(text) {
     const { esc } = CapUI;
+    text = CapUI.plainText(text);
     const paras = text.split(/\n\s*\n/).map((p) => p.trim()).filter(Boolean);
     return `<div class="msg-box letter-box"><h4 class="strat-h">Texte de la lettre</h4>
       <div class="letter-text">${paras.map((p) => `<p>${esc(p)}</p>`).join('')}</div>
@@ -204,16 +205,16 @@
     const answers = d ? d.answers : [];
     const version = (kind, label, text, max) => {
       const n = countChars(CapUI.plainText(text));
-      return `<div class="kit-version" data-version="${kind}"><div class="kit-vhead"><span class="kit-vlabel">${label}</span><span class="kit-count${n > max ? ' over' : ''}">${n} / ${max}</span>${copyBtn(`${label}`)}</div><p class="kit-text">${esc(text)}</p></div>`;
+      return `<div class="kit-version" data-version="${kind}"><div class="kit-vhead"><span class="kit-vlabel">${label}</span><span class="kit-count${n > max ? ' over' : ''}">${n} / ${max}</span>${copyBtn(`${label}`)}</div><p class="kit-text">${esc(CapUI.plainText(text))}</p></div>`;
     };
     const answer = (x) => `<div class="kit-answer"><p class="kit-q">${esc(x.q)}</p>${x.a_short ? version('short', 'Courte', x.a_short, SHORT_MAX) : ''}${version('standard', 'Standard', x.a, STD_MAX)}</div>`;
     const ann = answers.filter((x) => x.origin === 'annonce'), other = answers.filter((x) => x.origin !== 'annonce');
-    const single = (cls, title, text) => `<div class="kit-single ${cls}"><div class="kit-vhead"><h4 class="kit-q strat-h">${esc(title)}</h4>${copyBtn(title)}</div><p class="kit-text">${esc(text)}</p></div>`;
+    const single = (cls, title, text) => `<div class="kit-single ${cls}"><div class="kit-vhead"><h4 class="kit-q strat-h">${esc(title)}</h4>${copyBtn(title)}</div><p class="kit-text">${esc(CapUI.plainText(text))}</p></div>`;
     const salary = kit.filter((k) => k.key === 'salary_digits' || k.key === 'salary_sentence');
     const parts = [
       ann.length ? `<div class="kit-ann"><h4 class="strat-h">Questions de l'annonce</h4>${ann.map(answer).join('')}</div>` : '',
       other.length ? `<div class="kit-std">${ann.length ? '<h4 class="strat-h">Autres questions</h4>' : ''}${other.map(answer).join('')}</div>` : '',
-      d && d.source_choice ? `<div class="kit-source kit-single"><div class="kit-vhead"><p class="kit-q">Comment avez-vous connu ce poste ?</p>${copyBtn('Comment avez-vous connu ce poste ?')}</div><p class="kit-text">${esc(d.source_choice)}</p></div>` : '',
+      d && d.source_choice ? `<div class="kit-source kit-single"><div class="kit-vhead"><p class="kit-q">Comment avez-vous connu ce poste ?</p>${copyBtn('Comment avez-vous connu ce poste ?')}</div><p class="kit-text">${esc(CapUI.plainText(d.source_choice))}</p></div>` : '',
       d && d.message ? single('kit-message', 'Message au recruteur', d.message) : '',
       salary.length ? `<div class="kit-salary"><h4 class="strat-h">Prétention salariale</h4>${salary.map((k) => `<div class="kit-single"><div class="kit-vhead"><span class="kit-label">${esc(k.label)}</span>${copyBtn(k.label)}</div><p class="kit-text">${esc(String(k.value))}</p></div>`).join('')}</div>` : '',
     ].join('');
@@ -231,7 +232,8 @@
       if (!btn || !kit.contains(btn)) return;
       const node = btn.closest('.kit-row, .kit-version, .kit-single').querySelector('.kit-text');
       showErr('#err-kit-copy', '');
-      if (await CapUI.copyText(CapUI.plainText(node.textContent), node)) CapUI.toast('Copié.');
+      // fixed values (rows, salary) are copied as they are; the offer's texts are already plain on screen
+      if (await CapUI.copyText(node.textContent, node)) CapUI.toast('Copié.');
       else showErr('#err-kit-copy', CapUI.COPY_FAILED);
     });
   }

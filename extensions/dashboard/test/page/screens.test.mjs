@@ -90,19 +90,146 @@ test('hostile company name renders as text everywhere, no img, no dialog', async
   } finally { await p.close(); }
 });
 
-test('Offres: sorted by score, javascript: url never linked, https links kept, report panel', async () => {
+const withApps = (patches, extraOffers) => {
+  const docs = structuredClone(DOCS);
+  for (const [k, v] of Object.entries(docs)) {
+    if (k.startsWith('snapshot/apps-')) for (const a of v.items) if (patches[a.num]) Object.assign(a, patches[a.num]);
+    if (k.startsWith('snapshot/offers-') && extraOffers) v.items = extraOffers;
+  }
+  return docs;
+};
+const chipTexts = (p) => p.page.locator('.fchip').evaluateAll((bs) => bs.map((b) => b.innerText.replace(/\s+/g, ' ').trim()));
+const chip = (p, label) => p.page.locator('.fchip', { hasText: label });
+
+test('Offres: chips with counts, default chip is Prêtes, then À décider when nothing is ready', async () => {
   const p = await open();
   try {
     await go(p, 'offres');
+    assert.deepEqual(await chipTexts(p), ['À décider 0', 'Prêtes 1', 'Envoyées 5', 'Closes 2', 'À évaluer 3']);
+    assert.equal(await chip(p, 'Prêtes').getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(await p.page.locator('.offer:visible .offer-co').allInnerTexts(), ['Acme']);
+    await chip(p, 'Envoyées').click();
+    assert.equal(await p.page.locator('.offer:visible').count(), 5);
+    assert.ok(await p.page.locator('.offer:visible', { hasText: 'Foxtrot' }).isVisible()); // Interview, even with a dossier
+    await chip(p, 'Closes').click();
+    assert.equal(await p.page.locator('.offer:visible').count(), 2);
+    assert.ok(await p.page.locator('.offer:visible', { hasText: 'Gamma Corp' }).isVisible()); // Rejected
+    assert.ok(await p.page.locator('.offer:visible', { hasText: 'Hacker' }).isVisible()); // SKIP
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  // no ready dossier: Evaluated rows go to À décider, which becomes the default; an empty À évaluer chip is hidden
+  const docs = withApps({ 1: { dossier: null } }, []);
+  const q = await open({ docs });
+  try {
+    await go(q, 'offres');
+    assert.deepEqual(await chipTexts(q), ['À décider 1', 'Prêtes 0', 'Envoyées 5', 'Closes 2']);
+    assert.equal(await chip(q, 'À décider').getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(await q.page.locator('.offer:visible .offer-co').allInnerTexts(), ['Acme']);
+    // a dossier to check or to redo is « Prêtes » too
+    for (const state of ['a_verifier', 'a_refaire']) {
+      const r = await open({ docs: withApps({ 1: { dossier: { ...DOCS['snapshot/apps-g20261127T090000000Z-0'].items[0].dossier, state } } }) });
+      try { await go(r, 'offres'); assert.match((await chipTexts(r))[1], /^Prêtes 1$/); } finally { await r.close(); }
+    }
+  } finally { await q.close(); }
+});
+
+test('Offres: score sort by default, date sort on request; rows show company, role, score, badges', async () => {
+  const p = await open();
+  try {
+    await go(p, 'offres');
+    await chip(p, 'Envoyées').click();
+    assert.deepEqual(await p.page.locator('.offer:visible .offer-co').allInnerTexts(), ['Foxtrot', 'Echo Systems', 'Cobalt SAS', 'Borealis', 'Delta Labs']);
+    await p.page.locator('[data-sort="date"]').click();
+    const byDate = await p.page.locator('.offer:visible .offer-co').allInnerTexts();
+    assert.equal(byDate.length, 5);
+    assert.equal(await p.page.locator('[data-sort="date"]').getAttribute('aria-pressed'), 'true');
+    await p.page.locator('[data-sort="score"]').click();
+    assert.equal((await p.page.locator('.offer:visible .offer-co').allInnerTexts())[0], 'Foxtrot');
+    await chip(p, 'Prêtes').click();
+    const row = p.page.locator('.offer:visible').first();
+    const t = await row.innerText();
+    assert.match(t, /Acme/); assert.match(t, /Product Manager/); assert.match(t, /4,2/);
+    assert.equal(await row.locator('.cv-mark').count(), 1); // CV mark: the fixture app has CV pages
+    assert.match(await row.locator('.dossier-badge').innerText(), /Prêt/); // dossier badge
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Offres: sort by date puts the newest evaluation first', async () => {
+  const docs = withApps({ 2: { date: '2026-11-26' }, 3: { date: '2026-11-01' } });
+  const p = await open({ docs });
+  try {
+    await go(p, 'offres');
+    await chip(p, 'Envoyées').click();
+    await p.page.locator('[data-sort="date"]').click();
+    const order = await p.page.locator('.offer:visible .offer-co').allInnerTexts();
+    assert.ok(order.indexOf('Borealis') < order.indexOf('Cobalt SAS'));
+  } finally { await p.close(); }
+});
+
+test('Offres: « ? via Cabinet Nord » when the company is unknown; pending badge on the row', async () => {
+  const docs = withApps({ 3: { company: '?', via: 'Cabinet Nord' }, 1: { dossier: null } });
+  const p = await open({ docs });
+  try {
+    await go(p, 'offres');
+    await chip(p, 'Envoyées').click();
+    assert.match(await p.page.locator('.offer:visible', { hasText: 'Engineering Manager' }).locator('.offer-co').innerText(), /^\? via Cabinet Nord$/);
+    await p.page.evaluate(() => CapData.requestNote(3, 'une note'));
+    await p.page.waitForFunction(() => /En attente de synchronisation/.test(document.querySelector('.offer:not([hidden])[data-num="3"]')?.textContent || ''));
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Offres: age badge. red only for a published date beyond 21 days, neutral « vue le », none without a date', async () => {
+  const docs = withApps({
+    4: { posted: { on: '2026-10-30', basis: 'publiee', days: 28 } },
+    3: { posted: { on: '2026-11-25', basis: 'publiee', days: 2 } },
+    2: { posted: { on: '2026-12-02', basis: 'vue', days: 45 } },
+    5: { posted: { on: '2026-09-01', basis: 'vue', days: 87 } },
+    6: { posted: null },
+  });
+  const p = await open({ docs });
+  try {
+    await go(p, 'offres');
+    await chip(p, 'Envoyées').click();
+    const badge = (co) => p.page.locator('.offer:visible', { hasText: co }).locator('.age-badge');
+    assert.match(await badge('Delta Labs').innerText(), /annonce de 28 jours/);
+    assert.ok(await badge('Delta Labs').evaluate((e) => e.classList.contains('badge-late')));
+    assert.match(await badge('Cobalt SAS').innerText(), /annonce de 2 jours/);
+    assert.ok(!(await badge('Cobalt SAS').evaluate((e) => e.classList.contains('badge-late'))));
+    assert.match(await badge('Borealis').innerText(), /vue le 2 déc\./);
+    assert.ok(!(await badge('Borealis').evaluate((e) => e.classList.contains('badge-late'))));
+    assert.match(await badge('Echo Systems').innerText(), /vue le 1 sept\.|vue le 1er sept\./);
+    assert.ok(!(await badge('Echo Systems').evaluate((e) => e.classList.contains('badge-late'))));
+    assert.equal(await badge('Foxtrot').count(), 0);
+    // CapUI.ageBadge on odd data: no badge, no throw
+    const odd = await p.page.evaluate(() => [null, {}, { posted: 'x' }, { posted: { on: 'pas une date', basis: 'publiee', days: 3 } },
+      { posted: { on: '2999-01-01', basis: 'publiee', days: -5 } }, { posted: { on: '2026-11-01', basis: 'autre', days: 3 } }].map((a) => CapUI.ageBadge(a)));
+    assert.deepEqual(odd, ['', '', '', '', '', '']);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Offres: a row click opens the sheet (#app-detail); javascript: url in À évaluer is never a link; https links kept', async () => {
+  const p = await open();
+  try {
+    await go(p, 'offres');
+    await chip(p, 'Prêtes').click();
+    await p.page.locator('.offer:visible .row-open').first().click();
+    await p.page.locator('#app-detail').waitFor();
+    assert.match(await p.page.locator('#app-detail').innerText(), /Acme/);
+    await p.page.keyboard.press('Escape');
+    await chip(p, 'À évaluer').click();
     assert.equal(await p.page.locator('a[href^="javascript"]').count(), 0);
-    assert.ok(await p.page.locator('.offer', { hasText: 'Evil Corp' }).isVisible());
+    assert.ok(await p.page.locator('.offer:visible', { hasText: 'Evil Corp' }).isVisible());
     assert.ok(await p.page.locator('a[href^="https://jobs.acme.fr/"]').count() >= 1);
-    const first = await p.page.locator('.offer').first().innerText();
-    assert.match(first, /Acme/); // the only scored offer comes first
+    assert.equal(await p.page.locator('#offer-none').isHidden(), true);
     await p.page.locator('#offer-filter').fill('evil');
     assert.equal(await p.page.locator('.offer:visible').count(), 1);
     await p.page.locator('#offer-filter').fill('');
-    await p.page.locator('.offer', { hasText: 'Acme' }).locator('button[data-report]').click();
+    // the report panel from a Prêtes row
+    await chip(p, 'Prêtes').click();
+    await p.page.locator('.offer:visible', { hasText: 'Acme' }).locator('button[data-report]').click();
     const dlg = p.page.locator('.dlg[role=dialog][aria-modal=true]');
     assert.ok(await dlg.isVisible());
     const txt = await dlg.innerText();
@@ -111,6 +238,17 @@ test('Offres: sorted by score, javascript: url never linked, https links kept, r
     assert.doesNotMatch(txt, /[✅❌⚠]/u);
     await p.page.keyboard.press('Escape');
     assert.equal(await dlg.count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Offres: CapApp.openApp opens the sheet of a row on another chip', async () => {
+  const p = await open();
+  try {
+    await go(p, 'accueil');
+    await p.page.evaluate(() => CapApp.openApp(7));
+    await p.page.locator('#app-detail').waitFor();
+    assert.match(await p.page.locator('#app-detail').innerText(), /Gamma Corp/);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });

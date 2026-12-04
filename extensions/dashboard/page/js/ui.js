@@ -331,12 +331,26 @@
   // Strip leading emoji / pictographs and "Strength:" style prefixes from report bullets.
   const cleanBullet = (s) => String(s ?? '').replace(/^[\s\p{Extended_Pictographic}️‍]+/u, '').replace(/^(strength|gap|point fort|lacune)\s*:\s*/i, '').trim();
 
+  // « annonce de N jours » (red beyond 21 days, only when the age comes from a publication date) or « vue le 2 déc. »
+  // (neutral, whatever the age). An unknown, malformed or future date gives no badge. Shared by Offres and the home.
+  const AGE_RED_DAYS = 21;
+  function ageBadge(app) {
+    const p = app && app.posted;
+    if (!p || typeof p !== 'object' || !isoDay(p.on)) return '';
+    if (p.basis === 'vue') return `<span class="badge age-badge">vue le ${esc(fmtDay(p.on))}</span>`;
+    if (p.basis !== 'publiee') return '';
+    const n = daysBetween(p.on, today());
+    if (!Number.isFinite(n) || n < 0) return '';
+    const label = n === 0 ? 'annonce du jour' : `annonce de ${n} ${n === 1 ? 'jour' : 'jours'}`;
+    return `<span class="badge age-badge${n > AGE_RED_DAYS ? ' badge-late' : ''}">${label}</span>`;
+  }
+
   const intent = {}; // cross-screen requests: { openApp: 3 } for Offres (opens the sheet), { offerQuery: 'Acme' } for Offres
 
   globalThis.CapUI = {
     esc, safeHref, blobHref, hostOf, fold, countUp, toast, dialog, closeDialog, trapTab, gate, rebuild, reduced, emptyBlock, outlookNote, incompleteNote, INCOMPLETE,
     STATUSES, statusLabel, tone, isSent, figures, SENT, REPLIED, INTERVIEWED, OFFERED, CLOSED,
     today, parisHour, isoDay, addDays, daysBetween, week, fmtDay, fmtLong, fmtWeekday, fmtStamp, fmtNum, fmtPct, plural,
-    ICON, cleanBullet, intent, downloads, canDownload, downloadAsset, pdfName, copyText, COPY_FAILED,
+    ICON, cleanBullet, ageBadge, intent, downloads, canDownload, downloadAsset, pdfName, copyText, COPY_FAILED,
   };
 })();

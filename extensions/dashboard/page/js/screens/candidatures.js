@@ -528,6 +528,8 @@
 
   // Temporary (Task 8 replaces it with fiche.js under the same name): Candidatures is no longer a screen,
   // Offres hands it the state on every render and asks it to open an application's sheet.
+  // The row pieces Offres shows (CV mark, dossier badge, pending badges), until Task 8 moves them next to the sheet.
+  CapUI.rowParts = { cvMark, dossierOf, dossierBadge, pendingFor, pendingHtml };
   globalThis.CapFiche = {
     update(state) { current = { root: current && current.root, state }; refreshDetail(state); },
     open: openDetail,

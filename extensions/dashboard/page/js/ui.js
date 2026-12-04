@@ -1,5 +1,5 @@
 /*
- * CapUI: escaping, safe links, Paris dates, animated counters, short notices, in-page dialog,
+ * CapUI: escaping, safe links, Paris dates, short notices, in-page dialog,
  * and the loading / empty / unavailable gate shared by every screen. Classic script.
  * Every value read from the db or from Outlook is untrusted: build markup only through esc() and safeHref().
  */
@@ -17,6 +17,8 @@
   // An asset served by the platform (a CV page image): exactly /_blob/<asset id>, nothing else. Returns it or null.
   const blobHref = (v) => (typeof v === 'string' && /^\/_blob\/[A-Za-z0-9_-]{8,128}$/.test(v) ? v : null);
   const hostOf = (url) => { const h = safeHref(url); return h ? new URL(h).hostname.replace(/^www\./, '') : null; };
+  // The company of an application as shown in a title or a row: an agency offer (company unknown, « ? ») reads « ? via X ».
+  const companyLabel = (a) => (a && a.company === '?' ? `? via ${(typeof a.via === 'string' && a.via.trim()) || 'un cabinet'}` : (a && typeof a.company === 'string' && a.company.trim()) || 'Entreprise non précisée');
   const fold = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
   // ---- statuses ----
@@ -27,25 +29,8 @@
   };
   const statusLabel = (s) => LABEL[s] || String(s ?? '');
   const SENT = new Set(['Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired']);
-  const REPLIED = new Set(['Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected']);
-  const INTERVIEWED = new Set(['Interview', 'Offer', 'Hired']);
-  const OFFERED = new Set(['Offer', 'Hired']);
   const CLOSED = new Set(['Rejected', 'Discarded', 'SKIP', 'Hired']);
   const tone = (s) => (s === 'Offer' || s === 'Hired' ? 'good' : s === 'Interview' || s === 'Assessment' || s === 'Responded' ? 'acc' : CLOSED.has(s) ? 'off' : 'base');
-  const isSent = (a) => !!a.applied_on || SENT.has(a.status);
-
-  // Figures shared by Accueil and Analytique.
-  function figures(apps) {
-    const sent = apps.filter(isSent);
-    const replied = sent.filter((a) => REPLIED.has(a.status)).length;
-    return {
-      total: apps.length, sent: sent.length, replied,
-      interviews: apps.filter((a) => INTERVIEWED.has(a.status)).length,
-      offers: apps.filter((a) => OFFERED.has(a.status)).length,
-      rate: sent.length ? Math.round((replied / sent.length) * 100) : null,
-    };
-  }
-
   // ---- Paris dates (ISO day strings 'YYYY-MM-DD') ----
   const dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
   const hourFmt = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', hourCycle: 'h23' });
@@ -55,14 +40,11 @@
   const noon = (iso) => new Date(`${iso}T12:00:00Z`);
   function addDays(iso, n) { const d = noon(iso); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
   const daysBetween = (a, b) => Math.round((noon(b) - noon(a)) / 86400000);
-  function week(iso = today()) { const dow = (noon(iso).getUTCDay() + 6) % 7; const mon = addDays(iso, -dow); return { mon, sun: addDays(mon, 6) }; }
   const fDay = new Intl.DateTimeFormat('fr-FR', { timeZone: 'UTC', day: 'numeric', month: 'short' });
   const fLong = new Intl.DateTimeFormat('fr-FR', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' });
-  const fWd = new Intl.DateTimeFormat('fr-FR', { timeZone: 'UTC', weekday: 'short' });
   const fTime = new Intl.DateTimeFormat('fr-FR', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
   const fmtDay = (iso) => (isoDay(iso) ? fDay.format(noon(iso)) : '—');
   const fmtLong = (iso) => (isoDay(iso) ? fLong.format(noon(iso)) : '—');
-  const fmtWeekday = (iso) => fWd.format(noon(iso)).replace('.', '');
   function fmtStamp(ts) { const t = Date.parse(ts); if (Number.isNaN(t)) return '—'; const d = new Date(t); return `${fDay.format(noon(dayFmt.format(d)))} à ${fTime.format(d)}`; }
 
   const nf = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 });
@@ -73,27 +55,6 @@
   // ---- motion ----
   const mq = globalThis.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : null;
   const reduced = () => !!(mq && mq.matches) || document.documentElement.dataset.motion === 'reduce';
-
-  // Counts from the last shown value (per key) to `to`. Same value or reduced motion: no animation.
-  const shown = new Map();
-  function countUp(el, to, opts = {}) {
-    const fmt = opts.format || fmtNum;
-    const key = opts.key || el.id;
-    const from = shown.has(key) ? shown.get(key) : 0;
-    shown.set(key, to);
-    if (to == null || opts.reduced || reduced() || from === to || !Number.isFinite(to)) { el.textContent = fmt(to); return; }
-    const t0 = performance.now();
-    const dur = 900;
-    const step = (t) => {
-      const k = Math.min(1, (t - t0) / dur);
-      const e = 1 - (1 - k) ** 3;
-      const v = from + (to - from) * e;
-      el.textContent = fmt(k < 1 ? (Number.isInteger(to) ? Math.round(v) : Math.round(v * 10) / 10) : to);
-      if (k < 1 && el.isConnected) requestAnimationFrame(step);
-    };
-    el.textContent = fmt(from);
-    requestAnimationFrame(step);
-  }
 
   // ---- short notices ----
   function toast(msg, kind = 'info') {
@@ -324,12 +285,9 @@
     send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12 20 4l-4 16-4-6.5z"/><path d="M12 13.5 20 4"/></svg>',
     chat: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H11l-4.5 3.5V16A2.5 2.5 0 0 1 4 13.5z"/></svg>',
     users: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="9" r="3.5"/><path d="M3 19.5c.6-3.2 3-5 6-5s5.4 1.8 6 5M15.5 5.6a3.5 3.5 0 0 1 0 6.8M17.5 14.8c1.8.6 3 2.2 3.5 4.7"/></svg>',
-    star: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.8z"/></svg>',
     clock: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5l3 2"/></svg>',
     target: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r=".6"/></svg>',
     case: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="7" width="17" height="12.5" rx="2.5"/><path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7M3.5 13h17"/></svg>',
-    chart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 19.5V10M10.5 19.5V5M16.5 19.5v-7M21 19.5H3"/></svg>',
-    sliders: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>',
     check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
     download: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg>',
     copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6A1.5 1.5 0 0 0 14 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></svg>',
@@ -356,7 +314,10 @@
   // ---- the pieces of an application row and of its sheet (Offres rows, the sheet): CV mark, dossier badge, pending badges ----
   const pendingFor = (state, num) => state.pending.filter((p) => p.ref === num && (p.state === 'pending' || p.state === 'rejected'));
 
-  const REQ_LABEL = { note: 'note', why: 'pourquoi cette entreprise', retouche: 'retouche', valider: 'validation pour envoi', devalider: 'annulation de la validation' };
+  const REQ_LABEL = {
+    note: 'note', why: 'pourquoi cette entreprise', retouche: 'retouche', valider: 'validation pour envoi', devalider: 'annulation de la validation',
+    contacte: 'contact effectué', preparer: 'préparation du dossier', relance: 'relance',
+  };
   function pendingHtml(list) {
     const { esc } = CapUI;
     return list.map((p) => {
@@ -448,14 +409,14 @@
     return `<span class="badge ${cls} dossier-badge">${esc(label)}</span>`;
   }
 
-  const rowParts = { contactOf, cvMark, dossierOf, dossierBadge, pendingFor, pendingHtml, validationOf, expectedOf, cvPages, blobPages, isoStamp, isObj, txt, parisDay };
+  const rowParts = { contactOf, cvMark, dossierOf, dossierBadge, pendingFor, pendingHtml, validationOf, expectedOf, cvPages, isObj, txt, parisDay };
 
   const intent = {}; // cross-screen requests: { openApp: 3 } for Offres (opens the sheet), { offerQuery: 'Acme' } for Offres
 
   globalThis.CapUI = {
-    esc, safeHref, blobHref, hostOf, fold, countUp, toast, dialog, closeDialog, trapTab, gate, rebuild, reduced, emptyBlock, outlookNote, incompleteNote, INCOMPLETE,
-    STATUSES, statusLabel, tone, isSent, figures, SENT, REPLIED, INTERVIEWED, OFFERED, CLOSED,
-    today, parisHour, isoDay, addDays, daysBetween, week, fmtDay, fmtLong, fmtWeekday, fmtStamp, fmtNum, fmtPct, plural,
+    esc, safeHref, blobHref, hostOf, fold, companyLabel, toast, dialog, closeDialog, trapTab, gate, rebuild, reduced, emptyBlock, outlookNote, incompleteNote, INCOMPLETE,
+    STATUSES, statusLabel, tone, SENT, CLOSED,
+    today, parisHour, isoDay, addDays, daysBetween, fmtDay, fmtLong, fmtStamp, fmtNum, plural,
     ICON, cleanBullet, ageBadge, rowParts, intent, downloads, canDownload, downloadAsset, pdfName, copyText, COPY_FAILED, plainText, isLinkedInProfileUrl, isLinkedInSearchUrl,
   };
 })();

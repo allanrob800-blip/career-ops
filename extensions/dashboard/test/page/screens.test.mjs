@@ -2119,7 +2119,8 @@ test('Suivi: « J\'ai envoyé » only for an Evaluated row; one status request �
     await p.page.keyboard.press('Escape');
     const again = await openSheet(p, 3);
     assert.equal(await again.locator('#sent-btn').count(), 0, 'a pending status request hides it');
-    assert.match(await again.locator('.sent-done').textContent(), /Envoi enregistré/, 'the block is closed: read the text, not the rendering');
+    assert.match(await again.locator('.sent-done').textContent(), /Envoi enregistré/);
+    assert.equal(await suivi(again).evaluate((e) => e.open), true, 'the confirmation keeps the block open');
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
   const q = await openCv({});
@@ -2229,3 +2230,110 @@ for (const width of [360, 430]) {
     } finally { await p.close(); }
   });
 }
+
+// ---- final review fixes ----
+test('Sheet head: « Lieu » shows the exported location, escaped; nothing without one', async () => {
+  const p = await openCv({ docs: withApp(1, { location: 'Lyon <b>x</b> & Co' }) });
+  try {
+    const dlg = await openSheetRaw(p, 1);
+    const head = dlg.locator('[data-block=head]');
+    assert.match(await head.locator('dt', { hasText: 'Lieu' }).innerText(), /^Lieu$/);
+    assert.equal((await head.locator('.fiche-location').innerText()).trim(), 'Lyon <b>x</b> & Co');
+    assert.equal(await head.locator('.fiche-location b').count(), 0);
+    await p.page.keyboard.press('Escape');
+    const other = await openSheetRaw(p, 2);
+    assert.equal(await other.locator('.fiche-location').count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi: an Evaluated offer without a dossier has « Refuser » (two steps, one Discarded request); with a dossier it stays in Décision only; none on a sent row', async () => {
+  const p = await openCv({ docs: withApp(3, { status: 'Evaluated' }) });
+  try {
+    const dlg = await openSheetRaw(p, 3);
+    assert.equal(await suivi(dlg).locator('#refuse').count(), 1);
+    assert.equal(await dlg.locator('[data-block=decision]').count(), 0);
+    assert.equal(await suivi(dlg).evaluate((e) => e.open), true);
+    await dlg.locator('#refuse-btn').click();
+    assert.equal(await dlg.locator('#refuse-confirm').isVisible(), true);
+    await dlg.locator('#refuse-confirm').dblclick();
+    await dlg.locator('#refuse .req-done').waitFor();
+    await p.page.waitForTimeout(300);
+    const st = (await requests(p)).filter((r) => r.type === 'status');
+    assert.equal(st.length, 1);
+    assert.deepEqual([st[0].ref, st[0].from_status, st[0].to_status], [3, 'Evaluated', 'Discarded']);
+    await p.page.keyboard.press('Escape');
+    const again = await openSheetRaw(p, 3);
+    assert.equal(await again.locator('#refuse-btn').count(), 0, 'a pending refusal hides the button');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  const q = await openCv({});
+  try {
+    const withDossier = await openSheetRaw(q, 1);
+    assert.equal(await withDossier.locator('#refuse').count(), 1);
+    assert.equal(await withDossier.locator('[data-block=decision] #refuse').count(), 1);
+    await q.page.keyboard.press('Escape');
+    const sent = await openSheetRaw(q, 2);
+    assert.equal(await sent.locator('#refuse').count(), 0);
+  } finally { await q.close(); }
+});
+
+test('Suivi: a recorded confirmation opens the block on a reopened sheet', async () => {
+  const p = await openCv({ docs: withApp(3, { status: 'Evaluated' }) });
+  try {
+    const dlg = await openSheetRaw(p, 3);
+    await dlg.locator('#sent-btn').click();
+    await dlg.locator('.sent-done').waitFor();
+    await p.page.keyboard.press('Escape');
+    const again = await openSheetRaw(p, 3);
+    assert.equal(await suivi(again).evaluate((e) => e.open), true);
+    assert.equal(await again.locator('#detail-pending').count(), 1);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('request labels: contacte, preparer and relance read in French, never « note »', async () => {
+  const p = await open();
+  try {
+    await go(p, 'offres');
+    const html = await p.page.evaluate(() => CapUI.rowParts.pendingHtml([
+      { type: 'contacte', state: 'pending' }, { type: 'preparer', state: 'pending' }, { type: 'relance', state: 'rejected', reason: 'not sent yet' },
+    ]));
+    assert.match(html, /\(contact effectué\)/);
+    assert.match(html, /\(préparation du dossier\)/);
+    assert.match(html, /Demande refusée \(relance\) : not sent yet/);
+    assert.doesNotMatch(html, /\(note\)/);
+  } finally { await p.close(); }
+});
+
+test('agency offers read « ? via X » in the sheet title and the home rows; without a name « ? via un cabinet »', async () => {
+  const docs = withApps({ 2: { company: '?', via: 'Cabinet Nord' } });
+  const p = await openCv({ docs });
+  try {
+    const dlg = await openSheetRaw(p, 2);
+    assert.equal((await dlg.locator('.dlg-title').innerText()).trim(), '? via Cabinet Nord');
+    await p.page.keyboard.press('Escape');
+    await go(p, 'accueil');
+    const row = p.page.locator('#followups [data-followup]', { hasText: 'Data Lead' });
+    assert.match(await row.innerText(), /Relancer\s+\? via Cabinet Nord/);
+    assert.equal(await p.page.evaluate(() => CapUI.companyLabel({ company: '?', via: '  ' })), '? via un cabinet');
+    assert.equal(await p.page.evaluate(() => CapUI.companyLabel({ company: '' })), 'Entreprise non précisée');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Accueil: the follow-up text to copy is plain text, like the sheet', async () => {
+  const docs = structuredClone(DOCS);
+  docs['snapshot/meta'].followups_due.find((f) => f.num === 2).text = '**Bonjour**,\n\n- Je reviens vers vous\n\n\n\nCordialement';
+  const p = await open({ docs, init: clipboardStub });
+  try {
+    await go(p, 'accueil');
+    const row = p.page.locator('#followups [data-followup]', { hasText: 'Borealis' });
+    const plain = 'Bonjour,\n\nJe reviens vers vous\n\nCordialement';
+    assert.equal(await row.locator('.followup-text').evaluate((e) => e.textContent), plain);
+    await row.locator('.followup-copy').click();
+    await p.page.waitForFunction(() => window.__copied.length === 1);
+    assert.deepEqual(await p.page.evaluate(() => window.__copied), [plain]);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});

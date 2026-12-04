@@ -93,7 +93,7 @@
     const { esc } = CapUI;
     const a = x.a;
     return `<li class="todo-item" ${attr}="${esc(a.num)}"><span class="todo-ico">${icon}</span>
-      <button type="button" class="todo-link" data-open="${esc(a.num)}"><span><strong>${esc(txt(a.company) || 'Entreprise non précisée')}</strong></span>
+      <button type="button" class="todo-link" data-open="${esc(a.num)}"><span><strong>${esc(CapUI.companyLabel(a))}</strong></span>
         <span class="todo-sub">${esc(txt(a.role))}</span>${extra}</button></li>`;
   }
 
@@ -127,7 +127,7 @@
     const byNum = new Map(apps.filter(isObj).map((a) => [a.num, a]));
     const rows = list.map((p) => {
       const app = byNum.get(p.ref);
-      const company = txt(p.company) || (app && txt(app.company)) || 'Entreprise non précisée';
+      const company = app && (txt(p.company) === '?' || !txt(p.company)) ? CapUI.companyLabel(app) : txt(p.company) || 'Entreprise non précisée';
       const from = CapUI.STATUSES.includes(p.from_status) ? p.from_status : app && app.status;
       const ev = p.evidence;
       const date = CapUI.isoDay(ev.date) ? CapUI.fmtDay(ev.date) : CapUI.fmtStamp(ev.date);
@@ -153,13 +153,14 @@
     for (const f of Array.isArray(snap.followups_due) ? snap.followups_due : []) {
       if (!isObj(f) || !Number.isInteger(f.num)) continue;
       // the follow-up text to copy, when the Suivi wrote one: shown as is (line breaks kept), copied from the data
-      const text = typeof f.text === 'string' && f.text.trim() ? f.text : '';
+      const text = typeof f.text === 'string' ? CapUI.plainText(f.text) : '';
+      const app = (Array.isArray(snap.apps) ? snap.apps : []).find((x) => isObj(x) && x.num === f.num);
       const copy = text ? `<div class="followup-box"><p class="msg-text followup-text">${esc(text)}</p>
         <div class="req-row"><button type="button" class="btn btn-soft followup-copy" data-copy="${texts.length}">${CapUI.ICON.copy}<span>Copier</span></button></div>
         <p class="req-err" role="alert" hidden></p></div>` : '';
       if (text) texts.push(text);
       rows.push(`<li class="todo-item${text ? ' todo-follow' : ''}" data-followup><span class="todo-ico">${CapUI.ICON.clock}</span>
-        <button type="button" class="todo-link" data-open="${esc(f.num)}"><span>Relancer <strong>${esc(f.company)}</strong></span><span class="todo-sub">${esc(f.role)}</span></button>
+        <button type="button" class="todo-link" data-open="${esc(f.num)}"><span>Relancer <strong>${esc(app ? CapUI.companyLabel(app) : f.company)}</strong></span><span class="todo-sub">${esc(f.role)}</span></button>
         <span class="badge ${f.urgency === 'urgent' ? 'badge-acc' : 'badge-warn'}">${f.urgency === 'urgent' ? 'Urgent' : 'En retard'}</span>${copy}</li>`);
     }
     shown.followTexts = texts;

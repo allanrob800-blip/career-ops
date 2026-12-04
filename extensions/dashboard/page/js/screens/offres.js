@@ -10,14 +10,13 @@
   const ui = { q: '', chip: null, sort: 'score' };
   const CHIPS = [['decider', 'À décider'], ['pretes', 'Prêtes'], ['envoyees', 'Envoyées'], ['closes', 'Closes'], ['evaluer', 'À évaluer']];
   const CLOSED = new Set(['Rejected', 'Discarded', 'SKIP']);
-  const parts = () => CapUI.rowParts || {};
 
   // Which chip a row belongs to: closed statuses, sent ones (Speculative and the follow-up), an Evaluated row with a
   // prepared dossier (ready, to check or to redo) or without one.
   function bucketOf(a) {
     if (CLOSED.has(a.status)) return 'closes';
     if (a.status !== 'Evaluated') return 'envoyees';
-    return parts().dossierOf && parts().dossierOf(a) ? 'pretes' : 'decider';
+    return CapUI.rowParts.dossierOf(a) ? 'pretes' : 'decider';
   }
 
   function items(snap) {
@@ -28,7 +27,7 @@
     }));
     const apps = (snap.apps || []).map((a) => ({
       key: `a${a.num}`, bucket: bucketOf(a), num: a.num, app: a,
-      company: a.company === '?' ? `? via ${a.via || 'un cabinet'}` : (a.company || 'Entreprise non précisée'),
+      company: CapUI.companyLabel(a),
       role: a.role, url: a.url, score: typeof a.score === 'number' ? a.score : null, report: reports.get(a.report_num) || null, date: a.date,
     }));
     return [...apps, ...todo];
@@ -40,7 +39,7 @@
 
   function card(it, i, state) {
     const { esc } = CapUI;
-    const P = parts();
+    const P = CapUI.rowParts;
     const href = CapUI.safeHref(it.url);
     const host = CapUI.hostOf(it.url);
     const score = it.score != null ? `<span class="score-num">${esc(CapUI.fmtNum(it.score))}</span><span class="score-max">/5</span>` : '<span class="score-none">à évaluer</span>';

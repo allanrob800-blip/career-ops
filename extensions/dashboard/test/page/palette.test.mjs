@@ -380,3 +380,18 @@ test('CSS failsafe: when app.js never runs, the page still shows itself after ab
   } finally { await p.close(); }
 });
 
+
+test('an agency offer (company unknown) reads « ? via X » in the palette', async () => {
+  const docs = structuredClone(DOCS);
+  for (const [k, v] of Object.entries(docs)) if (k.startsWith('snapshot/apps-')) for (const a of v.items) if (a.num === 3) Object.assign(a, { company: '?', via: 'Cabinet Nord' });
+  const p = await open({ docs });
+  try {
+    await go(p, 'accueil');
+    await p.page.keyboard.press('Control+K');
+    await palette(p).waitFor();
+    await p.page.keyboard.type('cabinet');
+    await p.page.waitForFunction(() => /via Cabinet Nord/.test(document.querySelector('#pal-list [role=option]')?.textContent || ''));
+    assert.match((await optionTexts(p))[0], /^\? via Cabinet Nord/);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});

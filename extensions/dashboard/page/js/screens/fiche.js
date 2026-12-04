@@ -100,6 +100,14 @@
     return `<p class="fiche-why"><strong>Pourquoi cette note</strong>${items.map(([c, icon, t]) => `<span class="why-item ${c}">${icon}<span>${esc(t)}</span></span>`).join('')}</p>`;
   }
 
+  // The two-step refusal (« Refuser l'offre », then « Confirmer le refus »): in Décision with a dossier, else in Suivi.
+  const refuseHtml = () => `<div class="refuse" id="refuse">
+        <div class="req-row refuse-ask"><button type="button" class="btn btn-soft" id="refuse-btn">Refuser l'offre</button></div>
+        <div class="req-row refuse-confirm" hidden><span class="small">La candidature passera en « ${CapUI.esc(CapUI.statusLabel('Discarded'))} ».</span>
+          <span class="refuse-actions"><button type="button" class="btn btn-acc" id="refuse-confirm">Confirmer le refus</button>
+          <button type="button" class="btn btn-soft" id="refuse-cancel">Annuler</button></span></div>
+        <p class="req-err" id="err-refuse" role="alert" hidden></p></div>`;
+
   // Décision: the checks, « Valider pour envoi », retouche, refusal.
   function decisionHtml(a, d, state) {
     const { esc } = CapUI;
@@ -111,12 +119,7 @@
         <div class="req-row"><span class="muted small">500 caractères au plus</span>
           <button type="submit" class="btn btn-acc" id="retouche-send">Demander la retouche</button></div>
         <p class="req-err" id="err-retouche" role="alert" hidden></p></form>
-      <div class="refuse" id="refuse">
-        <div class="req-row refuse-ask"><button type="button" class="btn btn-soft" id="refuse-btn">Refuser l'offre</button></div>
-        <div class="req-row refuse-confirm" hidden><span class="small">La candidature passera en « ${esc(CapUI.statusLabel('Discarded'))} ».</span>
-          <span class="refuse-actions"><button type="button" class="btn btn-acc" id="refuse-confirm">Confirmer le refus</button>
-          <button type="button" class="btn btn-soft" id="refuse-cancel">Annuler</button></span></div>
-        <p class="req-err" id="err-refuse" role="alert" hidden></p></div>`;
+      ${refuseHtml()}`;
   }
 
   // Documents: strategy, viewers, downloads, the letter's text, message, why.
@@ -156,6 +159,7 @@
     const cv = cvPages(a).length > 0;
     const report = (snap.reports || []).find((r) => r && r.num === a.report_num && a.report_num != null);
     const salary = typeof a.salary === 'string' ? a.salary.trim() : '';
+    const location = typeof a.location === 'string' ? a.location.trim() : '';
     const urg = { overdue: 'en retard', urgent: 'urgente', waiting: 'à venir', cold: 'sans réponse' }[a.followup_urgency] || '';
     const links = [
       href ? `<a class="btn btn-soft" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${CapUI.ICON.link}<span>Voir l'offre</span></a>` : '',
@@ -166,6 +170,7 @@
       <div class="detail-chips">${statusChip(a.status)}${a.score != null ? `<span class="status s-base">${esc(CapUI.fmtNum(a.score))}/5</span>` : ''}${d ? dossierBadge(d, a) : ''}${CapUI.ageBadge(a)}</div>
       ${whyScoreHtml(report)}
       <dl class="facts">
+        ${location ? `<div><dt>Lieu</dt><dd class="fiche-location">${esc(location)}</dd></div>` : ''}
         ${salary ? `<div><dt>Rémunération</dt><dd class="fiche-salary">${esc(salary)}</dd></div>` : ''}
         <div><dt>Envoyée le</dt><dd>${esc(CapUI.fmtDay(a.applied_on))}</dd></div>
         <div><dt>Prochaine relance</dt><dd>${esc(CapUI.fmtDay(a.next_followup))}${urg && CapUI.isoDay(a.next_followup) ? ` · ${esc(urg)}` : ''}</dd></div>
@@ -244,6 +249,7 @@
     const sentPending = a.status === 'Evaluated' && expected === 'Applied';
     return {
       sent: a.status === 'Evaluated' && expected === 'Evaluated', sentDone: sentPending,
+      refuse: a.status === 'Evaluated' && expected === 'Evaluated' && noDossier, // with a dossier, « Refuser » sits in Décision
       relance: SENT_ROW.has(a.status) && SENT_ROW.has(expected) && !pend('relance'), relanceDone: pend('relance'),
       prepare: a.status === 'Evaluated' && expected === 'Evaluated' && noDossier && !a.prep_requested_at && !pend('preparer'),
       prepareDone: a.status === 'Evaluated' && noDossier && (!!a.prep_requested_at || pend('preparer')),
@@ -263,6 +269,7 @@
     const actions = [
       x.sent ? actionRow('sent', 'sent-btn', "J'ai envoyé") : x.sentDone ? `<div class="suivi-act" data-act="sent">${SENT_DONE}</div>` : '',
       x.prepare ? actionRow('prepare', 'prepare-btn', 'Préparer le dossier', 'btn-soft') : x.prepareDone ? `<div class="suivi-act" data-act="prepare">${PREPARE_DONE_HTML}</div>` : '',
+      x.refuse ? refuseHtml() : '',
       x.relance ? actionRow('relance', 'relance-btn', "J'ai relancé") : x.relanceDone ? `<div class="suivi-act" data-act="relance">${RELANCE_DONE}</div>` : '',
     ].join('');
     const follow = x.followup ? `<div class="followup-box"><p class="muted small">Texte de relance proposé</p><p class="msg-text followup-text">${esc(x.followup)}</p>
@@ -285,7 +292,7 @@
           <button type="submit" class="btn btn-acc" id="detail-note-send">Ajouter la note</button></div>
         <p class="req-err" id="err-note" role="alert" hidden></p></form></details>
       <p class="muted small">Claude applique ces demandes à la prochaine session career-ops.</p>`;
-    return { html, open: !!(actions.includes('<button') || x.followup) };
+    return { html, open: actions !== '' || !!x.followup }; // a confirmation (Envoi enregistré...) opens it too
   }
 
   function bindSuivi(dlg, a, num, showErr) {
@@ -497,8 +504,14 @@
       });
     }
 
-    // « Refuser cette offre »: a first click asks for confirmation in place; « Confirmer le refus » asks for Discarded.
+  }
+
+  // The two-step refusal, in Décision (with a dossier) or in Suivi (an Evaluated row without one).
+  function bindRefuse(dlg, a, num, showErr) {
+    const space = dlg.el;
+    // A first click asks for confirmation in place; « Confirmer le refus » asks for Discarded.
     const refuse = space.querySelector('#refuse');
+    if (!refuse) return;
     const ask = refuse.querySelector('.refuse-ask'), confirmRow = refuse.querySelector('.refuse-confirm');
     const step = (confirming) => { ask.hidden = confirming; confirmRow.hidden = !confirming; };
     refuse.querySelector('#refuse-btn').addEventListener('click', () => { showErr('#err-refuse', ''); step(true); refuse.querySelector('#refuse-cancel').focus(); });
@@ -519,7 +532,7 @@
     const st = current;
     const a = st && st.snapshot && (st.snapshot.apps || []).find((x) => x.num === num);
     if (!a) return;
-    const title = String(a.company ?? '');
+    const title = CapUI.companyLabel(a);
     const dlg = CapUI.dialog({ id: 'app-detail', title, html: detailHtml(a, st.snapshot, st), onClose: () => { detail = null; }, onEscape: () => hideView() });
     detail = { num, dlg };
     refreshDetail(st);
@@ -581,6 +594,7 @@
     if (rep) rep.addEventListener('click', () => { const box = main.querySelector('.report-box'); if (box) { box.open = true; box.querySelector('summary').focus(); } });
     const showErr = (id, msg) => { const e = dlg.el.querySelector(id); e.textContent = msg; e.hidden = !msg; };
     bindDossier(dlg, a, num, showErr);
+    bindRefuse(dlg, a, num, showErr);
     bindKit(dlg, showErr);
     bindContact(dlg, num, showErr);
     bindSuivi(dlg, a, num, showErr);

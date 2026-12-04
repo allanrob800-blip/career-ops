@@ -122,7 +122,7 @@ svg text { paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-lin
 }
 .nav-item span { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav-item svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-.nav-item[aria-current=page], .nav-item.is-active { color: var(--acc-ink); background: var(--soft-acc); }
+.nav-item[aria-current=page] { color: var(--acc-ink); background: var(--soft-acc); }
 @media (max-width: 399px) { .nav-list { gap: 0; } .nav-item { padding: 4px 0; font-size: 10px; letter-spacing: -.01em; } }
 
 
@@ -159,7 +159,6 @@ svg text { paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-lin
 /* ---------- shared components ---------- */
 .card { border-radius: var(--r); padding: 18px; }
 .card-title { font: 700 1.15rem/1.2 var(--font-display); }
-.card-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 10px 16px; }
 .sub-title { font: 700 .95rem/1.3 var(--font-text); margin: 18px 0 8px; }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; padding: 0 18px;
@@ -170,8 +169,6 @@ svg text { paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-lin
 .btn:active { transform: scale(.97); }
 .btn-acc { background: var(--acc-fill); color: var(--on-acc); }
 .btn-soft { background: var(--soft-acc); color: var(--acc-ink); }
-.btn-on-acc { background: var(--on-acc); color: var(--acc-fill2); }
-.btn-ghost-acc { border-color: color-mix(in srgb, var(--on-acc) 55%, transparent); color: var(--on-acc); }
 .icon-btn { display: inline-grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--track); cursor: pointer; flex: none; }
 .seg { display: inline-flex; padding: 4px; gap: 2px; border-radius: 999px; background: var(--track); }
 .seg button { min-height: 44px; min-width: 44px; padding: 0 14px; border: 0; border-radius: 999px; background: none; font-weight: 700; font-size: .9rem; color: var(--muted); cursor: pointer; }
@@ -315,7 +312,6 @@ svg text { paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-lin
 @media (min-width: 1100px) { .chips { flex: 1 1 0; } }
 .row-open { border: 0; background: none; padding: 0; min-height: 44px; font-weight: 800; text-align: left; cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--acc) 45%, transparent); text-underline-offset: 3px; overflow-wrap: anywhere; }
 .late { color: var(--warn); font-weight: 700; }
-.soon { color: var(--acc-ink); font-weight: 700; }
 .detail-role { font-size: 1.05rem; overflow-wrap: anywhere; }
 .detail-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .history { display: grid; gap: 0; border-left: 2px solid var(--line); margin-left: 6px; }
@@ -372,37 +368,8 @@ svg text { paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-lin
 .req textarea { resize: vertical; }
 .req-err { color: light-dark(#a3261d, #ff8a80); font-weight: 600; font-size: .9rem; }
 
-.fig { position: relative; }
-.fig svg { display: block; width: 100%; height: 100%; overflow: visible; }
-.fig-area { height: clamp(210px, 30vw, 290px); margin-top: 8px; }
-.fig-donut { height: 190px; margin: 14px 0; }
-.legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 12px; font-size: .88rem; }
-.legend li { display: flex; align-items: center; gap: 8px; }
-.sw { width: 12px; height: 12px; border-radius: 4px; flex: none; background: var(--acc); }
-.sw-alt { background: none; border-top: 2px dashed var(--muted); height: 0; border-radius: 0; width: 16px; }
-.grid { stroke: var(--line); stroke-width: 1; }
-.tick { fill: var(--muted); font: 600 11px var(--font-text); }
-.line-main { fill: none; stroke: var(--acc); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
-.line-alt { fill: none; stroke: var(--muted); stroke-width: 1.6; stroke-dasharray: 4 5; stroke-linecap: round; }
-.grad-a { stop-color: var(--acc); stop-opacity: .3; }
-.grad-b { stop-color: var(--acc); stop-opacity: 0; }
-.guide { stroke: var(--muted); stroke-dasharray: 3 4; }
-.dot { stroke: var(--glass-solid); stroke-width: 2; }
-.dot-main { fill: var(--acc); } .dot-alt { fill: var(--muted); }
-.tip { position: absolute; top: 0; left: 0; display: grid; gap: 2px; padding: 8px 12px; border-radius: 12px; background: var(--glass-solid); border: 1px solid var(--line); box-shadow: var(--shadow); font-size: .82rem; pointer-events: none; white-space: nowrap; }
-.tip-main::before, .tip-alt::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--acc); }
-.tip-alt::before { background: var(--muted); }
-.slice.g1, .sw.g1 { fill: color-mix(in srgb, var(--acc) 45%, var(--glass-solid)); background: color-mix(in srgb, var(--acc) 45%, var(--glass-solid)); }
-.slice.g2, .sw.g2 { fill: color-mix(in srgb, var(--acc) 65%, var(--glass-solid)); background: color-mix(in srgb, var(--acc) 65%, var(--glass-solid)); }
-.slice.g3, .sw.g3 { fill: color-mix(in srgb, var(--acc) 85%, var(--glass-solid)); background: color-mix(in srgb, var(--acc) 85%, var(--glass-solid)); }
-.slice.g4, .sw.g4 { fill: var(--acc-fill); background: var(--acc-fill); }
-.slice.g5, .sw.g5 { fill: var(--acc-fill2); background: var(--acc-fill2); }
-.slice.g0, .sw.g0 { fill: var(--off); background: var(--off); }
-.donut-track { fill: none; stroke: var(--track); }
-.donut-total { font: 700 30px var(--font-display); fill: var(--text); }
-.donut-sub { font: 600 12px var(--font-text); fill: var(--muted); }
 
-/* ---------- Outlook (shared by Planning and Messages) ---------- */
+/* ---------- Outlook ---------- */
 .outlook-bar { justify-content: space-between; }
 .fresh { color: var(--muted); font-size: .85rem; }
 .fresh:empty, .count:empty { display: none; }
@@ -492,11 +459,8 @@ svg text { paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-lin
 /* ---------- motion (all off under reduced motion; glass panels never animate, only their children) ---------- */
 .is-entering .screen-body { animation: screen-in .55s cubic-bezier(.2,.8,.2,1) both; transform-origin: 50% 0; }
 .is-entering > h1, .is-entering .rise > * { animation: rise-in .6s cubic-bezier(.2,.8,.2,1) both; animation-delay: calc(var(--i, 0) * 55ms + 40ms); }
-.draw.line-main { stroke-dasharray: 1; animation: draw 1.1s cubic-bezier(.3,.7,.2,1) both; }
-.draw.line-alt, .draw.area-fill { animation: fade .9s ease-out both; }
 @keyframes screen-in { from { transform: perspective(1400px) rotateX(4deg) rotateZ(-.6deg) translateY(14px); } to { transform: none; } }
 @keyframes rise-in { from { opacity: 0; filter: blur(6px); transform: translateY(10px); } to { opacity: 1; filter: none; transform: none; } }
-@keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
 @keyframes grow { from { transform: scaleX(0); } to { transform: none; } }
 @keyframes sheet-in { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }

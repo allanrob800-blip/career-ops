@@ -36,7 +36,7 @@
     for (const a of Array.isArray(snap.apps) ? snap.apps : []) {
       if (!a || !Number.isInteger(a.num)) continue;
       const role = str(a.role);
-      out.push({ kind: 'app', num: a.num, label: str(a.company) || 'Entreprise non précisée', sub: [role, CapUI.statusLabel(a.status)].filter(Boolean).join(' · '), icon: 'case' });
+      out.push({ kind: 'app', num: a.num, label: CapUI.companyLabel(a), sub: [role, CapUI.statusLabel(a.status)].filter(Boolean).join(' · '), icon: 'case' });
     }
     for (const o of Array.isArray(snap.offers) ? snap.offers : []) {
       if (!o) continue;

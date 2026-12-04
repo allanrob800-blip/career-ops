@@ -39,7 +39,7 @@ function preparedOn(dossiers, today) {
 // Why an Evaluated row is not prepared today, or null when it may be. Checks run in this order; the first that
 // fails is reported.
 // A requested row (the candidate pressed « Préparer le dossier ») skips the score floor only.
-function exclusion(row, legitimacyByReport, dossiers, isRequested) {
+export function exclusion(row, legitimacyByReport, dossiers, isRequested) {
   if (typeof row.score !== 'number' || Number.isNaN(row.score)) return 'no score';
   if (!isRequested && row.score < MIN_SCORE) return `score below ${MIN_SCORE.toFixed(1)}`;
   const d = dossiers[String(row.num)];
@@ -140,7 +140,7 @@ const read = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
 
 // Tracker rows in the selectForPrep shape, plus the legitimacy of each report they link to. A row that links a
 // report number with no reports/NNN-*.md file gets report_num null, so it is skipped as having no report.
-function loadInput(root) {
+export function loadInput(root) {
   const trackerContent = read(resolveTrackerPath(root));
   const lines = trackerContent.replace(/\r/g, '').split('\n');
   const colmap = resolveColumns(lines);

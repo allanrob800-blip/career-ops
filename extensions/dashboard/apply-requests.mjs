@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Applies change requests written by the dashboard page: status and note strictly through set-status.mjs;
-// why, retouche, valider and devalider only in the dossier store {DATA_ROOT}/data/dossiers.json, never in the tracker.
+// why, retouche, valider, devalider and contacte only in the dossier store {DATA_ROOT}/data/dossiers.json, preparer only
+// in data/prep-requests.json and relance only in data/follow-ups.md, never in the tracker.
 // Usage: node apply-requests.mjs --in <file> [--dry-run]
 //   <file> is the output of `db_query requests` (or `db_list requests`): one JSON object per line,
 //   {id, data, version, updatedAt}; lines that are not such an object (the summary, a wrapper) are ignored.
@@ -26,6 +27,7 @@ import { parseFollowups } from '../../followup-cadence.mjs';
 import { parseDbLines } from './lib/db-lines.mjs';
 import { readDossiers, writeDossiers, setWhy, addRetouche, setValidated, clearValidated, setContacted, purgeContact, normalizeText } from '../agents/lib/dossiers.mjs';
 import { readPrepRequests, writePrepRequests } from '../agents/lib/prep-requests.mjs';
+import { exclusion, loadInput } from '../agents/select-for-prep.mjs';
 
 const execFileP = promisify(execFile);
 const PROJECT_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -185,7 +187,18 @@ function prepSession(writeReg = writePrepRequests) {
   let root = null;
   let reg = null;
   let changed = false;
+  let input = null;
   return {
+    /**
+     * Why select-for-prep would still leave this row out once requested (everything but the score floor), in French,
+     * or null. The routine's own rules are reused, not copied.
+     */
+    unpreparable(ref) {
+      if (!input) input = loadInput(getCareerOpsRoot());
+      const r = input.rows.find((x) => x.num === ref);
+      const why = r ? exclusion(r, input.legitimacyByReport, {}, true) : null;
+      return why ? (PREP_REFUSAL[why] ?? `la routine ne préparera pas cette offre (${why})`) : null;
+    },
     apply(data) {
       if (!reg) { root = getCareerOpsRoot(); reg = readPrepRequests(root); }
       if (!Object.hasOwn(reg.items, String(data.ref))) {
@@ -205,6 +218,12 @@ function prepSession(writeReg = writePrepRequests) {
   };
 }
 
+const PREP_REFUSAL = {
+  'no score': 'offre sans note : la routine ne la préparera pas',
+  'no evaluation report': "offre sans rapport d'évaluation : la routine ne la préparera pas",
+  'legitimacy Suspicious': 'annonce jugée suspecte : la routine ne la préparera pas',
+  'unconfirmed at employer': "annonce non confirmée chez l'employeur : la routine ne la préparera pas",
+};
 const FOLLOWUPS_HEADER = '# Follow-ups\n\n| # | App# | Date | Company | Role | Channel | Contact | Notes |\n|---|------|------|---------|------|---------|---------|-------|\n';
 const cell = (v) => String(v ?? '').replace(/[|\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
 
@@ -213,17 +232,24 @@ function followupsSession(writeText = writeTextAtomic) {
   let file = null;
   let lines = null;
   let changed = false;
+  let readError = null;
   const seen = new Set();
   return {
-    /** Adds the follow-up line of one request (a repeat of the same ref and Paris day adds nothing). */
+    /** Adds the follow-up line of one request (a repeat of the same ref and Paris day adds nothing): null, or the reason it was refused. */
     apply(data, { company, role }) {
+      if (readError) return readError;
       if (!lines) {
-        file = join(getCareerOpsRoot(), 'data', 'follow-ups.md');
-        lines = (existsSync(file) ? readFileSync(file, 'utf8') : FOLLOWUPS_HEADER).split('\n');
+        try {
+          file = join(getCareerOpsRoot(), 'data', 'follow-ups.md');
+          lines = (existsSync(file) ? readFileSync(file, 'utf8') : FOLLOWUPS_HEADER).split('\n');
+        } catch (e) {
+          readError = short(`cannot read data/follow-ups.md: ${e.message}`);
+          return readError;
+        }
       }
       const day = parisDay(data.created_at);
       const key = `${data.ref}|${day}`;
-      if (seen.has(key)) return;
+      if (seen.has(key)) return null;
       seen.add(key);
       const nums = parseFollowups(lines.join('\n')).map((e) => e.num).filter((n) => Number.isInteger(n));
       const n = nums.length ? Math.max(...nums) + 1 : 1;
@@ -238,6 +264,7 @@ function followupsSession(writeText = writeTextAtomic) {
         lines.splice(last + 1, 0, row);
       }
       changed = true;
+      return null;
     },
     save() {
       if (!changed) return null;
@@ -283,6 +310,9 @@ async function applyOne(entry, dryRun, { dossiers, prep, followups }) {
     if (row.status !== 'Evaluated') return reject('only an evaluated offer can be prepared');
     const d = dossiers.dossier(data.ref);
     if (d && PREPARED.has(d.state)) return reject('dossier already prepared');
+    let unprepared;
+    try { unprepared = prep.unpreparable(data.ref); } catch (e) { unprepared = short(`cannot read the tracker or reports: ${e.message}`); }
+    if (unprepared) return reject(unprepared);
     prep.apply(data);
     return done();
   }
@@ -290,7 +320,8 @@ async function applyOne(entry, dryRun, { dossiers, prep, followups }) {
     const row = trackerRow(data.ref);
     if (!row) return reject('row not found');
     if (!SENT.has(row.status)) return reject('not sent yet');
-    followups.apply(data, row);
+    const refused = followups.apply(data, row);
+    if (refused) return reject(refused);
     return done();
   }
 

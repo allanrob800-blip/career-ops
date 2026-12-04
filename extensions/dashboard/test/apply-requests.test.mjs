@@ -1,7 +1,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync, statSync, existsSync, readdirSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, statSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -500,7 +500,10 @@ const contacte = (id, ref, extra = {}) => req(id, { type: 'contacte', ref, ...ex
 const preparer = (id, ref, extra = {}) => req(id, { type: 'preparer', ref, ...extra });
 const relance = (id, ref, extra = {}) => req(id, { type: 'relance', ref, ...extra });
 // Row 4 (Delta Labs) becomes Evaluated, with no dossier: the only row « Préparer le dossier » accepts.
-const evaluateRow4 = () => writeFileSync(join(root(), 'data/applications.md'), readTracker().replace(/(\| 4 \|.*?\|)\s*Applied\s*\|/, '$1 Evaluated |'));
+// It links the evaluation report of the fixture (High Confidence legitimacy, employer URL), so select-for-prep would take it.
+const evaluateRow4 = () => writeFileSync(join(root(), 'data/applications.md'), readTracker()
+  .replace(/(\| 4 \|.*?\|)\s*Applied\s*\|/, '$1 Evaluated |')
+  .replace(/(\| 4 \|[^\n]*?)\| ❌ \| — \|/, '$1| ❌ | [1](reports/001-acme-pm.md) |'));
 const setContact = (num, contact) => {
   const s = readStore();
   s.dossiers[num].contact = contact;
@@ -659,4 +662,33 @@ test('preparer on a CRLF tracker with an Evaluated row is applied', () => {
   const { results } = run([preparer('p1', 4)]);
   assert.equal(results[0].state, 'applied', results[0].reason);
   assert.ok(readPrep().items['4']);
+});
+
+test('preparer is rejected when the routine would still leave the row out (Suspicious, no report); a low score alone is accepted', () => {
+  evaluateRow4();
+  assert.match(readTracker(), /\| 4 \|[^\n]*reports\/001-acme-pm\.md/);
+  assert.equal(run([preparer('ok', 4)]).results[0].state, 'applied'); // 3.8/5: below the floor, still accepted
+  rmSync(prepFile(), { force: true });
+  const report = join(root(), 'reports/001-acme-pm.md');
+  writeFileSync(report, readFileSync(report, 'utf8').replace('**Legitimacy:** High Confidence', '**Legitimacy:** Suspicious'));
+  const sus = run([preparer('p1', 4)]).results[0];
+  assert.equal(sus.state, 'rejected');
+  assert.match(sus.reason, /suspecte/);
+  assert.equal(existsSync(prepFile()), false);
+  writeFileSync(join(root(), 'data/applications.md'), readTracker().replace(/(\| 4 \|[^\n]*?)\| \[1\]\(reports\/001-acme-pm\.md\) \|/, '$1| — |'));
+  const none = run([preparer('p2', 4)]).results[0];
+  assert.equal(none.state, 'rejected');
+  assert.match(none.reason, /sans rapport/);
+});
+
+test('an unreadable follow-ups.md rejects the relance with its reason; the status request and the write-back still happen', async () => {
+  rmSync(followupsFile());
+  mkdirSync(followupsFile()); // a directory: readFileSync throws EISDIR
+  const out = run([st('s1', 3, 'Applied', 'Interview', { created_at: '2026-11-26T18:00:00Z' }), relance('r1', 5, { created_at: '2026-11-26T18:01:00Z' })]);
+  const by = Object.fromEntries(out.results.map((r) => [r.id, r]));
+  assert.equal(by.s1.state, 'applied', by.s1.reason);
+  assert.equal(by.r1.state, 'rejected');
+  assert.match(by.r1.reason, /cannot read data\/follow-ups\.md/);
+  assert.equal(out.ops.length, 2);
+  assert.match(row3(), /Interview/);
 });

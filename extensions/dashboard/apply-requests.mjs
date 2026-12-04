@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Applies change requests written by the dashboard page: status and note strictly through set-status.mjs;
-// why, retouche, valider and devalider only in the dossier store {DATA_ROOT}/data/dossiers.json, never in the tracker.
+// why, retouche, valider, devalider and contacte only in the dossier store {DATA_ROOT}/data/dossiers.json, preparer only
+// in data/prep-requests.json and relance only in data/follow-ups.md, never in the tracker.
 // Usage: node apply-requests.mjs --in <file> [--dry-run]
 //   <file> is the output of `db_query requests` (or `db_list requests`): one JSON object per line,
 //   {id, data, version, updatedAt}; lines that are not such an object (the summary, a wrapper) are ignored.
@@ -10,17 +11,23 @@
 //   ops      every write-back, as db_write ops: merge of the result fields only, with ifVersion
 //   batches  the same ops cut into db_write calls of at most 50 ops (one call per batch, in order)
 // Only entries whose data.state is exactly "pending" are considered. They run in created_at order, then id.
-// The dossier requests of one run (why, retouche, valider, devalider) change one in-memory store, written once at the
-// end (not in --dry-run).
-import { readFileSync, existsSync } from 'node:fs';
+// The dossier requests of one run (why, retouche, valider, devalider, contacte) change one in-memory store, written once
+// at the end (not in --dry-run). preparer writes data/prep-requests.json and relance data/follow-ups.md, likewise once.
+// Every non-dry-run pass also removes the recruiter contact of the dossiers whose row is Rejected, Discarded or SKIP.
+import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync, existsSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getCareerOpsRoot, resolveTrackerPath } from '../../path-resolver.mjs';
 import { trackerStatusByNum } from '../../stats.mjs';
+import { parseTrackerRow, resolveColumns } from '../../tracker-parse.mjs';
+import { parseFollowups } from '../../followup-cadence.mjs';
 import { parseDbLines } from './lib/db-lines.mjs';
-import { readDossiers, writeDossiers, setWhy, addRetouche, setValidated, clearValidated, normalizeText } from '../agents/lib/dossiers.mjs';
+import { readDossiers, writeDossiers, setWhy, addRetouche, setValidated, clearValidated, setContacted, purgeContact, normalizeText } from '../agents/lib/dossiers.mjs';
+import { readPrepRequests, writePrepRequests } from '../agents/lib/prep-requests.mjs';
+import { exclusion, loadInput } from '../agents/select-for-prep.mjs';
 
 const execFileP = promisify(execFile);
 const PROJECT_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -38,7 +45,13 @@ const DOSSIER_UPDATES = {
   retouche: (store, d) => addRetouche(store, d.ref, d.text, d.created_at),
   valider: (store, d) => setValidated(store, d.ref, d.created_at, d.prepared_at),
   devalider: (store, d) => clearValidated(store, d.ref),
+  contacte: (store, d) => setContacted(store, d.ref, d.created_at),
 };
+const CLOSED = new Set(['Rejected', 'Discarded', 'SKIP']);
+const SENT = new Set(['Applied', 'Responded', 'Assessment', 'Interview']);
+const PREPARED = new Set(['pret', 'a_verifier']);
+// Requests with no data beyond the ref.
+const REF_ONLY = new Set(['preparer', 'relance']);
 const TEXT_TYPES = new Set(['why', 'retouche']);
 const isDossierType = (type) => typeof type === 'string' && Object.hasOwn(DOSSIER_UPDATES, type);
 
@@ -52,7 +65,7 @@ export const parisDay = (iso) => dayFmt.format(new Date(Date.parse(iso)));
 /** Returns an error string, or null when the request data is valid. */
 export function validate(data) {
   if (!isObj(data)) return 'missing or malformed data';
-  if (data.type !== 'status' && data.type !== 'note' && !isDossierType(data.type)) return 'unknown request type';
+  if (data.type !== 'status' && data.type !== 'note' && !isDossierType(data.type) && !REF_ONLY.has(data.type)) return 'unknown request type';
   if (!Number.isInteger(data.ref) || data.ref <= 0) return 'ref must be a positive integer';
   if (typeof data.created_at !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(data.created_at) || Number.isNaN(Date.parse(data.created_at))) {
     return 'created_at is not a valid date';
@@ -70,8 +83,8 @@ export function validate(data) {
     if (typeof data.prepared_at !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(data.prepared_at) || Number.isNaN(Date.parse(data.prepared_at))) {
       return 'prepared_at must be the ISO date of the dossier the page showed';
     }
-  } else if (isDossierType(data.type)) {
-    // devalider: nothing more to check
+  } else if (isDossierType(data.type) || REF_ONLY.has(data.type)) {
+    // devalider, contacte, preparer, relance: nothing more to check
   } else if (data.type === 'status') {
     if (!CANONICAL_STATUSES.includes(data.to_status)) return 'to_status is not a canonical status';
     if (!CANONICAL_STATUSES.includes(data.from_status)) {
@@ -100,30 +113,63 @@ function lastJson(stdout) {
   try { return i >= 0 ? JSON.parse(s.slice(i + 1)) : null; } catch { return null; }
 }
 
+const trackerContent = () => {
+  const path = resolveTrackerPath(getCareerOpsRoot());
+  return existsSync(path) ? readFileSync(path, 'utf8') : '';
+};
+
+// Atomic text write: a temporary file beside the target, then a rename over it.
+function writeTextAtomic(file, text) {
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    writeFileSync(tmp, text);
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
 // The dossier store of one run, read on its first dossier request and written with writeStore(root, store).
 function dossierSession(writeStore = writeDossiers) {
   let root = null;
   let store = null;
   let readError = null;
   let changed = false;
+  const load = () => {
+    if (store || readError) return;
+    try {
+      root = getCareerOpsRoot();
+      store = readDossiers(root);
+    } catch (e) {
+      readError = short(`cannot read data/dossiers.json: ${e.message}`);
+    }
+  };
   return {
     /** Applies one valid dossier request to the in-memory store: null, or the reason it was refused. */
     apply(data) {
-      if (!store && !readError) {
-        try {
-          root = getCareerOpsRoot();
-          store = readDossiers(root);
-        } catch (e) {
-          readError = short(`cannot read data/dossiers.json: ${e.message}`);
-        }
-      }
+      load();
       if (readError) return readError;
       const res = DOSSIER_UPDATES[data.type](store, data);
       if (!res.ok) return res.reason;
       changed = true;
       return null;
     },
-    /** Writes the store when a request changed it: null, or the reason the write failed. */
+    /** The dossier of this ref in the current store, or null (also when the store cannot be read). */
+    dossier(ref) {
+      load();
+      return store && Object.hasOwn(store.dossiers, String(ref)) ? store.dossiers[String(ref)] : null;
+    },
+    /** Removes the contact of every dossier whose row is closed (Rejected, Discarded, SKIP). */
+    purgeClosed(statuses) {
+      load();
+      if (!store) return;
+      for (const num of Object.keys(store.dossiers)) {
+        if (CLOSED.has(statuses.get(Number(num))) && purgeContact(store, num)) changed = true;
+      }
+    },
+    /** Writes the store when something changed it: null, or the reason the write failed. */
     save() {
       if (!changed) return null;
       try {
@@ -136,17 +182,147 @@ function dossierSession(writeStore = writeDossiers) {
   };
 }
 
-async function applyOne(entry, dryRun, dossiers) {
+// « Préparer le dossier » requests of one run: data/prep-requests.json, the first request date of a row is kept.
+function prepSession(writeReg = writePrepRequests) {
+  let root = null;
+  let reg = null;
+  let changed = false;
+  let input = null;
+  return {
+    /**
+     * Why select-for-prep would still leave this row out once requested (everything but the score floor), in French,
+     * or null. The routine's own rules are reused, not copied.
+     */
+    unpreparable(ref) {
+      if (!input) input = loadInput(getCareerOpsRoot());
+      const r = input.rows.find((x) => x.num === ref);
+      const why = r ? exclusion(r, input.legitimacyByReport, {}, true) : null;
+      return why ? (PREP_REFUSAL[why] ?? `la routine ne préparera pas cette offre (${why})`) : null;
+    },
+    apply(data) {
+      if (!reg) { root = getCareerOpsRoot(); reg = readPrepRequests(root); }
+      if (!Object.hasOwn(reg.items, String(data.ref))) {
+        reg.items[String(data.ref)] = { requested_at: data.created_at };
+        changed = true;
+      }
+    },
+    save() {
+      if (!changed) return null;
+      try {
+        writeReg(root, reg);
+        return null;
+      } catch (e) {
+        return short(`cannot write data/prep-requests.json: ${e.message}`);
+      }
+    },
+  };
+}
+
+const PREP_REFUSAL = {
+  'no score': 'offre sans note : la routine ne la préparera pas',
+  'no evaluation report': "offre sans rapport d'évaluation : la routine ne la préparera pas",
+  'legitimacy Suspicious': 'annonce jugée suspecte : la routine ne la préparera pas',
+  'unconfirmed at employer': "annonce non confirmée chez l'employeur : la routine ne la préparera pas",
+};
+const FOLLOWUPS_HEADER = '# Follow-ups\n\n| # | App# | Date | Company | Role | Channel | Contact | Notes |\n|---|------|------|---------|------|---------|---------|-------|\n';
+const cell = (v) => String(v ?? '').replace(/[|\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+// « J'ai relancé » requests of one run: lines inserted into data/follow-ups.md, written once.
+function followupsSession(writeText = writeTextAtomic) {
+  let file = null;
+  let lines = null;
+  let changed = false;
+  let readError = null;
+  const seen = new Set();
+  return {
+    /** Adds the follow-up line of one request (a repeat of the same ref and Paris day adds nothing): null, or the reason it was refused. */
+    apply(data, { company, role }) {
+      if (readError) return readError;
+      if (!lines) {
+        try {
+          file = join(getCareerOpsRoot(), 'data', 'follow-ups.md');
+          lines = (existsSync(file) ? readFileSync(file, 'utf8') : FOLLOWUPS_HEADER).split('\n');
+        } catch (e) {
+          readError = short(`cannot read data/follow-ups.md: ${e.message}`);
+          return readError;
+        }
+      }
+      const day = parisDay(data.created_at);
+      const key = `${data.ref}|${day}`;
+      if (seen.has(key)) return null;
+      seen.add(key);
+      const nums = parseFollowups(lines.join('\n')).map((e) => e.num).filter((n) => Number.isInteger(n));
+      const n = nums.length ? Math.max(...nums) + 1 : 1;
+      const row = `| ${n} | ${data.ref} | ${day} | ${cell(company)} | ${cell(role)} | Other |  | Relance faite (Cap) |`;
+      let last = -1;
+      lines.forEach((l, i) => { if (l.startsWith('|')) last = i; });
+      if (last < 0) {
+        // No table yet: put the header before the row, after any text already there.
+        const body = lines.join('\n').replace(/\n*$/, '');
+        lines = `${body ? `${body}\n\n` : ''}${FOLLOWUPS_HEADER}${row}\n`.split('\n');
+      } else {
+        lines.splice(last + 1, 0, row);
+      }
+      changed = true;
+      return null;
+    },
+    save() {
+      if (!changed) return null;
+      try {
+        writeText(file, lines.join('\n'));
+        return null;
+      } catch (e) {
+        return short(`cannot write data/follow-ups.md: ${e.message}`);
+      }
+    },
+  };
+}
+
+// The tracker row of a ref: {status, company, role}, or null.
+function trackerRow(ref) {
+  const content = trackerContent();
+  const status = trackerStatusByNum(content).get(ref) ?? null;
+  const lines = content.split('\n');
+  const colmap = resolveColumns(lines);
+  for (const line of lines) {
+    const row = parseTrackerRow(line, colmap);
+    if (row && row.num === ref) return { status, company: row.company, role: row.role };
+  }
+  return null;
+}
+
+async function applyOne(entry, dryRun, { dossiers, prep, followups }) {
   const id = entry.id;
   const data = entry.data;
   const reject = (reason, seen) => ({ id, state: 'rejected', reason, applied_at: null, ...(seen ? { from_status_seen: seen } : {}) });
   const invalid = validate(data);
   if (invalid) return reject(invalid);
 
+  const done = () => ({ id, state: dryRun ? 'would_apply' : 'applied', reason: null, applied_at: dryRun ? null : new Date().toISOString() });
   if (isDossierType(data.type)) {
     const refused = dossiers.apply(data);
     if (refused) return reject(refused);
-    return { id, state: dryRun ? 'would_apply' : 'applied', reason: null, applied_at: dryRun ? null : new Date().toISOString() };
+    return done();
+  }
+  if (data.type === 'preparer') {
+    const row = trackerRow(data.ref);
+    if (!row) return reject('row not found');
+    if (row.status !== 'Evaluated') return reject('only an evaluated offer can be prepared');
+    const d = dossiers.dossier(data.ref);
+    if (d && PREPARED.has(d.state)) return reject('dossier already prepared');
+    let unprepared;
+    try { unprepared = prep.unpreparable(data.ref); } catch (e) { unprepared = short(`cannot read the tracker or reports: ${e.message}`); }
+    if (unprepared) return reject(unprepared);
+    prep.apply(data);
+    return done();
+  }
+  if (data.type === 'relance') {
+    const row = trackerRow(data.ref);
+    if (!row) return reject('row not found');
+    if (!SENT.has(row.status)) return reject('not sent yet');
+    const refused = followups.apply(data, row);
+    if (refused) return reject(refused);
+    return done();
   }
 
   let toStatus = data.to_status;
@@ -188,18 +364,21 @@ function byCreated(a, b) {
  * Pending entries only, oldest first. Returns the results in the order they were applied.
  * writeStore(root, store) writes the dossier store at the end of the run (default writeDossiers; injectable for tests).
  */
-export async function applyRequests(entries, { dryRun = false, writeStore = writeDossiers } = {}) {
+export async function applyRequests(entries, { dryRun = false, writeStore = writeDossiers, writePrep = writePrepRequests, writeFollowups = writeTextAtomic } = {}) {
   const pending = (Array.isArray(entries) ? entries : [])
     .filter((e) => isObj(e) && isObj(e.data) && e.data.state === 'pending')
     .sort(byCreated);
-  const dossiers = dossierSession(writeStore);
+  const sessions = { dossiers: dossierSession(writeStore), prep: prepSession(writePrep), followups: followupsSession(writeFollowups) };
+  const sessionOf = (type) => (isDossierType(type) ? sessions.dossiers : type === 'preparer' ? sessions.prep : type === 'relance' ? sessions.followups : null);
   const out = [];
-  for (const entry of pending) out.push({ result: await applyOne(entry, dryRun, dossiers), version: entry.version });
-  const writeError = dryRun ? null : dossiers.save();
-  if (writeError) {
-    // Nothing of this run reached dossiers.json: its dossier requests were not applied after all.
+  for (const entry of pending) out.push({ result: await applyOne(entry, dryRun, sessions), version: entry.version });
+  if (!dryRun) {
+    try { sessions.dossiers.purgeClosed(trackerStatusByNum(trackerContent())); } catch { /* unreadable store: nothing to purge */ }
+    const errors = new Map(Object.values(sessions).map((s) => [s, s.save()]));
+    // Nothing of a failed session reached its file: its requests were not applied after all.
     out.forEach((a, i) => {
-      if (a.result.state === 'applied' && isDossierType(pending[i].data.type)) a.result = { id: a.result.id, state: 'rejected', reason: writeError, applied_at: null };
+      const err = errors.get(sessionOf(pending[i].data.type));
+      if (err && a.result.state === 'applied') a.result = { id: a.result.id, state: 'rejected', reason: err, applied_at: null };
     });
   }
   return out;

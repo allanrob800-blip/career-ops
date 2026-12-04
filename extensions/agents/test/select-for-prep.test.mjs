@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, cpSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, cpSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -172,7 +172,7 @@ test('CLI with CAREER_OPS_ROOT=<fixtures> prints a valid JSON selection', () => 
   const out = JSON.parse(run([]));
   assert.deepEqual(out.candidates, [{
     num: 1, report_num: 1, company: 'Altair Conseil', role: 'Chef de projet data', score: 4.6,
-    url: 'https://jobs.altair-conseil.example/offres/chef-de-projet-data',
+    url: 'https://jobs.altair-conseil.example/offres/chef-de-projet-data', requested: false,
   }]);
   assert.deepEqual(out.skipped.map((s) => s.num), [2, 3, 4, 6], 'row 5 (Applied) is not listed');
   assert.equal(out.skipped[0].reason, 'legitimacy Suspicious');
@@ -242,7 +242,7 @@ test('CLI treats any Legitimacy value that mentions suspicious as Suspicious', (
     withRoot((root) => {
       edit(join(root, 'reports', '002-brume-studio.md'), '**Legitimacy:** Suspicious', `**Legitimacy:** ${value}`);
       const out = JSON.parse(run([], root));
-      assert.deepEqual(out.skipped.find((s) => s.num === 2), { num: 2, reason: 'legitimacy Suspicious' }, value);
+      assert.deepEqual(out.skipped.find((s) => s.num === 2), { num: 2, reason: 'legitimacy Suspicious', requested: false }, value);
       assert.deepEqual(out.candidates.map(pick), [1]);
     });
   }
@@ -251,7 +251,7 @@ test('CLI treats any Legitimacy value that mentions suspicious as Suspicious', (
 test('CLI skips a row whose linked report file does not exist', () => withRoot((root) => {
   edit(join(root, 'data', 'applications.md'), '| 4.1/5 | Evaluated | ❌ | — |', '| 4.1/5 | Evaluated | ❌ | [7](reports/007-fjord-mobilite.md) |');
   const out = JSON.parse(run([], root));
-  assert.deepEqual(out.skipped.find((s) => s.num === 6), { num: 6, reason: 'no evaluation report' });
+  assert.deepEqual(out.skipped.find((s) => s.num === 6), { num: 6, reason: 'no evaluation report', requested: false });
   assert.deepEqual(out.candidates.map(pick), [1]);
 }));
 
@@ -280,7 +280,7 @@ test('selectForPrep skips a row whose URL is an aggregator listing (unconfirmed 
 test('CLI skips a row whose report URL is an aggregator listing', () => withRoot((root) => {
   edit(join(root, 'reports', '001-altair-conseil.md'), '**URL:** https://jobs.altair-conseil.example/offres/chef-de-projet-data', '**URL:** https://www.linkedin.com/jobs/view/4000000001');
   const out = JSON.parse(run([], root));
-  assert.deepEqual(out.skipped.find((s) => s.num === 1), { num: 1, reason: 'unconfirmed at employer' });
+  assert.deepEqual(out.skipped.find((s) => s.num === 1), { num: 1, reason: 'unconfirmed at employer', requested: false });
   assert.deepEqual(out.candidates, []);
 }));
 
@@ -298,4 +298,73 @@ test('CLI prefers the report URL: an employer report URL beats an aggregator tra
   const c1 = out.candidates.find((c) => c.num === 1);
   assert.ok(c1, JSON.stringify(out));
   assert.equal(c1.url, 'https://jobs.altair-conseil.example/offres/chef-de-projet-data');
+}));
+
+// --- « Préparer le dossier » requests come first, within the daily cap ---
+const req = (...pairs) => new Map(pairs);
+
+test('selectForPrep puts a requested 3.7 row before an unrequested 4.6 row and flags both', () => {
+  const rows = [row(1, { score: 4.6 }), row(2, { score: 3.7 })];
+  const r = selectForPrep({ rows, legitimacyByReport: new Map(), store: store(), max: 5, requested: req([2, '2026-12-03T08:00:00Z']) });
+  assert.deepEqual(r.candidates.map(pick), [2, 1]);
+  assert.deepEqual(r.candidates.map((c) => c.requested), [true, false]);
+});
+
+test('selectForPrep orders requested rows by requested_at ascending, ties by number', () => {
+  const rows = [row(1), row(2), row(3), row(4)];
+  const requested = req([3, '2026-12-03T09:00:00Z'], [2, '2026-12-03T08:00:00Z'], [4, '2026-12-03T09:00:00Z']);
+  const r = selectForPrep({ rows, legitimacyByReport: new Map(), store: store(), max: 10, requested });
+  assert.deepEqual(r.candidates.map(pick), [2, 3, 4, 1]);
+});
+
+test('selectForPrep keeps every other exclusion for a requested row, with the same reason', () => {
+  const rows = [
+    row(1, { score: 3.5 }), // suspicious
+    row(2, { score: 3.5, url: 'https://www.linkedin.com/jobs/view/123' }), // aggregator
+    row(3, { score: 3.5, report_num: null }), // unrelated: no report
+    row(4, { score: 3.5 }), // pret
+    row(5, { score: 3.5 }), // a_verifier
+    row(6, { score: null }), // no score
+  ];
+  const requested = req(...rows.map((r) => [r.num, '2026-12-03T08:00:00Z']));
+  const st = store({ 4: { state: 'pret' }, 5: { state: 'a_verifier' } });
+  const legit = new Map([[1, 'Suspicious']]);
+  const base = selectForPrep({ rows: rows.map((r) => ({ ...r, score: 4.5 === 0 ? 0 : (r.score === null ? null : 4.5) })), legitimacyByReport: legit, store: st, max: 10 });
+  const r = selectForPrep({ rows, legitimacyByReport: legit, store: st, max: 10, requested });
+  assert.deepEqual(r.candidates, []);
+  assert.deepEqual(r.skipped.map(({ num, reason }) => ({ num, reason })), base.skipped);
+  assert.ok(r.skipped.every((s) => s.requested === true));
+});
+
+test('selectForPrep applies the daily cap to requests: one of two passes, the other carries the limit reason', () => {
+  const rows = [row(1, { score: 3.6 }), row(2, { score: 3.8 })];
+  const now = '2026-12-03T10:00:00Z';
+  const st = store({ 8: { prepared_at: now }, 9: { prepared_at: now } });
+  const requested = req([1, '2026-12-03T08:00:00Z'], [2, '2026-12-03T09:00:00Z']);
+  const r = selectForPrep({ rows, legitimacyByReport: new Map(), store: st, max: 3, today: '2026-12-03', requested });
+  assert.deepEqual(r.candidates.map(pick), [1]);
+  assert.deepEqual(r.skipped, [{ num: 2, reason: 'daily limit reached (max 3, 2 already prepared today)', requested: true }]);
+});
+
+test('selectForPrep still skips an unrequested row below 4.0 when others are requested', () => {
+  const rows = [row(1, { score: 3.7 }), row(2, { score: 3.7 })];
+  const r = selectForPrep({ rows, legitimacyByReport: new Map(), store: store(), max: 5, requested: req([1, '2026-12-03T08:00:00Z']) });
+  assert.deepEqual(r.candidates.map(pick), [1]);
+  assert.deepEqual(r.skipped, [{ num: 2, reason: 'score below 4.0', requested: false }]);
+});
+
+test('selectForPrep ignores a request on a row that is not Evaluated', () => {
+  const r = selectForPrep({ rows: [row(1, { status: 'Applied', score: 3.0 })], legitimacyByReport: new Map(), store: store(), max: 5, requested: req([1, '2026-12-03T08:00:00Z']) });
+  assert.deepEqual(r, { candidates: [], skipped: [] });
+});
+
+test('CLI reads data/prep-requests.json: a requested 3.6 row is selected with requested: true', () => withRoot((root) => {
+  edit(join(root, 'data', 'applications.md'), '| 4.6/5 | Evaluated |', '| 3.6/5 | Evaluated |');
+  const before = JSON.parse(run([], root));
+  assert.deepEqual(before.candidates, []);
+  assert.deepEqual(before.skipped.find((s) => s.num === 1), { num: 1, reason: 'score below 4.0', requested: false });
+  mkdirSync(join(root, 'data'), { recursive: true });
+  writeFileSync(join(root, 'data', 'prep-requests.json'), JSON.stringify({ schema: 1, items: { 1: { requested_at: '2026-12-03T08:00:00Z' } } }));
+  const after = JSON.parse(run([], root));
+  assert.deepEqual(after.candidates.map((c) => [c.num, c.requested]), [[1, true]]);
 }));

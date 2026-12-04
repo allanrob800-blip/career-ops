@@ -27,7 +27,7 @@ Ta fonction : trouver les nouvelles offres et écarter celles qui ne corresponde
 ## Déroulé
 
 1. **Scan.** Lancer le scanner comme le décrit le mode `scan` (niveau 0, sans jeton). Il ajoute les nouvelles offres à la section « Pending » de `data/pipeline.md` et les inscrit dans `data/scan-history.tsv`. Noter les lignes ajoutées.
-2. **Indeed.** Chercher avec le connecteur Indeed, en ne mettant dans la requête que des intitulés de poste et des lieux tirés de `portals.yml` ou de `modes/_brief.md`. Pour chaque résultat :
+2. **Indeed.** Chercher avec le connecteur Indeed (en cas d'erreur du connecteur, faire une seule nouvelle tentative après une pause d'une minute ; si elle échoue aussi, passer à l'étape 3 et finir le compte rendu par « Échec : Indeed » avec la cause, jamais par un silence), en ne mettant dans la requête que des intitulés de poste et des lieux tirés de `portals.yml` ou de `modes/_brief.md`. Pour chaque résultat :
    - écarter ce que le mode `scan` écarterait (déjà dans `data/scan-history.tsv`, dans `data/pipeline.md` ou dans le tracker ; titre hors filtre) ;
    - ajouter le reste à « Pending » au format du mode `scan` (`- [ ] {url} | {entreprise} | {intitulé}`) avec la note `agrégateur : Indeed` ; une offre d'agrégateur reste non confirmée tant que l'Évaluateur ne l'a pas trouvée chez l'employeur (`AGENTS.md` › « Aggregator Listings ») ;
    - l'inscrire dans `data/scan-history.tsv` avec `appendToScanHistory` de `scan.mjs`, statut `added`, selon la méthode de `modes/_files.md` › « Recording a stale listing » (fichier JSON écrit avec l'outil de fichiers, jamais l'URL ni le nom dans une commande shell).
@@ -49,4 +49,4 @@ En quelques lignes :
 - nombre d'offres trouvées (scan, Indeed), écartées au dédoublonnage, triées ;
 - la liste des offres `PASS`, de la meilleure note à la plus basse : `{url} | {entreprise} | {intitulé} | {note}/5`, suivi de `| republication de #NNN` pour une republication ;
 - pour chaque offre lue, le chemin de sa capture `jds/` ; les offres LinkedIn déjà tentées ce passage (lisibles ou non) ;
-- les erreurs (portail en échec, page illisible), avec leur cause.
+- les erreurs (portail en échec, page illisible), avec leur cause ; une étape sautée ou en échec s'écrit « Échec : {étape}, {cause} » (Indeed après sa nouvelle tentative, par exemple).

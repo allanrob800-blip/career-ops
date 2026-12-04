@@ -9,6 +9,7 @@ import { getCareerOpsRoot, resolveTrackerPath, getProfilePath } from '../../path
 import { resolveColumns, parseTrackerRow, extractTrackerReportNumbers } from '../../tracker-parse.mjs';
 import { buildSnapshot, parseCvAssets } from './lib/snapshot.mjs';
 import { readDossiers, validateDossier } from '../agents/lib/dossiers.mjs';
+import { readPrepRequests } from '../agents/lib/prep-requests.mjs';
 import { validateProposals, validateRelances } from '../agents/lib/suivi-files.mjs';
 import { toDocs, syncPlan, fitsInPart, metaFits } from './lib/chunk.mjs';
 import { parseDbLines } from './lib/db-lines.mjs';
@@ -108,6 +109,7 @@ export function collectInput(now = new Date()) {
     ...dossiersAndSheets(root),
     proposals: readSuiviFile(root, 'proposals.json', validateProposals, []),
     relances: readSuiviFile(root, 'relances.json', validateRelances, {}),
+    prepRequests: readPrepRequests(root).items,
     now,
   };
 }

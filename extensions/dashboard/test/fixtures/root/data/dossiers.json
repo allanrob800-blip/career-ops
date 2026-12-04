@@ -5,24 +5,72 @@
       "state": "pret",
       "prepared_at": "2026-11-21T07:52:00Z",
       "report_num": 1,
-      "cv": { "pdf": "output/001-acme-cv.pdf", "html": "output/001-acme-cv.html" },
-      "letter": { "state": "a_completer", "why": null, "why_at": null, "pdf": null },
+      "cv": {
+        "pdf": "output/001-acme-cv.pdf",
+        "html": "output/001-acme-cv.html"
+      },
+      "letter": {
+        "state": "a_completer",
+        "why": null,
+        "why_at": null,
+        "pdf": null,
+        "text": "Madame, Monsieur,\n\nJe vous propose ma candidature.\n\nBien cordialement,\nCamille Test"
+      },
       "message": "Bonjour, je vous propose ma candidature au poste de chef de produit.",
-      "answers": [ { "q": "Disponibilité ?", "a": "Sous un mois." } ],
+      "answers": [
+        {
+          "q": "Disponibilité ?",
+          "a": "Sous un mois.",
+          "a_short": "Sous un mois."
+        },
+        {
+          "q": "Prétentions ?",
+          "a": "Autour de 42 k€.",
+          "origin": "annonce"
+        }
+      ],
       "strategy": "output/001-acme-strategie.json",
-      "check": { "ok": true, "reasons": [] },
-      "retouches": []
+      "check": {
+        "ok": true,
+        "reasons": []
+      },
+      "retouches": [],
+      "source_choice": "Site de l'entreprise",
+      "contact": {
+        "name": "Alex Exemple",
+        "title": "Talent Acquisition",
+        "profile_url": "https://www.linkedin.com/in/alex-exemple",
+        "search_url": "https://www.linkedin.com/search/results/people/?keywords=Acme%20recruteur",
+        "source_url": null,
+        "found_at": "2026-11-22T09:00:00Z",
+        "note": "Bonjour Alex, je candidate chez Acme.",
+        "message": "Merci de votre retour, voici mon dossier.",
+        "contacted_at": null
+      }
     },
     "6": {
       "state": "a_verifier",
       "prepared_at": "2026-11-19T07:55:00Z",
       "report_num": 6,
-      "cv": { "pdf": "output/006-foxtrot-cv.pdf", "html": "output/006-foxtrot-cv.html" },
-      "letter": { "state": "a_completer", "why": null, "why_at": null, "pdf": null },
+      "cv": {
+        "pdf": "output/006-foxtrot-cv.pdf",
+        "html": "output/006-foxtrot-cv.html"
+      },
+      "letter": {
+        "state": "a_completer",
+        "why": null,
+        "why_at": null,
+        "pdf": null
+      },
       "message": "Bonjour, je vous propose ma candidature au poste de responsable produit.",
       "answers": [],
       "strategy": "output/006-foxtrot-strategie.json",
-      "check": { "ok": false, "reasons": ["mot-clé absent : roadmap"] },
+      "check": {
+        "ok": false,
+        "reasons": [
+          "mot-clé absent : roadmap"
+        ]
+      },
       "retouches": []
     }
   }

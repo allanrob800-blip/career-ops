@@ -466,3 +466,62 @@ test('requestValidate / requestUnvalidate write {type, ref, (prepared_at,) creat
     assert.deepEqual((await last(p)).pending.filter((r) => r.ref === 3).map((r) => r.type), ['valider', 'devalider', 'valider']);
   } finally { await p.close(); }
 });
+
+test('pendingOf(ref, type): the latest still-pending request of that type, this page\'s own included; {at} only', async () => {
+  const p = await open({ ...withApps(APPS),
+    'requests/n1': { type: 'note', ref: 4, note: 'a', created_at: '2026-11-25T08:00:00Z', state: 'pending' },
+    'requests/n2': { type: 'note', ref: 4, note: 'b', created_at: '2026-11-26T08:00:00Z', state: 'pending' },
+    'requests/n3': { type: 'note', ref: 4, note: 'c', created_at: '2026-11-27T08:00:00Z', state: 'applied', applied_at: '2026-11-27T09:00:00Z' },
+    'requests/r1': { type: 'note', ref: 5, note: 'x', created_at: '2026-11-26T08:00:00Z', state: 'rejected', reason: 'non' },
+  });
+  try {
+    await settle(p);
+    const out = await p.page.evaluate(async () => {
+      const before = CapData.pendingOf(3, 'note');
+      await CapData.requestNote(3, 'une note');
+      return { before, own: CapData.pendingOf(3, 'note'), four: CapData.pendingOf(4, 'note'), other: CapData.pendingOf(4, 'why'),
+        applied: CapData.pendingOf(5, 'note'), unknown: CapData.pendingOf(99, 'note'), bad: CapData.pendingOf('4', 'note') };
+    });
+    assert.equal(out.before, null);
+    assert.deepEqual(Object.keys(out.own), ['at']);
+    assert.match(out.own.at, /^\d{4}-\d\d-\d\dT/);
+    assert.deepEqual(out.four, { at: '2026-11-26T08:00:00Z' });
+    assert.equal(out.other, null);
+    assert.equal(out.applied, null);
+    assert.equal(out.unknown, null);
+    assert.equal(out.bad, null);
+  } finally { await p.close(); }
+});
+
+// ---- « J'ai contacté » / « Préparer le dossier » / « J'ai relancé »: contacte / preparer / relance requests (no text) ----
+test('requestContacted / requestPrepare / requestRelance refuse a bad ref and write {type, ref, created_at, state: pending}', async () => {
+  const p = await open({ ...gen('g1', 3) });
+  try {
+    await settle(p);
+    const out = await p.page.evaluate(async () => {
+      const fns = { contacte: CapData.requestContacted, preparer: CapData.requestPrepare, relance: CapData.requestRelance };
+      const bad = {};
+      for (const [type, f] of Object.entries(fns)) {
+        bad[type] = [];
+        for (const ref of [0, -1, 1.5, '2', null, undefined, NaN]) {
+          try { await f(ref); bad[type].push('ok'); } catch (e) { bad[type].push(e instanceof Error ? 'error' : 'other'); }
+        }
+      }
+      const before = (await (await claude.use('db')).collection('requests').get()).docs.length;
+      for (const f of Object.values(fns)) await f(2);
+      const reqs = (await (await claude.use('db')).collection('requests').get()).docs.map((d) => d.data());
+      return { bad, before, reqs, pend: ['contacte', 'preparer', 'relance'].map((t) => CapData.pendingOf(2, t) && Object.keys(CapData.pendingOf(2, t))) };
+    });
+    for (const type of ['contacte', 'preparer', 'relance']) assert.deepEqual(out.bad[type], Array(7).fill('error'), type);
+    assert.equal(out.before, 0, 'a refused ref writes nothing');
+    assert.deepEqual(out.reqs.map((r) => r.type).sort(), ['contacte', 'preparer', 'relance']);
+    for (const r of out.reqs) {
+      assert.deepEqual(Object.keys(r).sort(), ['created_at', 'ref', 'state', 'type']);
+      assert.equal(r.ref, 2);
+      assert.equal(r.state, 'pending');
+      assert.ok(!Number.isNaN(Date.parse(r.created_at)));
+    }
+    assert.deepEqual(out.pend, [['at'], ['at'], ['at']]);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});

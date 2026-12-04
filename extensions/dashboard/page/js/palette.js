@@ -1,19 +1,15 @@
 /*
  * CapPalette: the ⌘K / Ctrl+K search. Local only: it reads the snapshot already in memory (CapApp.state()),
- * never the db or the network. Companies, roles, offers and the seven screens; accent- and case-insensitive.
+ * never the db or the network. Companies, roles, offers and the three screens; accent- and case-insensitive.
  * ARIA combobox (the field) + listbox (the results) with aria-activedescendant; ↑ ↓ Entrée Échap; Tab stays inside;
  * the focus goes back where it was on close. Every name comes from the db: markup only through CapUI.esc.
  */
 (() => {
   'use strict';
   const SCREENS = [
-    ['accueil', 'Accueil', 'M3 11.5 12 4l9 7.5M5.5 10v9.5h13V10'],
+    ['accueil', 'À faire', 'M3 11.5 12 4l9 7.5M5.5 10v9.5h13V10'],
     ['offres', 'Offres', null, 'target'],
-    ['candidatures', 'Candidatures', null, 'case'],
-    ['planning', 'Planning', 'M3.5 10h17M8 3v4M16 3v4M6 5h12a2.5 2.5 0 0 1 2.5 2.5v10A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5v-10A2.5 2.5 0 0 1 6 5z'],
     ['messages', 'Messages', null, 'chat'],
-    ['analytique', 'Analytique', null, 'chart'],
-    ['reglages', 'Réglages', null, 'sliders'],
   ];
   const KIND = { screen: 'Page', app: 'Candidature', offer: 'Offre' };
   const MAX = 12;
@@ -40,7 +36,7 @@
     for (const a of Array.isArray(snap.apps) ? snap.apps : []) {
       if (!a || !Number.isInteger(a.num)) continue;
       const role = str(a.role);
-      out.push({ kind: 'app', num: a.num, label: str(a.company) || 'Entreprise non précisée', sub: [role, CapUI.statusLabel(a.status)].filter(Boolean).join(' · '), icon: 'case' });
+      out.push({ kind: 'app', num: a.num, label: CapUI.companyLabel(a), sub: [role, CapUI.statusLabel(a.status)].filter(Boolean).join(' · '), icon: 'case' });
     }
     for (const o of Array.isArray(snap.offers) ? snap.offers : []) {
       if (!o) continue;
@@ -144,7 +140,6 @@
   function open() {
     build();
     if (isOpen()) return;
-    if (globalThis.CapApp && CapApp.closeSheet) CapApp.closeSheet();
     back = document.activeElement;
     input.value = '';
     active = 0;

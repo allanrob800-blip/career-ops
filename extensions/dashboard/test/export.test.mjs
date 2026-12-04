@@ -306,3 +306,34 @@ test('--now pins the snapshot date: follow-up urgencies are computed for that in
   assert.notDeepEqual(before.followups_due.map((f) => f.urgency), after.followups_due.map((f) => f.urgency));
   assert.throws(() => run(['--now', 'hier']), (e) => e.status === 1 && /--now/.test(String(e.stderr)));
 });
+
+test('export CLI: meta carries the kit; apps carry posting age, ATS and prep request', () => {
+  const r = exportAt(FIXTURE_ROOT);
+  assert.equal(r.stderr, '');
+  assert.equal(r.meta.kit.find((e) => e.key === 'first_name').value, 'Camille');
+  assert.equal(r.meta.kit.find((e) => e.key === 'phone_intl').value, '+33 6 12 34 56 78');
+  assert.equal(r.apps[1].posted.basis, 'publiee');
+  assert.equal(r.apps[1].prep_requested_at, '2026-11-26T08:15:00Z');
+  assert.equal(r.apps[2].prep_requested_at, null);
+  assert.equal(r.apps[1].dossier.contact.name, 'Alex Exemple');
+  assert.equal(r.apps[1].dossier.answers[0].a_short, 'Sous un mois.');
+});
+
+test('export CLI: an absent or invalid prep-requests file gives null requests, no warning', () => withRoot((root) => {
+  rmSync(join(root, 'data', 'prep-requests.json'));
+  assert.ok(Object.values(exportAt(root).apps).every((a) => a.prep_requested_at === null));
+  writeFileSync(join(root, 'data', 'prep-requests.json'), '{nope');
+  const r = exportAt(root);
+  assert.equal(r.stderr, '');
+  assert.ok(Object.values(r.apps).every((a) => a.prep_requested_at === null));
+}));
+
+test('export CLI: a hostile contact is left out, the dossier stays', () => withRoot((root) => {
+  const p = join(root, 'data', 'dossiers.json');
+  const store = JSON.parse(readFileSync(p, 'utf8'));
+  store.dossiers['1'].contact.profile_url = 'https://linkedin.com.evil.test/in/x';
+  writeFileSync(p, JSON.stringify(store));
+  const r = exportAt(root);
+  assert.equal(r.apps[1].dossier.contact, null);
+  assert.equal(r.apps[1].dossier.state, 'pret');
+}));

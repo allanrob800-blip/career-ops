@@ -1,7 +1,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync, statSync, existsSync, readdirSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, statSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -490,4 +490,205 @@ test('contract: the valider / devalider bodies CapData.requestValidate / request
   assert.deepEqual(res.results.map((r) => [r.id, r.state, r.reason]), [...written.slice(0, 3).map((w) => [w.id, 'applied', null]),
     [written[3].id, 'rejected', 'dossier changed since you looked at it']], JSON.stringify(res.results));
   assert.equal(readStore().dossiers['1'].validated_at, stamps[2]);
+});
+
+// ---- contacte / preparer / relance, and the purge of closed rows ----
+const followupsFile = () => join(root(), 'data/follow-ups.md');
+const prepFile = () => join(root(), 'data/prep-requests.json');
+const readPrep = () => JSON.parse(readFileSync(prepFile(), 'utf8'));
+const contacte = (id, ref, extra = {}) => req(id, { type: 'contacte', ref, ...extra });
+const preparer = (id, ref, extra = {}) => req(id, { type: 'preparer', ref, ...extra });
+const relance = (id, ref, extra = {}) => req(id, { type: 'relance', ref, ...extra });
+// Row 4 (Delta Labs) becomes Evaluated, with no dossier: the only row « Préparer le dossier » accepts.
+// It links the evaluation report of the fixture (High Confidence legitimacy, employer URL), so select-for-prep would take it.
+const evaluateRow4 = () => writeFileSync(join(root(), 'data/applications.md'), readTracker()
+  .replace(/(\| 4 \|.*?\|)\s*Applied\s*\|/, '$1 Evaluated |')
+  .replace(/(\| 4 \|[^\n]*?)\| ❌ \| — \|/, '$1| ❌ | [1](reports/001-acme-pm.md) |'));
+const setContact = (num, contact) => {
+  const s = readStore();
+  s.dossiers[num].contact = contact;
+  writeFileSync(dossiersFile(), JSON.stringify(s, null, 2));
+};
+const CONTACT = { name: 'Alex Exemple', title: null, profile_url: null, search_url: 'https://www.linkedin.com/search/results/people/?keywords=x', source_url: null, found_at: null, note: '', message: '', contacted_at: null };
+
+test('contacte sets contact.contacted_at to created_at and keeps the first date', () => {
+  const { results } = run([contacte('c1', 1, { created_at: '2026-11-27T09:00:00Z' }), contacte('c2', 1, { created_at: '2026-11-27T09:05:00Z' })]);
+  assert.deepEqual(results.map((r) => r.state), ['applied', 'applied']);
+  assert.equal(readStore().dossiers['1'].contact.contacted_at, '2026-11-27T09:00:00Z');
+});
+
+test('contacte without a contact, or without a dossier, is rejected', () => {
+  const before = readFileSync(dossiersFile(), 'utf8');
+  const { results } = run([contacte('c1', 6), contacte('c2', 2)]);
+  assert.equal(results[0].reason, 'no contact for this dossier');
+  assert.equal(results[1].reason, 'no dossier for this application');
+  assert.equal(readFileSync(dossiersFile(), 'utf8'), before);
+});
+
+test('preparer writes the registry; a second request keeps the first date and both are applied', () => {
+  evaluateRow4();
+  const { results } = run([preparer('p1', 4, { created_at: '2026-11-27T09:00:00Z' }), preparer('p2', 4, { created_at: '2026-11-27T09:00:01Z' })]);
+  assert.deepEqual(results.map((r) => r.state), ['applied', 'applied']);
+  assert.deepEqual(readPrep().items['4'], { requested_at: '2026-11-27T09:00:00Z' });
+  assert.deepEqual(readPrep().items['1'], { requested_at: '2026-11-26T08:15:00Z' });
+  const again = run([preparer('p3', 4, { created_at: '2026-11-28T09:00:00Z' })]);
+  assert.equal(again.results[0].state, 'applied');
+  assert.equal(readPrep().items['4'].requested_at, '2026-11-27T09:00:00Z');
+  assert.match(readTracker(), /\| 4 \|.*Evaluated/);
+});
+
+test('preparer is rejected for a row that is not Evaluated and for an already prepared dossier', () => {
+  const before = existsSync(prepFile()) ? readFileSync(prepFile(), 'utf8') : null;
+  const { results } = run([preparer('p1', 3), preparer('p2', 1), preparer('p3', 999)]);
+  assert.equal(results[0].reason, 'only an evaluated offer can be prepared');
+  assert.equal(results[1].reason, 'dossier already prepared');
+  assert.equal(results[2].state, 'rejected');
+  assert.equal(existsSync(prepFile()) ? readFileSync(prepFile(), 'utf8') : null, before);
+});
+
+test('preparer is rejected when a dossier is a_verifier, accepted over a dossier in another state', () => {
+  evaluateRow4();
+  const s = readStore();
+  s.dossiers['4'] = { ...s.dossiers['6'] };
+  writeFileSync(dossiersFile(), JSON.stringify(s));
+  assert.equal(run([preparer('p1', 4)]).results[0].reason, 'dossier already prepared');
+  s.dossiers['4'].state = 'a_refaire';
+  writeFileSync(dossiersFile(), JSON.stringify(s));
+  assert.equal(run([preparer('p2', 4)]).results[0].state, 'applied');
+});
+
+test('relance inserts a follow-up line after the last table row, before the next-pin lines', async () => {
+  const { parseFollowups } = await import('../../../followup-cadence.mjs');
+  writeFileSync(followupsFile(), '# Follow-ups\n\n| # | App# | Date | Company | Role | Channel | Contact | Notes |\n|---|------|------|---------|------|---------|---------|-------|\n| 1 | 5 | 2026-11-09 | Echo Systems | Staff Engineer | Email | recruiter@example.com | Fictional fixture |\n| 7 | 2 | 2026-11-10 | Borealis | Data Lead | Email |  | x |\n\n- next #2 2026-12-20\n');
+  const { results } = run([relance('r1', 3, { created_at: '2026-11-27T23:30:00Z' })]);
+  assert.equal(results[0].state, 'applied', results[0].reason);
+  const text = readFileSync(followupsFile(), 'utf8');
+  const lines = text.split('\n');
+  const i = lines.indexOf('| 8 | 3 | 2026-11-28 | Cobalt SAS | Engineering Manager | Other |  | Relance faite (Cap) |');
+  assert.ok(i > 0, text);
+  assert.ok(lines[i - 1].startsWith('| 7 |'));
+  assert.equal(lines[i + 1], '');
+  assert.equal(lines[i + 2], '- next #2 2026-12-20');
+  const e = parseFollowups(text).find((x) => x.num === 8);
+  assert.deepEqual([e.appNum, e.date, e.company, e.role, e.channel, e.notes], [3, '2026-11-28', 'Cobalt SAS', 'Engineering Manager', 'Other', 'Relance faite (Cap)']);
+});
+
+test('relance numbers from 1 and creates the header when follow-ups.md is missing', async () => {
+  const { parseFollowups } = await import('../../../followup-cadence.mjs');
+  rmSync(followupsFile());
+  run([relance('r1', 2, { created_at: '2026-11-27T10:00:00Z' })]);
+  const text = readFileSync(followupsFile(), 'utf8');
+  assert.match(text, /^# Follow-ups\n\n\| # \| App# \| Date \| Company \| Role \| Channel \| Contact \| Notes \|\n\|---/);
+  assert.deepEqual(parseFollowups(text).map((x) => [x.num, x.appNum]), [[1, 2]]);
+});
+
+test('relance: same ref and same Paris day twice writes one line, both applied; another day writes another', () => {
+  const { results } = run([relance('r1', 3, { created_at: '2026-11-27T09:00:00Z' }), relance('r2', 3, { created_at: '2026-11-27T15:00:00Z' }), relance('r3', 3, { created_at: '2026-11-29T09:00:00Z' })]);
+  assert.deepEqual(results.map((r) => r.state), ['applied', 'applied', 'applied']);
+  const rows = readFileSync(followupsFile(), 'utf8').split('\n').filter((l) => l.includes('Relance faite (Cap)'));
+  assert.deepEqual(rows.map((l) => l.split('|')[1].trim()), ['2', '3']);
+});
+
+test('relance is rejected on a row that was not sent or does not exist', () => {
+  const before = readFileSync(followupsFile(), 'utf8');
+  const { results } = run([relance('r1', 1), relance('r2', 7), relance('r3', 999)]);
+  assert.equal(results[0].reason, 'not sent yet');
+  assert.equal(results[1].reason, 'not sent yet');
+  assert.equal(results[2].state, 'rejected');
+  assert.equal(readFileSync(followupsFile(), 'utf8'), before);
+});
+
+test('relance accepts Applied, Responded, Assessment and Interview rows', () => {
+  const { results } = run([relance('a', 2), relance('b', 5), relance('c', 6)]);
+  assert.deepEqual(results.map((r) => r.state), ['applied', 'applied', 'applied']);
+});
+
+test('closed rows lose their contact on every pass, even without a request; the store is written only then', () => {
+  setContact(6, CONTACT);
+  const s = readStore();
+  s.dossiers['7'] = { ...s.dossiers['6'], contact: { ...CONTACT } };
+  s.dossiers['8'] = { ...s.dossiers['6'], contact: { ...CONTACT } };
+  writeFileSync(dossiersFile(), JSON.stringify(s));
+  const dry = run([], ['--dry-run']);
+  assert.deepEqual(dry.results, []);
+  assert.ok(readStore().dossiers['7'].contact);
+  run([]);
+  const after = readStore().dossiers;
+  assert.equal(after['7'].contact, null);
+  assert.equal(after['8'].contact, null);
+  assert.ok(after['6'].contact, 'an open row keeps its contact');
+  assert.ok(after['1'].contact);
+  const text = readFileSync(dossiersFile(), 'utf8');
+  const mtime = statSync(dossiersFile()).mtimeMs;
+  run([]);
+  assert.equal(readFileSync(dossiersFile(), 'utf8'), text);
+  assert.equal(statSync(dossiersFile()).mtimeMs, mtime);
+});
+
+test('--dry-run writes none of dossiers.json, prep-requests.json and follow-ups.md', () => {
+  evaluateRow4();
+  const files = [dossiersFile(), prepFile(), followupsFile()];
+  const before = files.map((f) => readFileSync(f, 'utf8'));
+  const { results } = run([contacte('c', 1), preparer('p', 4), relance('r', 3)], ['--dry-run']);
+  assert.deepEqual(results.map((r) => r.state), ['would_apply', 'would_apply', 'would_apply']);
+  assert.deepEqual(files.map((f) => readFileSync(f, 'utf8')), before);
+});
+
+test('a throwing prep or follow-ups writer rejects only its own requests', async () => {
+  const { applyRequests } = await import('../apply-requests.mjs');
+  const saved = process.env.CAREER_OPS_ROOT;
+  process.env.CAREER_OPS_ROOT = root();
+  evaluateRow4();
+  try {
+    const out = await applyRequests([preparer('p', 4), relance('r', 3), contacte('c', 1)], {
+      writePrep: () => { throw new Error('disk full'); }, writeFollowups: () => { throw new Error('read-only'); },
+    });
+    const by = Object.fromEntries(out.map((a) => [a.result.id, a.result]));
+    assert.match(by.p.reason, /cannot write data\/prep-requests\.json: disk full/);
+    assert.match(by.r.reason, /cannot write data\/follow-ups\.md: read-only/);
+    assert.equal(by.c.state, 'applied');
+  } finally { if (saved === undefined) delete process.env.CAREER_OPS_ROOT; else process.env.CAREER_OPS_ROOT = saved; }
+});
+
+test('relance reads the status like stats does: a lowercase status cell counts as Applied', () => {
+  writeFileSync(join(root(), 'data/applications.md'), readTracker().replace(/(\| 3 \|.*?\|)\s*Applied\s*\|/, '$1 applied |'));
+  const { results } = run([relance('r1', 3)]);
+  assert.equal(results[0].state, 'applied', results[0].reason);
+});
+
+test('preparer on a CRLF tracker with an Evaluated row is applied', () => {
+  evaluateRow4();
+  writeFileSync(join(root(), 'data/applications.md'), readTracker().replace(/\n/g, '\r\n'));
+  const { results } = run([preparer('p1', 4)]);
+  assert.equal(results[0].state, 'applied', results[0].reason);
+  assert.ok(readPrep().items['4']);
+});
+
+test('preparer is rejected when the routine would still leave the row out (Suspicious, no report); a low score alone is accepted', () => {
+  evaluateRow4();
+  assert.match(readTracker(), /\| 4 \|[^\n]*reports\/001-acme-pm\.md/);
+  assert.equal(run([preparer('ok', 4)]).results[0].state, 'applied'); // 3.8/5: below the floor, still accepted
+  rmSync(prepFile(), { force: true });
+  const report = join(root(), 'reports/001-acme-pm.md');
+  writeFileSync(report, readFileSync(report, 'utf8').replace('**Legitimacy:** High Confidence', '**Legitimacy:** Suspicious'));
+  const sus = run([preparer('p1', 4)]).results[0];
+  assert.equal(sus.state, 'rejected');
+  assert.match(sus.reason, /suspecte/);
+  assert.equal(existsSync(prepFile()), false);
+  writeFileSync(join(root(), 'data/applications.md'), readTracker().replace(/(\| 4 \|[^\n]*?)\| \[1\]\(reports\/001-acme-pm\.md\) \|/, '$1| — |'));
+  const none = run([preparer('p2', 4)]).results[0];
+  assert.equal(none.state, 'rejected');
+  assert.match(none.reason, /sans rapport/);
+});
+
+test('an unreadable follow-ups.md rejects the relance with its reason; the status request and the write-back still happen', async () => {
+  rmSync(followupsFile());
+  mkdirSync(followupsFile()); // a directory: readFileSync throws EISDIR
+  const out = run([st('s1', 3, 'Applied', 'Interview', { created_at: '2026-11-26T18:00:00Z' }), relance('r1', 5, { created_at: '2026-11-26T18:01:00Z' })]);
+  const by = Object.fromEntries(out.results.map((r) => [r.id, r]));
+  assert.equal(by.s1.state, 'applied', by.s1.reason);
+  assert.equal(by.r1.state, 'rejected');
+  assert.match(by.r1.reason, /cannot read data\/follow-ups\.md/);
+  assert.equal(out.ops.length, 2);
+  assert.match(row3(), /Interview/);
 });

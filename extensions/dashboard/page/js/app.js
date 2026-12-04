@@ -1,32 +1,15 @@
-/* Cap — page shell: hash routing, navigation, "Plus" sheet, render coordinator, preferences, opening reveal. Classic script. */
+/* Cap — page shell: hash routing (three screens), navigation, render coordinator, stored preferences, opening reveal. Classic script. */
 (() => {
   'use strict';
-  const ROUTES = ['accueil', 'offres', 'candidatures', 'planning', 'messages', 'analytique', 'reglages'];
-  const EXTRA = ['planning', 'analytique', 'reglages'];
+  const ROUTES = ['accueil', 'offres', 'messages'];
+  const LEGACY = { candidatures: 'offres' }; // old links (bookmarks, notifications); any other unknown hash shows accueil
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
-  const sheet = $('#more-sheet');
-  const moreBtn = $('#more-btn');
-
   function currentRoute() {
     const h = location.hash.replace(/^#/, '');
-    return ROUTES.includes(h) ? h : 'accueil';
-  }
-
-  function closeSheet(restoreFocus) {
-    if (sheet.hidden) return;
-    sheet.hidden = true;
-    moreBtn.setAttribute('aria-expanded', 'false');
-    if (restoreFocus) moreBtn.focus();
-  }
-
-  function openSheet() {
-    if (globalThis.CapPalette) CapPalette.close();
-    sheet.hidden = false;
-    moreBtn.setAttribute('aria-expanded', 'true');
-    const first = $('.sheet-item', sheet);
-    if (first) first.focus();
+    if (ROUTES.includes(h)) return h;
+    return Object.hasOwn(LEGACY, h) ? LEGACY[h] : 'accueil';
   }
 
   function render() {
@@ -36,8 +19,6 @@
       if (el.dataset.route === route) el.setAttribute('aria-current', 'page');
       else el.removeAttribute('aria-current');
     });
-    moreBtn.classList.toggle('is-active', EXTRA.includes(route));
-    closeSheet(false);
     if (globalThis.CapUI && route !== lastRoute) CapUI.closeDialog();
     const entering = route !== lastRoute;
     lastRoute = route;
@@ -157,32 +138,11 @@
     schedule();
   }
 
-  moreBtn.addEventListener('click', () => (sheet.hidden ? openSheet() : closeSheet(true)));
-  sheet.addEventListener('click', (e) => {
-    if (e.target.closest('[data-close-sheet]')) closeSheet(true);
-    else if (e.target.closest('a')) closeSheet(false);
-  });
-  document.addEventListener('keydown', (e) => {
-    if (sheet.hidden) return;
-    if (e.key === 'Escape') closeSheet(true);
-    // aria-modal sheet: focus stays on its three links, but only while it is rendered (never trap an invisible box)
-    else if (e.key === 'Tab' && sheet.getClientRects().length) CapUI.trapTab(sheet, e);
-  });
-  // From 900px the side menu holds every page and the sheet is not rendered (e.g. an iPad turning to landscape):
-  // close it, and if the focus was inside, give it to the current page in the side menu.
-  const desktop = globalThis.matchMedia ? matchMedia('(min-width: 900px)') : null;
-  if (desktop) desktop.addEventListener('change', (e) => {
-    if (!e.matches || sheet.hidden) return;
-    const inside = sheet.contains(document.activeElement);
-    closeSheet(false);
-    if (inside) { const to = $('#nav .nav-item[aria-current=page]') || $('#nav-search'); if (to) to.focus(); }
-  });
   window.addEventListener('hashchange', render);
 
   globalThis.CapApp = {
     ROUTES, ACCENTS, currentRoute, render, prefs, setPrefs,
     state: () => dataState,
-    closeSheet: () => closeSheet(false),
     setContext(partial) { Object.assign(ctx, partial); schedule(); },
     // Goes to a screen; repaints it when it is already shown (so a pending CapUI.intent is consumed).
     show(route) {
@@ -192,7 +152,7 @@
     openApp(num) {
       if (!globalThis.CapUI) return;
       CapUI.intent.openApp = num;
-      CapApp.show('candidatures');
+      CapApp.show('offres'); // Offres consumes the intent and opens the sheet
     },
     // Tests that drive CapData themselves set globalThis.CAP_MANUAL_START before load and call connect().
     connect() { if (globalThis.CapData) CapData.start(onState); },

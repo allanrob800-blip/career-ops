@@ -1,5 +1,5 @@
 /*
- * CapUI: escaping, safe links, Paris dates, animated counters, short notices, in-page dialog,
+ * CapUI: escaping, safe links, Paris dates, short notices, in-page dialog,
  * and the loading / empty / unavailable gate shared by every screen. Classic script.
  * Every value read from the db or from Outlook is untrusted: build markup only through esc() and safeHref().
  */
@@ -17,6 +17,8 @@
   // An asset served by the platform (a CV page image): exactly /_blob/<asset id>, nothing else. Returns it or null.
   const blobHref = (v) => (typeof v === 'string' && /^\/_blob\/[A-Za-z0-9_-]{8,128}$/.test(v) ? v : null);
   const hostOf = (url) => { const h = safeHref(url); return h ? new URL(h).hostname.replace(/^www\./, '') : null; };
+  // The company of an application as shown in a title or a row: an agency offer (company unknown, « ? ») reads « ? via X ».
+  const companyLabel = (a) => (a && a.company === '?' ? `? via ${(typeof a.via === 'string' && a.via.trim()) || 'un cabinet'}` : (a && typeof a.company === 'string' && a.company.trim()) || 'Entreprise non précisée');
   const fold = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
   // ---- statuses ----
@@ -27,25 +29,8 @@
   };
   const statusLabel = (s) => LABEL[s] || String(s ?? '');
   const SENT = new Set(['Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired']);
-  const REPLIED = new Set(['Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected']);
-  const INTERVIEWED = new Set(['Interview', 'Offer', 'Hired']);
-  const OFFERED = new Set(['Offer', 'Hired']);
   const CLOSED = new Set(['Rejected', 'Discarded', 'SKIP', 'Hired']);
   const tone = (s) => (s === 'Offer' || s === 'Hired' ? 'good' : s === 'Interview' || s === 'Assessment' || s === 'Responded' ? 'acc' : CLOSED.has(s) ? 'off' : 'base');
-  const isSent = (a) => !!a.applied_on || SENT.has(a.status);
-
-  // Figures shared by Accueil and Analytique.
-  function figures(apps) {
-    const sent = apps.filter(isSent);
-    const replied = sent.filter((a) => REPLIED.has(a.status)).length;
-    return {
-      total: apps.length, sent: sent.length, replied,
-      interviews: apps.filter((a) => INTERVIEWED.has(a.status)).length,
-      offers: apps.filter((a) => OFFERED.has(a.status)).length,
-      rate: sent.length ? Math.round((replied / sent.length) * 100) : null,
-    };
-  }
-
   // ---- Paris dates (ISO day strings 'YYYY-MM-DD') ----
   const dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
   const hourFmt = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', hourCycle: 'h23' });
@@ -55,14 +40,11 @@
   const noon = (iso) => new Date(`${iso}T12:00:00Z`);
   function addDays(iso, n) { const d = noon(iso); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
   const daysBetween = (a, b) => Math.round((noon(b) - noon(a)) / 86400000);
-  function week(iso = today()) { const dow = (noon(iso).getUTCDay() + 6) % 7; const mon = addDays(iso, -dow); return { mon, sun: addDays(mon, 6) }; }
   const fDay = new Intl.DateTimeFormat('fr-FR', { timeZone: 'UTC', day: 'numeric', month: 'short' });
   const fLong = new Intl.DateTimeFormat('fr-FR', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' });
-  const fWd = new Intl.DateTimeFormat('fr-FR', { timeZone: 'UTC', weekday: 'short' });
   const fTime = new Intl.DateTimeFormat('fr-FR', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
   const fmtDay = (iso) => (isoDay(iso) ? fDay.format(noon(iso)) : '—');
   const fmtLong = (iso) => (isoDay(iso) ? fLong.format(noon(iso)) : '—');
-  const fmtWeekday = (iso) => fWd.format(noon(iso)).replace('.', '');
   function fmtStamp(ts) { const t = Date.parse(ts); if (Number.isNaN(t)) return '—'; const d = new Date(t); return `${fDay.format(noon(dayFmt.format(d)))} à ${fTime.format(d)}`; }
 
   const nf = new Intl.NumberFormat('fr-FR', { maximumFractionDigits: 1 });
@@ -73,27 +55,6 @@
   // ---- motion ----
   const mq = globalThis.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : null;
   const reduced = () => !!(mq && mq.matches) || document.documentElement.dataset.motion === 'reduce';
-
-  // Counts from the last shown value (per key) to `to`. Same value or reduced motion: no animation.
-  const shown = new Map();
-  function countUp(el, to, opts = {}) {
-    const fmt = opts.format || fmtNum;
-    const key = opts.key || el.id;
-    const from = shown.has(key) ? shown.get(key) : 0;
-    shown.set(key, to);
-    if (to == null || opts.reduced || reduced() || from === to || !Number.isFinite(to)) { el.textContent = fmt(to); return; }
-    const t0 = performance.now();
-    const dur = 900;
-    const step = (t) => {
-      const k = Math.min(1, (t - t0) / dur);
-      const e = 1 - (1 - k) ** 3;
-      const v = from + (to - from) * e;
-      el.textContent = fmt(k < 1 ? (Number.isInteger(to) ? Math.round(v) : Math.round(v * 10) / 10) : to);
-      if (k < 1 && el.isConnected) requestAnimationFrame(step);
-    };
-    el.textContent = fmt(from);
-    requestAnimationFrame(step);
-  }
 
   // ---- short notices ----
   function toast(msg, kind = 'info') {
@@ -254,6 +215,15 @@
     }
   }
 
+  // Plain text for a form field: no emphasis marks (** and paired __), no heading # or list marker at the start of a line,
+  // trailing spaces removed, several blank lines reduced to one.
+  function plainText(s) {
+    return String(s ?? '').replace(/\r\n?/g, '\n')
+      .replace(/\*\*/g, '').replace(/(?<![\w])__(?=\S)(.+?)(?<=\S)__(?![\w])/g, '$1')
+      .replace(/^[ \t]*#{1,6}[ \t]+/gm, '').replace(/^[ \t]*[-*+•][ \t]+/gm, '')
+      .replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
   // ---- loading / empty / unavailable gate ----
   const UNAVAILABLE = ['Données indisponibles pour l\'instant', 'La base de la page ne répond pas. Réessayez dans un moment : vos données ne sont pas perdues.'];
   const INCOMPLETE = 'Synchronisation incomplète — les données seront rétablies à la prochaine session';
@@ -310,18 +280,14 @@
   }
 
   const ICON = {
-    flame: '<svg class="flame" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3c.5 3.2 4.5 5.4 4.5 10a4.5 4.5 0 0 1-9 0c0-2.2 1.2-3.6 2.3-4.6.3 1.6 1.1 2.6 2.2 3 0-3 .3-5.7 0-8.4z"/></svg>',
     link: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v4.5A1.5 1.5 0 0 1 16.5 20h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/></svg>',
     doc: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h7l4 4v13H7z"/><path d="M14 3.5v4h4M9.5 12h6M9.5 15.5h6"/></svg>',
     send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12 20 4l-4 16-4-6.5z"/><path d="M12 13.5 20 4"/></svg>',
     chat: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H11l-4.5 3.5V16A2.5 2.5 0 0 1 4 13.5z"/></svg>',
     users: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="9" r="3.5"/><path d="M3 19.5c.6-3.2 3-5 6-5s5.4 1.8 6 5M15.5 5.6a3.5 3.5 0 0 1 0 6.8M17.5 14.8c1.8.6 3 2.2 3.5 4.7"/></svg>',
-    star: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.8z"/></svg>',
     clock: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5l3 2"/></svg>',
     target: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r=".6"/></svg>',
     case: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="7" width="17" height="12.5" rx="2.5"/><path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7M3.5 13h17"/></svg>',
-    chart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 19.5V10M10.5 19.5V5M16.5 19.5v-7M21 19.5H3"/></svg>',
-    sliders: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>',
     check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
     download: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg>',
     copy: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6A1.5 1.5 0 0 0 14 4.5H6A1.5 1.5 0 0 0 4.5 6v8A1.5 1.5 0 0 0 6 15.5h2.5"/></svg>',
@@ -331,12 +297,126 @@
   // Strip leading emoji / pictographs and "Strength:" style prefixes from report bullets.
   const cleanBullet = (s) => String(s ?? '').replace(/^[\s\p{Extended_Pictographic}️‍]+/u, '').replace(/^(strength|gap|point fort|lacune)\s*:\s*/i, '').trim();
 
-  const intent = {}; // cross-screen requests: { openApp: 3 } for Candidatures, { offerQuery: 'Acme' } for Offres
+  // « annonce de N jours » (red beyond 21 days, only when the age comes from a publication date) or « vue le 2 déc. »
+  // (neutral, whatever the age). An unknown, malformed or future date gives no badge. Shared by Offres and the home.
+  const AGE_RED_DAYS = 21;
+  function ageBadge(app) {
+    const p = app && app.posted;
+    if (!p || typeof p !== 'object' || !isoDay(p.on)) return '';
+    if (p.basis === 'vue') return `<span class="badge age-badge">vue le ${esc(fmtDay(p.on))}</span>`;
+    if (p.basis !== 'publiee') return '';
+    const n = daysBetween(p.on, today());
+    if (!Number.isFinite(n) || n < 0) return '';
+    const label = n === 0 ? 'annonce du jour' : `annonce de ${n} ${n === 1 ? 'jour' : 'jours'}`;
+    return `<span class="badge age-badge${n > AGE_RED_DAYS ? ' badge-late' : ''}">${label}</span>`;
+  }
+
+  // ---- the pieces of an application row and of its sheet (Offres rows, the sheet): CV mark, dossier badge, pending badges ----
+  const pendingFor = (state, num) => state.pending.filter((p) => p.ref === num && (p.state === 'pending' || p.state === 'rejected'));
+
+  const REQ_LABEL = {
+    note: 'note', why: 'pourquoi cette entreprise', retouche: 'retouche', valider: 'validation pour envoi', devalider: 'annulation de la validation',
+    contacte: 'contact effectué', preparer: 'préparation du dossier', relance: 'relance',
+  };
+  function pendingHtml(list) {
+    const { esc } = CapUI;
+    return list.map((p) => {
+      const what = p.type === 'status' ? `statut → ${statusLabel(p.to_status)}` : REQ_LABEL[p.type] || 'note';
+      if (p.state === 'rejected') return `<span class="badge badge-warn" title="${esc(p.reason || '')}">Demande refusée (${esc(what)})${p.reason ? ` : ${esc(p.reason)}` : ''}</span>`;
+      return `<span class="badge badge-pending"><i class="pulse" aria-hidden="true"></i>En attente de synchronisation <span class="badge-sub">(${esc(what)})</span></span>`;
+    }).join('');
+  }
+
+  // The CV is shown as its page images (/_blob/<asset id>, PNG): the frame refuses PDF links, downloads, <object>,
+  // <embed> and window.open, so cv_url (the PDF) is never linked. Only exact /_blob/<id> strings, at most 6 pages.
+  const CV_MAX_PAGES = 6;
+  const blobPages = (list) => (Array.isArray(list) ? list.map((v) => blobHref(v)).filter(Boolean).slice(0, CV_MAX_PAGES) : []);
+  const cvPages = (a) => blobPages(a.cv_pages);
+  const cvMark = (a) => (cvPages(a).length ? '<span class="cv-mark" title="CV disponible">CV</span>' : '');
+
+  // ---- the prepared dossier (apps[i].dossier, untrusted): only the expected shapes are kept ----
+  const DOSSIER_STATES = { pret: ['Prête', 'badge-good'], a_verifier: ['À vérifier', 'badge-warn'], a_refaire: ['Retouche demandée', 'badge-pending'] };
+  const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const txt = (v) => (typeof v === 'string' ? v.trim() : '');
+  const texts = (v) => (Array.isArray(v) ? v.map(txt).filter(Boolean) : []);
+  const pairs = (v, k1, k2) => (Array.isArray(v) ? v.filter(isObj).map((x) => [txt(x[k1]), txt(x[k2])]).filter(([x]) => x) : []);
+  // An ISO date string (validated_at, a request's created_at), else null.
+  const isoStamp = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}(?:T[\d:.]+(?:Z|[+-]\d{2}:\d{2})?)?$/.test(v) && !Number.isNaN(Date.parse(v)) ? v : null);
+  const parisDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris' });
+  function dossierOf(a) {
+    const d = a && a.dossier;
+    if (!isObj(d) || !Object.hasOwn(DOSSIER_STATES, d.state)) return null;
+    const s = isObj(d.strategy) ? d.strategy : null;
+    return {
+      state: d.state,
+      letter_state: d.letter_state, has_why: d.has_why === true,
+      why_draft: typeof d.why_draft === 'string' && d.why_draft.trim() !== '' ? d.why_draft : null,
+      retouche_pending: d.retouche_pending === true,
+      prepared_at: isoStamp(d.prepared_at),
+      validated_at: d.state === 'pret' ? isoStamp(d.validated_at) : null,
+      message: txt(d.message),
+      check_reasons: d.state === 'a_verifier' ? texts(d.check_reasons) : [],
+      strategy: s && {
+        titre_cv: txt(s.titre_cv), angle: txt(s.angle), lettre_angle: txt(s.lettre_angle),
+        preuves: pairs(s.preuves, 'texte', 'source'), repris: texts(s.mots_cles_repris),
+        ecartes: pairs(s.mots_cles_ecartes, 'mot', 'raison'), ecarts: pairs(s.ecarts, 'exigence', 'traitement'),
+      },
+      answers: Array.isArray(d.answers) ? d.answers.filter(isObj).map((x) => ({ q: txt(x.q), a: txt(x.a), a_short: txt(x.a_short), origin: x.origin === 'annonce' ? 'annonce' : null })).filter((x) => x.q && x.a) : [],
+      source_choice: txt(d.source_choice),
+      letter_text: typeof d.letter_text === 'string' && d.letter_text.trim() !== '' ? d.letter_text : null,
+      letter_url: blobHref(d.letter_url), letter_pages: blobPages(d.letter_pages), letter_stale: d.letter_stale === true,
+    };
+  }
+
+  // ---- the recruiter contact (apps[i].dossier.contact, untrusted): same host rule as the export (Task 1) ----
+  const LINKEDIN_HOSTS = new Set(['www.linkedin.com', 'linkedin.com', 'fr.linkedin.com']);
+  function linkedInUrl(u) {
+    if (typeof u !== 'string' || /\p{Cc}/u.test(u) || u !== u.trim()) return null;
+    let url;
+    try { url = new URL(u); } catch { return null; }
+    if (url.protocol !== 'https:' || !LINKEDIN_HOSTS.has(url.hostname)) return null;
+    return url.port === '' && url.username === '' && url.password === '' ? url : null;
+  }
+  function isLinkedInProfileUrl(u) { const url = linkedInUrl(u); return url !== null && /^\/in\/[^/]+\/?$/.test(url.pathname); }
+  function isLinkedInSearchUrl(u) { const url = linkedInUrl(u); return url !== null && url.pathname === '/search/results/people/' && (url.searchParams.get('keywords') ?? '') !== ''; }
+  // The contact of an application, with only what may be shown: links only when they pass the LinkedIn rule (and safeHref).
+  function contactOf(a) {
+    const c = a && isObj(a.dossier) ? a.dossier.contact : null;
+    if (!isObj(c)) return null;
+    const s = (v) => (typeof v === 'string' ? v.trim() : '');
+    return {
+      name: s(c.name), title: s(c.title),
+      profile_href: isLinkedInProfileUrl(c.profile_url) ? safeHref(c.profile_url) : null,
+      search_href: isLinkedInSearchUrl(c.search_url) ? safeHref(c.search_url) : null,
+      source_url: s(c.source_url), found_at: isoStamp(c.found_at), contacted_at: isoStamp(c.contacted_at),
+      note: typeof c.note === 'string' ? c.note : '', message: typeof c.message === 'string' ? c.message : '',
+    };
+  }
+
+  // « Valider pour envoi »: the latest pending valider / devalider request of the row (this page's own included) decides,
+  // else the snapshot's validated_at. {on, at}: at is the ISO date of the validation (or of its pending request).
+  function validationOf(num, d) {
+    const p = globalThis.CapData && CapData.pendingValidation ? CapData.pendingValidation(num) : null;
+    if (p) return p.type === 'valider' ? { on: true, at: isoStamp(p.at) } : { on: false, at: null };
+    return { on: !!d.validated_at, at: d.validated_at };
+  }
+  // The status the row will have once the pending requests are applied, else its snapshot status.
+  const expectedOf = (a) => (globalThis.CapData && CapData.expectedStatus && CapData.expectedStatus(a.num)) || a.status;
+  // The dossier badge; a ready dossier the candidate validated, of an application still Evaluated, says « Validée ».
+  function dossierBadge(d, a) {
+    if (!d) return '';
+    const [label, cls] = d.state === 'pret' && a && expectedOf(a) === 'Evaluated' && validationOf(a.num, d).on ? ['Validée', 'badge-good'] : DOSSIER_STATES[d.state];
+    return `<span class="badge ${cls} dossier-badge">${esc(label)}</span>`;
+  }
+
+  const rowParts = { contactOf, cvMark, dossierOf, dossierBadge, pendingFor, pendingHtml, validationOf, expectedOf, cvPages, isObj, txt, parisDay };
+
+  const intent = {}; // cross-screen requests: { openApp: 3 } for Offres (opens the sheet), { offerQuery: 'Acme' } for Offres
 
   globalThis.CapUI = {
-    esc, safeHref, blobHref, hostOf, fold, countUp, toast, dialog, closeDialog, trapTab, gate, rebuild, reduced, emptyBlock, outlookNote, incompleteNote, INCOMPLETE,
-    STATUSES, statusLabel, tone, isSent, figures, SENT, REPLIED, INTERVIEWED, OFFERED, CLOSED,
-    today, parisHour, isoDay, addDays, daysBetween, week, fmtDay, fmtLong, fmtWeekday, fmtStamp, fmtNum, fmtPct, plural,
-    ICON, cleanBullet, intent, downloads, canDownload, downloadAsset, pdfName, copyText, COPY_FAILED,
+    esc, safeHref, blobHref, hostOf, fold, companyLabel, toast, dialog, closeDialog, trapTab, gate, rebuild, reduced, emptyBlock, outlookNote, incompleteNote, INCOMPLETE,
+    STATUSES, statusLabel, tone, SENT, CLOSED,
+    today, parisHour, isoDay, addDays, daysBetween, fmtDay, fmtLong, fmtStamp, fmtNum, plural,
+    ICON, cleanBullet, ageBadge, rowParts, intent, downloads, canDownload, downloadAsset, pdfName, copyText, COPY_FAILED, plainText, isLinkedInProfileUrl, isLinkedInSearchUrl,
   };
 })();

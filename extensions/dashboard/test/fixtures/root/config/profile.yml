@@ -1,3 +1,19 @@
 candidate:
   full_name: "Camille Test"
   email: "camille@example.com"
+  phone: "06 12 34 56 78"
+  location: "Lyon"
+  linkedin: "linkedin.com/in/camille-test"
+  years_of_experience: 8
+
+cover_letter:
+  notice_period_days: 30
+
+form_kit:
+  driving_licence: "Permis B"
+  languages:
+    - { name: "Allemand", level: "Courant (C1)" }
+    - { name: "Anglais", level: "Bilingue" }
+  consents: { data_processing: "Oui", job_offers_email: "Non" }
+  salary_digits: "42000"
+  salary_sentence: "Autour de 42 k€ brut annuel, selon le périmètre."

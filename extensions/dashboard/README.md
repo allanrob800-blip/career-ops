@@ -1,6 +1,6 @@
 # Cap : tableau de bord de recherche d'emploi
 
-Cap est une page (artefact claude.ai) qui montre les données de career-ops sur téléphone et sur ordinateur : accueil, offres, candidatures, planning, messages Outlook, analytique et réglages. Elle lit une base de l'artefact que Claude remplit au début de chaque session career-ops, et elle lit Outlook en direct, en lecture seule, par le connecteur Microsoft 365.
+Cap est une page (artefact claude.ai) qui montre les données de career-ops sur téléphone et sur ordinateur : accueil (ce qu'il y a à faire aujourd'hui), offres (une liste, avec la fiche de chaque offre : décision, documents, kit de copier-coller, recruteur, suivi) et messages Outlook. Elle lit une base de l'artefact que Claude remplit au début de chaque session career-ops, et elle lit Outlook en direct, en lecture seule, par le connecteur Microsoft 365.
 
 La page n'écrit jamais dans le tracker. Un changement de statut ou une note saisis sur la page deviennent une **demande** (`requests/<id>`), que Claude applique à la session suivante par `set-status.mjs`, le seul chemin d'écriture du tracker.
 
@@ -23,11 +23,14 @@ Claude fait les deux étapes dans cet ordre. Un seul `db_write` à la fois, et 2
 3. Lancer :
    `node extensions/dashboard/apply-requests.mjs --in <fichier>`
    Le script prend les demandes dont `state` vaut exactement `"pending"`, dans l'ordre de `created_at` puis de l'id. Une demande de statut porte `from_status`, le statut que la page voyait : le script le passe à `set-status.mjs --expect-status`, qui refuse si la ligne a changé depuis. La date de l'événement (`--on`) est le jour de `created_at` à Paris.
-   Six types de demande :
+   Neuf types de demande :
    - `status` et `note` passent par `set-status.mjs`, seul à écrire dans le tracker ;
    - `why` (réponse à « Pourquoi cette entreprise ? ») et `retouche` (correction demandée sur un dossier) n'écrivent que dans `{DATA_ROOT}/data/dossiers.json`, jamais dans le tracker. Forme : `{type, ref, text, created_at, state: "pending"}`, où `ref` est le n° du tracker. `why` remplit `letter.why` (et `letter.why_at` = `created_at`) ; `retouche` ajoute `{text, at, done_at: null}` aux retouches et repasse le dossier en `a_refaire`. Le texte est refusé s'il est vide, dépasse 500 caractères ou contient un caractère de contrôle (retour à la ligne compris) ; les espaces multiples sont réduits à un. Une candidature sans dossier donne le refus `no dossier for this application`.
    - `valider` (« Valider pour envoi ») et `devalider` (« Annuler la validation ») n'écrivent eux aussi que dans `data/dossiers.json`. Forme : `{type, ref, created_at, state: "pending"}`, sans texte ; `valider` porte en plus `prepared_at`, celui du dossier affiché sur la page. `valider` met `validated_at` = `created_at`, seulement sur un dossier `pret` (sinon le refus `dossier not ready`) dont `prepared_at` est encore celui-là (sinon le refus `dossier changed since you looked at it`) ; un dossier déjà validé garde sa première date. `devalider` remet `validated_at` à `null`. « postule » traite ensuite uniquement les dossiers validés, sans question (`extensions/agents/README.md` › « postule »).
-   Toutes les demandes `why`, `retouche`, `valider` et `devalider` d'un passage modifient le même registre, écrit une seule fois à la fin.
+   - `contacte` (« J'ai contacté ») écrit `contact.contacted_at` = `created_at` dans `data/dossiers.json` ; une seconde demande garde la première date. Refus `no contact for this dossier` sans contact, `no dossier for this application` sans dossier.
+   - `preparer` (« Préparer le dossier ») écrit `{requested_at}` dans `data/prep-requests.json` (une seconde demande garde la première date) ; `select-for-prep.mjs` prépare alors la ligne en premier, hors du seuil de note mais sous le plafond du jour. Refusée si la ligne n'est pas `Evaluated`, si un dossier est déjà `pret` ou `a_verifier`, ou si la routine l'écarterait de toute façon (pas de note, pas de rapport, légitimité Suspicious, annonce non confirmée chez l'employeur).
+   - `relance` (« J'ai relancé ») ajoute une ligne à `data/follow-ups.md` (une seule par ligne du tracker et par jour de Paris), seulement pour une ligne envoyée (`Applied`, `Responded`, `Assessment`, `Interview`, sinon le refus `not sent yet`). Un `follow-ups.md` illisible refuse les demandes `relance` du passage ; les autres s'appliquent.
+   Toutes les demandes `why`, `retouche`, `valider`, `devalider` et `contacte` d'un passage modifient le même registre, écrit une seule fois à la fin ; `preparer` et `relance` ont de même leur fichier, écrit une fois. Chaque passage (hors `--dry-run`) retire aussi le contact recruteur des dossiers dont la ligne est `Rejected`, `Discarded` ou `SKIP`.
 4. Il affiche `{"ops": […], "batches": [[…], …], "results": […]}`. Envoyer chaque élément de `batches` dans un `db_write {slug, ops: <batch>}`, dans l'ordre, en attendant 2 secondes entre deux appels. Chaque op est un `merge` des seuls champs de résultat (`state`, `reason`, `applied_at`, `from_status_seen`) avec `ifVersion` : le corps de la demande reste intact, et la page affiche le refus sur la ligne.
 5. Si un `db_write` est refusé pour une version (la demande a changé entre-temps), relire avec `db_query` et recommencer cette étape ; une demande déjà appliquée est idempotente côté tracker.
 
@@ -48,6 +51,27 @@ Outre le tracker et ses fichiers voisins, `export.mjs` lit sous la racine des do
 Si la synchronisation s'arrête en route, la génération précédente reste entière dans la base, et la page continue de l'afficher. Si la base ne contient qu'une `snapshot/meta` dont les parties manquent, la page l'indique (« Synchronisation incomplète — les données seront rétablies à la prochaine session ») : refaire l'étape 2.
 
 `node extensions/dashboard/export.mjs` sans option affiche `{"docs": […]}` ; `--summary` donne la taille de chaque document.
+
+## Contenu de l'instantané (champs ajoutés)
+
+- `snapshot/meta.kit` : `[{key, label, value}]`, les informations que la candidate retape dans les formulaires, lues **uniquement** dans `config/profile.yml` (jamais dans `cv.md`) : `first_name`, `last_name`, `email`, `phone`, `phone_intl` (numéro français à 10 chiffres seulement), `city`, `linkedin`, `driving_licence`, une entrée `language` par langue, `years_experience`, `notice`, `consent_data`, `consent_offers`, `salary_digits`, `salary_sentence`. Un champ absent n'apparaît pas ; un profil illisible donne `[]`. Chaque valeur tient sur une ligne, 300 caractères au plus.
+- `apps[i]` : `posted` (`{on, basis: 'publiee'|'vue', days}` ou `null` : date de publication de `scan-history.tsv` ou de `pipeline.md`, sinon date de la ligne du tracker), `ats` (famille d'ATS déduite de l'hôte de l'URL), `via` (cellule Via du tracker, 200 caractères au plus), `location` (cellule Location du tracker si elle existe, sinon la colonne `location` de `scan-history.tsv`, sur une ligne, 120 caractères au plus), `salary` (en-tête facultatif `**Rémunération:**` du rapport, 200 caractères au plus) et `prep_requested_at` (`data/prep-requests.json`).
+- `apps[i].dossier` : `answers[].a_short`, `answers[].origin`, `letter_text`, `source_choice` et `contact` (validé par `validateContact`, `null` s'il est invalide ou si la ligne est Rejected, Discarded ou SKIP). Bornes dures, avec un « … » final : `a_short` 600, `letter_text` 6000, `contact.note` 600, `contact.message` 1500, `source_choice` 120, `contact.name` et `contact.title` 120. Les URL du contact (`profile_url`, `search_url`, `source_url`) tiennent en 500 caractères : une URL plus longue devient `null`, jamais coupée (une URL coupée serait un mauvais lien).
+
+### Bloc `form_kit` de `config/profile.yml`
+
+```yaml
+form_kit:
+  driving_licence: "Permis B"
+  languages:
+    - { name: "Allemand", level: "Courant (C1)" }
+  notice: "1 mois"            # absent : « {cover_letter.notice_period_days} jours »
+  consents: { data_processing: "Oui", job_offers_email: "Non" }
+  salary_digits: "42000"
+  salary_sentence: "…"
+```
+
+`export.mjs` lit aussi `data/prep-requests.json` (`{schema: 1, items: {"<n° tracker>": {requested_at}}}`) ; absent ou invalide, il ne donne aucune demande.
 
 ## CV des candidatures
 

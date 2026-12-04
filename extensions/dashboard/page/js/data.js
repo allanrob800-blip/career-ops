@@ -300,21 +300,43 @@
     return getDb().then((d) => writeRequest(d, { type: 'devalider', ref, created_at: stamp(), state: 'pending' }));
   }
 
-  // The latest still-pending valider / devalider request of a row, this page's own included: 'valider' (with its
-  // created_at), 'devalider', or null when nothing is asked.
-  function pendingValidation(ref) {
+  // « J'ai contacté » (contacte), « Préparer le dossier » (preparer), « J'ai relancé » (relance): no text, only the ref.
+  // Claude refuses the ones that cannot apply (no contact, a row not sent) and says why in the request.
+  const noTextRequest = (type) => (ref) => {
+    try { checkRef(ref); } catch (e) { return Promise.reject(e); }
+    return getDb().then((d) => writeRequest(d, { type, ref, created_at: stamp(), state: 'pending' }));
+  };
+  const requestContacted = noTextRequest('contacte');
+  const requestPrepare = noTextRequest('preparer');
+  const requestRelance = noTextRequest('relance');
+
+  // The latest still-pending request of a row among the given types, this page's own included: {at, type}, or null.
+  function latestPending(ref, types) {
     let best = null;
     const seen = new Set();
     const consider = (id, b) => {
       if (seen.has(id)) return;
       seen.add(id);
-      if (!isObj(b) || b.state !== 'pending' || (b.type !== 'valider' && b.type !== 'devalider') || b.ref !== ref) return;
+      if (!isObj(b) || b.state !== 'pending' || !types.includes(b.type) || b.ref !== ref) return;
       const t = str(b.created_at) || '';
       if (!best || t > best.at || (t === best.at && id > best.id)) best = { at: t, id, type: b.type };
     };
     for (const [id, b] of reqDocs) consider(id, b);
     for (const [id, b] of ownReqs) consider(id, b);
+    return best;
+  }
+
+  // The latest still-pending valider / devalider request of a row: 'valider' (with its created_at), 'devalider',
+  // or null when nothing is asked.
+  function pendingValidation(ref) {
+    const best = latestPending(ref, ['valider', 'devalider']);
     return best ? { type: best.type, at: best.at } : null;
+  }
+
+  // The latest still-pending request of this type for a row ({at}: its created_at), or null.
+  function pendingOf(ref, type) {
+    const best = typeof type === 'string' ? latestPending(ref, [type]) : null;
+    return best ? { at: best.at } : null;
   }
 
   function savePrefs(partial) {
@@ -380,5 +402,5 @@
   }
 
   globalThis.CapData = { start, stop, getState: currentState, requestStatus, requestNote, requestWhy, requestRetouche,
-    requestValidate, requestUnvalidate, pendingValidation, expectedStatus, savePrefs, markHandled, handledIds, encodeSeg, STATUSES };
+    requestValidate, requestUnvalidate, requestContacted, requestPrepare, requestRelance, pendingValidation, pendingOf, expectedStatus, savePrefs, markHandled, handledIds, encodeSeg, STATUSES };
 })();

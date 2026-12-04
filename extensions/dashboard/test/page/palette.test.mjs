@@ -1,4 +1,4 @@
-// Task 9: ⌘K palette, Réglages, accent themes, opening animation, « Plus » sheet focus trap.
+// ⌘K palette, stored accent themes, opening animation. Three screens: À faire, Offres, Messages.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, launchBrowser, openPage } from './harness.mjs';
@@ -39,7 +39,7 @@ const activeId = (p) => p.page.evaluate(() => document.activeElement && document
 const prefsDoc = (p) => p.page.evaluate(() => window.__fake.db.docs['settings/prefs']);
 const acc = (p) => p.page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--acc').trim());
 
-test('Control+K then « acme »: first result is Acme; Enter opens its sheet in Candidatures', async () => {
+test('Control+K then « acme »: first result is Acme; Enter opens its sheet in Offres', async () => {
   const p = await open();
   try {
     await go(p, 'accueil');
@@ -60,7 +60,7 @@ test('Control+K then « acme »: first result is Acme; Enter opens its sheet in 
     assert.equal(await first.getAttribute('aria-selected'), 'true');
     assert.equal(await input.getAttribute('aria-activedescendant'), await first.getAttribute('id'));
     await p.page.keyboard.press('Enter');
-    await p.page.waitForFunction(() => location.hash === '#candidatures');
+    await p.page.waitForFunction(() => location.hash === '#offres');
     const dlg = p.page.locator('#app-detail[role=dialog]');
     await dlg.waitFor();
     assert.match(await dlg.locator('.dlg-title').innerText(), /^Acme$/);
@@ -128,17 +128,19 @@ test('Escape closes the palette and gives the focus back (desktop search button,
   } finally { await m.close(); }
 });
 
-test('search ignores accents and case, covers companies, roles, offers and the seven screens', async () => {
+test('search ignores accents and case, covers companies, roles, offers and the three screens', async () => {
   const p = await open();
   try {
     await go(p, 'accueil');
     await p.page.keyboard.press('Control+K');
     await palette(p).waitFor();
-    // no query: the seven screens
-    assert.deepEqual((await optionTexts(p)).map((t) => t.replace(/ Page$/, '')), ['Accueil', 'Offres', 'Candidatures', 'Planning', 'Messages', 'Analytique', 'Réglages']);
+    // no query: the three screens
+    assert.deepEqual((await optionTexts(p)).map((t) => t.replace(/ Page$/, '')), ['À faire', 'Offres', 'Messages']);
     const input = p.page.locator('#pal-input');
-    await input.fill('REGLAGES');
-    assert.match((await optionTexts(p))[0], /^Réglages/);
+    await input.fill('MESSAGES');
+    assert.match((await optionTexts(p))[0], /^Messages/);
+    await input.fill('reglages'); // a deleted screen is no longer found
+    assert.equal((await optionTexts(p)).filter((t) => /Page$/.test(t)).length, 0);
     await input.fill('ECHO sys');
     assert.match((await optionTexts(p))[0], /^Echo Systems/);
     await input.fill('data lead'); // a role
@@ -164,9 +166,9 @@ test('search ignores accents and case, covers companies, roles, offers and the s
     // a screen name navigates
     await p.page.keyboard.press('Control+K');
     await palette(p).waitFor();
-    await p.page.locator('#pal-input').fill('analy');
+    await p.page.locator('#pal-input').fill('messa');
     await p.page.keyboard.press('Enter');
-    await p.page.waitForFunction(() => location.hash === '#analytique');
+    await p.page.waitForFunction(() => location.hash === '#messages');
     assert.equal(await palette(p).isVisible(), false);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
@@ -176,7 +178,7 @@ test('keyboard: arrows move the active option and wrap, Tab stays inside, click 
   const p = await open();
   try {
     await go(p, 'accueil');
-    await p.page.waitForFunction(() => document.querySelector('[data-count=messages]')); // Outlook delivered
+    await p.page.waitForFunction(() => document.querySelector('#interviews')); // Outlook delivered
     const requests = [];
     p.page.on('request', (r) => requests.push(r.url()));
     const calls = await p.page.evaluate(() => window.__calls.length);
@@ -191,7 +193,7 @@ test('keyboard: arrows move the active option and wrap, Tab stays inside, click 
     assert.deepEqual(await selected(), ['pal-opt-1']);
     await p.page.keyboard.press('ArrowUp');
     await p.page.keyboard.press('ArrowUp'); // wraps to the last
-    assert.equal(await active(), 'pal-opt-6');
+    assert.equal(await active(), 'pal-opt-2');
     await p.page.keyboard.press('ArrowDown'); // wraps to the first
     assert.equal(await active(), 'pal-opt-0');
     assert.equal(await activeId(p), 'pal-input'); // focus never leaves the field while navigating
@@ -206,7 +208,7 @@ test('keyboard: arrows move the active option and wrap, Tab stays inside, click 
     await input.fill('fox');
     await input.fill('foxtrot head');
     await options(p).first().click();
-    await p.page.waitForFunction(() => location.hash === '#candidatures');
+    await p.page.waitForFunction(() => location.hash === '#offres');
     assert.match(await p.page.locator('#app-detail .dlg-title').innerText(), /^Foxtrot$/);
     assert.deepEqual(requests, []);
     assert.equal(await p.page.evaluate(() => window.__calls.length), calls, 'no db / mcp call while searching');
@@ -235,8 +237,10 @@ test('hostile names stay text in the results: no element, no dialog', async () =
 test('typing in a dialog field never opens the palette; the shortcut does, and Escape returns to the field', async () => {
   const p = await open();
   try {
-    await go(p, 'candidatures');
-    await p.page.locator('#app-list [data-num="3"] .row-open').click();
+    await go(p, 'offres', 'offres');
+    await p.page.evaluate(() => CapApp.openApp(3));
+    await p.page.locator('#app-detail').waitFor();
+    await p.page.evaluate(() => { const d = document.querySelector('#app-detail .suivi-other'); if (d) d.open = true; }); // the note form sits under « Autre changement »
     const note = p.page.locator('#detail-note');
     await note.click();
     await p.page.keyboard.type('ok k K /');
@@ -256,102 +260,16 @@ test('typing in a dialog field never opens the palette; the shortcut does, and E
   } finally { await p.close(); }
 });
 
-test('Réglages: choosing « Bleu » changes --acc everywhere and writes settings/prefs', async () => {
-  const p = await open();
-  try {
-    await go(p, 'reglages');
-    assert.equal(await acc(p), 'rgb(255, 90, 78)'); // corail by default
-    const radios = p.page.locator(`${body('reglages')} input[name=accent]`);
-    assert.deepEqual(await radios.evaluateAll((els) => els.map((e) => e.value)), ['corail', 'vert-eau', 'violet', 'bleu', 'ambre']);
-    assert.equal(await p.page.locator('input[name=accent]:checked').getAttribute('value'), 'corail');
-    await p.page.locator('input[name=accent][value=bleu]').check();
-    await p.page.waitForFunction(() => getComputedStyle(document.documentElement).getPropertyValue('--acc').trim() === 'rgb(47, 107, 255)');
-    assert.equal(await p.page.evaluate(() => document.documentElement.dataset.accent), 'bleu');
-    await p.page.waitForFunction(() => window.__fake.db.docs['settings/prefs']?.accent === 'bleu');
-    assert.deepEqual(await prefsDoc(p), { weekly_goal: 3, accent: 'bleu', reduced_motion: false });
-    assert.equal(await p.page.locator('input[name=accent]:checked').getAttribute('value'), 'bleu');
-    // the accent reaches other screens
-    await go(p, 'accueil');
-    assert.equal(await p.page.evaluate(() => getComputedStyle(document.querySelector('.week-big')).getPropertyValue('--acc').trim()), 'rgb(47, 107, 255)');
-    assert.deepEqual(p.errors, []);
-  } finally { await p.close(); }
-});
-
-test('Réglages: weekly goal 1 to 10, reduced motion switch, sync date and the « prochaine session » line', async () => {
-  const p = await open({ reducedMotion: false });
-  try {
-    await go(p, 'reglages');
-    const value = () => p.page.locator('#goal-value').innerText().then((s) => s.trim());
-    assert.equal(await value(), '3');
-    await p.page.locator('#goal-plus').click();
-    assert.equal(await value(), '4');
-    await p.page.waitForFunction(() => window.__fake.db.docs['settings/prefs']?.weekly_goal === 4);
-    for (let i = 0; i < 8; i++) if (await p.page.locator('#goal-plus').isEnabled()) await p.page.locator('#goal-plus').click();
-    assert.equal(await value(), '10');
-    assert.equal(await p.page.locator('#goal-plus').isDisabled(), true);
-    for (let i = 0; i < 12; i++) if (await p.page.locator('#goal-minus').isEnabled()) await p.page.locator('#goal-minus').click();
-    assert.equal(await value(), '1');
-    assert.equal(await p.page.locator('#goal-minus').isDisabled(), true);
-    await p.page.waitForFunction(() => window.__fake.db.docs['settings/prefs']?.weekly_goal === 1);
-    // the home ring follows
-    await go(p, 'accueil');
-    await p.page.waitForFunction(() => /sur 1$/.test(document.getElementById('goal-count')?.textContent.replace(/\s+/g, ' ').trim() || ''));
-    await go(p, 'reglages');
-    const sw = p.page.locator('#motion-switch');
-    assert.equal(await sw.getAttribute('role'), 'switch');
-    assert.equal(await sw.getAttribute('aria-checked'), 'false');
-    await sw.click();
-    await p.page.waitForFunction(() => document.documentElement.dataset.motion === 'reduce');
-    assert.equal(await sw.getAttribute('aria-checked'), 'true');
-    await p.page.waitForFunction(() => window.__fake.db.docs['settings/prefs']?.reduced_motion === true);
-    assert.deepEqual(await prefsDoc(p), { weekly_goal: 1, accent: 'corail', reduced_motion: true });
-    await p.page.waitForTimeout(100);
-    assert.equal(await p.page.evaluate(() => document.getAnimations().length), 0);
-    const text = await p.page.locator(body('reglages')).innerText();
-    assert.match(text, /Dernière synchronisation/);
-    assert.match(await p.page.locator('#sync-date').innerText(), /\d{1,2} [a-zéû]+\.? à \d{2}:\d{2}/);
-    assert.match(await p.page.locator('#apply-note').innerText(), /Claude.*prochaine session/);
-    assert.deepEqual(p.errors, []);
-  } finally { await p.close(); }
-});
-
-test('Réglages works on an empty database and says no sync happened yet', async () => {
-  const p = await open({ docs: {} });
-  try {
-    await go(p, 'reglages');
-    assert.match(await p.page.locator('#sync-date').innerText(), /Pas encore de synchronisation/);
-    await p.page.locator('input[name=accent][value=violet]').check();
-    await p.page.waitForFunction(() => window.__fake.db.docs['settings/prefs']?.accent === 'violet');
-    assert.deepEqual(await prefsDoc(p), { weekly_goal: 3, accent: 'violet', reduced_motion: false });
-    assert.deepEqual(p.errors, []);
-  } finally { await p.close(); }
-});
-
-test('a failed preference write puts the previous value back and says so', async () => {
-  const p = await open();
-  try {
-    await go(p, 'reglages');
-    await p.page.evaluate(() => { CapData.savePrefs = () => Promise.reject(new Error('refus')); });
-    await p.page.locator('input[name=accent][value=ambre]').click(); // not check(): the radio goes back at once
-    await p.page.locator('.toast-error').waitFor();
-    assert.match(await p.page.locator('.toast-error').innerText(), /n'a pas pu être enregistré/);
-    assert.equal(await p.page.locator('input[name=accent]:checked').getAttribute('value'), 'corail');
-    assert.notEqual(await p.page.evaluate(() => document.documentElement.dataset.accent), 'ambre');
-    assert.equal(await prefsDoc(p), undefined);
-  } finally { await p.close(); }
-});
-
 for (const stored of ['ocean', '"><img src=x onerror=alert(1)>', 'bleu violet']) {
   test(`stored accent ${JSON.stringify(stored)} falls back to corail and never reaches the markup`, async () => {
     const docs = { ...DOCS, 'settings/prefs': { weekly_goal: 3, accent: stored, reduced_motion: false } };
     const p = await open({ docs });
     try {
-      await go(p, 'reglages');
+      await go(p, 'accueil');
       await p.page.waitForFunction(() => window.CapApp.state()?.prefs.accent != null && window.CapApp.state().status === 'ok');
       assert.equal(await acc(p), 'rgb(255, 90, 78)');
       const a = await p.page.evaluate(() => document.documentElement.dataset.accent);
       assert.ok(a === undefined || a === 'corail', `data-accent=${a}`);
-      assert.equal(await p.page.locator('input[name=accent]:checked').getAttribute('value'), 'corail');
       const leak = await p.page.evaluate((v) => [...document.querySelectorAll('*')].filter((el) => [...el.attributes].some((at) => at.value.includes(v))).length, stored);
       assert.equal(leak, 0, 'stored value found in an attribute');
       assert.equal(await p.page.locator('img[src=x]').count(), 0);
@@ -407,8 +325,7 @@ test('opening: one circular clip-path reveal with a blur lift, under 900 ms, onc
     assert.equal(await p.page.evaluate(() => getComputedStyle(document.getElementById('stage')).clipPath), 'none');
     assert.equal(await p.page.evaluate(() => getComputedStyle(document.getElementById('main')).filter), 'none');
     // not replayed by navigation or by a preference change
-    await go(p, 'reglages');
-    await p.page.locator('input[name=accent][value=bleu]').check();
+    await p.page.evaluate(() => CapApp.setPrefs({ accent: 'bleu' }));
     await go(p, 'offres', 'gate-empty');
     await p.page.waitForTimeout(150);
     assert.equal((await p.page.evaluate(() => window.__anims)).filter((a) => a.name === 'cap-reveal').length, 1);
@@ -423,7 +340,7 @@ test('opening with data: the home screen ends with no animation left running', a
     await p.page.waitForFunction(() => window.__anims.some((a) => a.name === 'cap-reveal'));
     await p.page.waitForFunction(() => !document.documentElement.classList.contains('cap-open') && !document.querySelector('.is-entering'));
     await p.page.waitForFunction(() => document.getAnimations().length === 0);
-    assert.ok(await p.page.locator('#goal-count').isVisible());
+    assert.ok(await p.page.locator('.home-greet').isVisible());
   } finally { await p.close(); }
 });
 
@@ -463,52 +380,18 @@ test('CSS failsafe: when app.js never runs, the page still shows itself after ab
   } finally { await p.close(); }
 });
 
-test('« Plus » sheet: modal dialog, Tab stays inside, Escape closes and returns to the button', async () => {
-  const p = await open({ device: 'iPhone 15 Pro Max' });
-  try {
-    await go(p, 'accueil');
-    const sheet = p.page.locator('#more-sheet');
-    assert.equal(await sheet.getAttribute('role'), 'dialog');
-    assert.equal(await sheet.getAttribute('aria-modal'), 'true');
-    await p.page.locator('#more-btn').click();
-    await sheet.waitFor();
-    const focused = () => p.page.evaluate(() => document.activeElement.textContent.trim());
-    assert.equal(await focused(), 'Planning');
-    const seen = [];
-    for (let i = 0; i < 4; i++) { await p.page.keyboard.press('Tab'); seen.push(await focused()); }
-    assert.deepEqual(seen, ['Analytique', 'Réglages', 'Planning', 'Analytique']);
-    await p.page.keyboard.press('Shift+Tab');
-    await p.page.keyboard.press('Shift+Tab');
-    assert.equal(await focused(), 'Réglages'); // wrapped backwards from the first item
-    await p.page.keyboard.press('Escape');
-    await sheet.waitFor({ state: 'hidden' });
-    assert.equal(await activeId(p), 'more-btn');
-    // the trap is released: Tab moves on in the page
-    await p.page.keyboard.press('Tab');
-    assert.notEqual(await activeId(p), 'more-btn');
-    assert.deepEqual(p.errors, []);
-  } finally { await p.close(); }
-});
 
-test('« Plus » sheet closes when the layout switches to desktop; Tab then reaches a visible control', async () => {
-  const p = await open({ device: { width: 800, height: 900 } });
+test('an agency offer (company unknown) reads « ? via X » in the palette', async () => {
+  const docs = structuredClone(DOCS);
+  for (const [k, v] of Object.entries(docs)) if (k.startsWith('snapshot/apps-')) for (const a of v.items) if (a.num === 3) Object.assign(a, { company: '?', via: 'Cabinet Nord' });
+  const p = await open({ docs });
   try {
     await go(p, 'accueil');
-    const sheet = p.page.locator('#more-sheet');
-    await p.page.locator('#more-btn').click();
-    await sheet.waitFor();
-    await p.page.setViewportSize({ width: 1200, height: 900 }); // e.g. an iPad rotating to landscape
-    await p.page.waitForFunction(() => document.getElementById('more-sheet').hidden === true);
-    assert.equal(await p.page.locator('#more-btn').getAttribute('aria-expanded'), 'false');
-    for (let i = 0; i < 4; i++) {
-      await p.page.keyboard.press('Tab');
-      const f = await p.page.evaluate(() => {
-        const a = document.activeElement;
-        return { tag: a.tagName, visible: !!a.getClientRects().length && getComputedStyle(a).visibility !== 'hidden' };
-      });
-      assert.notEqual(f.tag, 'BODY', `Tab ${i} left the focus on BODY`);
-      assert.ok(f.visible, `Tab ${i} focused an invisible element`);
-    }
+    await p.page.keyboard.press('Control+K');
+    await palette(p).waitFor();
+    await p.page.keyboard.type('cabinet');
+    await p.page.waitForFunction(() => /via Cabinet Nord/.test(document.querySelector('#pal-list [role=option]')?.textContent || ''));
+    assert.match((await optionTexts(p))[0], /^\? via Cabinet Nord/);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });

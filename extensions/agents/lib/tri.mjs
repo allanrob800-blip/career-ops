@@ -2,6 +2,7 @@
 // offer from its famille, commune and terrain_region. Pure functions; the CLI is ../tri.mjs.
 import { loadYaml } from '../../../lib/yaml-document.mjs';
 import { haversineKm } from './geo.mjs';
+import { cleanText } from './cap-offres.mjs';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -24,9 +25,12 @@ export function readTriRules(profileYaml) {
     familles,
     reference: { ville: str(ref.ville), lat: ref.lat, lon: ref.lon },
     rayon_km: b.rayon_km,
-    terrain: { region: str(t.region), accepte: t.accepte === true },
+    terrain: { region: cleanText(t.region, 60), accepte: t.accepte === true },
   };
 }
+
+/** True when famille is a family of the rules (so the tri reaches the location rows). */
+export const isKnownFamille = (famille, rules) => typeof famille === 'string' && famille !== 'autre' && rules.familles.some((f) => f.nom === famille);
 
 /** { verdict, raison } of a tri ({famille, metier, commune, terrain_region}) given the commune's coords (or null). */
 export function decide(tri, coords, rules) {
@@ -42,7 +46,7 @@ export function decide(tri, coords, rules) {
   const km = haversineKm(rules.reference, coords);
   if (km <= rules.rayon_km) return { verdict: 'garde', raison: null };
   if (terrainOk) return { verdict: 'garde', raison: null };
-  if (tri.terrain_region === 'inconnu') return { verdict: 'a_verifier', raison: `Poste de terrain : le secteur couvre-t-il ${rules.terrain.region} ?` };
+  if (tri.terrain_region === 'inconnu') return { verdict: 'a_verifier', raison: `Poste de terrain : le secteur couvre-t-il ${rules.terrain.region ?? 'ta région'} ?` };
   return { verdict: 'ecarte', raison: `Hors zone : ${commune}, ${Math.round(km)} km` };
 }
 

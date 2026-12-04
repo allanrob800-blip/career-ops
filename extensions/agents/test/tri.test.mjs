@@ -6,6 +6,8 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { readTriRules, decide, parisNoonIso } from '../lib/tri.mjs';
+import { runTri } from '../tri.mjs';
+import { haversineKm } from '../lib/geo.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const PROFILE = `cap_tri:
@@ -78,8 +80,13 @@ function setup({ profile = PROFILE, items = {} } = {}) {
   return root;
 }
 const tri = (o) => ({ famille: null, metier: null, commune: null, terrain_region: null, verdict: null, raison: null, at: null, par_candidat: null, ...o });
+const cleanEnv = (root) => {
+  const e = { ...process.env, CAREER_OPS_ROOT: root };
+  for (const k of ['CAREER_OPS_TRACKER', 'CAREER_OPS_DATA_DIR', 'CAREER_OPS_PROFILE']) delete e[k];
+  return e;
+};
 const run = (root, ...args) => {
-  const r = spawnSync('node', ['extensions/agents/tri.mjs', 'run', '--offline', ...args], { cwd: REPO, env: { ...process.env, CAREER_OPS_ROOT: root }, encoding: 'utf8' });
+  const r = spawnSync('node', ['extensions/agents/tri.mjs', 'run', '--offline', ...args], { cwd: REPO, env: cleanEnv(root), encoding: 'utf8' });
   return { code: r.status, out: r.stdout.trim() ? JSON.parse(r.stdout) : null, err: r.stderr };
 };
 const reg = (root) => JSON.parse(readFileSync(join(root, 'data', 'cap-offres.json'), 'utf8'));
@@ -132,5 +139,41 @@ test('CLI: invalid cap_tri exits 2, bad usage exits 1', () => {
     assert.equal(r.code, 2);
     assert.deepEqual(r.out, { error: 'cap_tri absent ou invalide dans config/profile.yml' });
     assert.equal(run(root, '--bogus').code, 1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('terrain inconnu without a terrain block asks about "ta région"; region is capped at 60', () => {
+  const bare = readTriRules(PROFILE.replace(/  terrain:.*\n/, ''));
+  assert.equal(bare.terrain.region, null);
+  assert.equal(decide(T({ terrain_region: 'inconnu' }), FAR, bare).raison, 'Poste de terrain : le secteur couvre-t-il ta région ?');
+  assert.equal(readTriRules(PROFILE.replace('Région X', 'R'.repeat(61))).terrain.region, null);
+});
+
+test('decide: distance exactly equal to rayon_km is garde', () => {
+  const km = haversineKm(rules.reference, FAR);
+  assert.equal(decide(T(), FAR, { ...rules, rayon_km: km }).verdict, 'garde');
+});
+
+test('CLI: a row decided by famille does not geocode', () => {
+  const root = setup({ items: { 1: { tri: tri({ famille: 'autre', metier: 'Autre', commune: 'Absente-Du-Cache' }) } } });
+  try {
+    const { out } = run(root, '--num', '1');
+    assert.deepEqual(out, { garde: [], a_verifier: [], ecarte: [1], sans_tri: [], geocodage_echec: false });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('runTri memoizes a failing geocode per commune and caches nothing', async () => {
+  const fam = { famille: 'Famille A', commune: 'Panne-Sur-Reseau', terrain_region: 'non' };
+  const root = setup({ items: { 1: { tri: tri(fam) }, 2: { tri: tri(fam) } } });
+  const cache = join(root, 'data', 'geocache.json');
+  const before = readFileSync(cache, 'utf8');
+  let calls = 0;
+  try {
+    const out = await runTri(root, { fetchJson: async () => { calls++; throw new Error('down'); } });
+    assert.equal(calls, 1);
+    assert.deepEqual(out.a_verifier, [1, 2]);
+    assert.equal(out.geocodage_echec, true);
+    assert.equal(reg(root).items['2'].tri.raison, 'Lieu à situer : Panne-Sur-Reseau');
+    assert.equal(readFileSync(cache, 'utf8'), before);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

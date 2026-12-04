@@ -10,8 +10,8 @@ import { resolveColumns, parseTrackerRow } from '../../tracker-parse.mjs';
 import { trackerStatusByNum } from '../../stats.mjs';
 import { isMainModule } from '../../lib/is-main-module.mjs';
 import { readCapOffres, writeCapOffres, itemOf, effectiveVerdict } from './lib/cap-offres.mjs';
-import { geocodeCommune } from './lib/geo.mjs';
-import { readTriRules, decide, parisNoonIso } from './lib/tri.mjs';
+import { geocodeCommune, normCommune } from './lib/geo.mjs';
+import { readTriRules, decide, isKnownFamille, parisNoonIso } from './lib/tri.mjs';
 
 const USAGE = 'Usage: node extensions/agents/tri.mjs run [--num N]... [--backfill] [--offline]';
 const read = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
@@ -43,14 +43,17 @@ export async function runTri(root, { nums = [], backfill = false, offline = fals
   const out = { garde: [], a_verifier: [], ecarte: [], sans_tri: [], geocodage_echec: false };
   const now = new Date().toISOString();
   const geoOpts = { root, offline, ...(fetchJson ? { fetchJson } : {}) };
+  const memo = new Map();
   for (const row of rows) {
     const item = itemOf(reg, row.num);
     if (!item.first_seen_at) item.first_seen_at = (backfill ? parisNoonIso(row.date) : null) ?? now;
     const t = item.tri;
     if (t.famille !== null || t.commune !== null) {
       let coords = null;
-      if (t.commune !== null) {
-        const g = await geocodeCommune(t.commune, geoOpts);
+      if (t.commune !== null && isKnownFamille(t.famille, rules)) {
+        const nk = normCommune(t.commune);
+        if (!memo.has(nk)) memo.set(nk, await geocodeCommune(t.commune, geoOpts));
+        const g = memo.get(nk);
         coords = g.coords;
         if (g.source === 'erreur') out.geocodage_echec = true;
       }

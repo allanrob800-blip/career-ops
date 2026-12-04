@@ -23,7 +23,11 @@ function hashTree(dir) {
   return h.digest('hex');
 }
 
-const run = (args = []) => execFileSync('node', ['extensions/dashboard/export.mjs', ...args], {
+// Every run is pinned to the fixture's date (unless the test passes its own --now): archiving and the 30-day window of
+// the triage discards would otherwise make the fixture expectations depend on the wall clock.
+const PIN = ['--now', '2026-11-27T10:00:00Z'];
+const pinned = (args) => (args.includes('--now') ? args : [...args, ...PIN]);
+const run = (args = []) => execFileSync('node', ['extensions/dashboard/export.mjs', ...pinned(args)], {
   cwd: REPO,
   env: { ...process.env, CAREER_OPS_ROOT: FIXTURE_ROOT, CAREER_OPS_TRACKER: '' },
 }).toString();
@@ -86,7 +90,7 @@ function withRoot(fn) {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 const appsAt = (root) => {
-  const out = execFileSync('node', ['extensions/dashboard/export.mjs'], {
+  const out = execFileSync('node', ['extensions/dashboard/export.mjs', ...PIN], {
     cwd: REPO, env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: '' },
   }).toString();
   const apps = JSON.parse(out).docs.filter((d) => d.path.startsWith('snapshot/apps-')).flatMap((d) => d.data.items);
@@ -136,7 +140,7 @@ test('export CLI: the fixture root links app 1 to its fictional CV asset', () =>
 
 // ---- Dossiers, strategy sheets, letters, proposals and follow-up texts (data/*.json, output/*-strategie.json) ----
 const exportAt = (root) => {
-  const r = spawnSync('node', ['extensions/dashboard/export.mjs'], {
+  const r = spawnSync('node', ['extensions/dashboard/export.mjs', ...PIN], {
     cwd: REPO, encoding: 'utf8',
     env: { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: '' },
   });
@@ -147,6 +151,7 @@ const exportAt = (root) => {
     stderr: r.stderr,
     apps: Object.fromEntries(items('apps').map((a) => [a.num, a])),
     proposals: items('proposals'),
+    ecartees_triage: items('ecartees_triage'),
     meta: docs.find((d) => d.path === 'snapshot/meta').data,
   };
 };
@@ -336,4 +341,34 @@ test('export CLI: a hostile contact is left out, the dossier stays', () => withR
   const r = exportAt(root);
   assert.equal(r.apps[1].dossier.contact, null);
   assert.equal(r.apps[1].dossier.state, 'pret');
+}));
+
+// ---- Cap (livraison 1, task 5): cap-offres.json, discard.log and routine-state.json reach the snapshot ----
+test('export CLI --summary: every document fits in its size', () => {
+  const lines = run(['--summary']).trim().split('\n').map((l) => l.split('\t'));
+  assert.ok(lines.some(([p]) => p.startsWith('snapshot/ecartees_triage-')));
+  for (const [path, n] of lines) assert.ok(Number(n) <= 60000, `${path}: ${n} bytes`);
+});
+
+test('export CLI: apps carry tri, first_seen_at and commune; ecartees_triage has its own part; meta carries routine', () => {
+  const r = exportAt(FIXTURE_ROOT);
+  assert.equal(r.stderr, '');
+  assert.deepEqual(r.apps[1].tri, { verdict: 'garde', raison: null, par_candidat: false, at: '2026-11-20T11:05:00.000Z' });
+  assert.equal(r.apps[1].first_seen_at, '2026-11-20T11:00:00.000Z');
+  assert.equal(r.apps[3].commune, 'Ville-Témoin');
+  assert.deepEqual(r.ecartees_triage.map((e) => e.company), ['careers.hotel-exemple.test', 'Kilo Exemple']);
+  assert.ok(r.meta.parts.some((p) => p.startsWith('snapshot/ecartees_triage-')));
+  assert.equal('ecartees_triage' in r.meta, false);
+  assert.deepEqual(r.meta.routine, { at: '2026-11-27T06:12:00.000Z', echecs: [{ etape: 'Indeed', cause: 'limite de débit' }], heure: '07:00' });
+});
+
+test('export CLI: absent or damaged Cap files give no tri, no discards and the default routine, without stopping', () => withRoot((root) => {
+  writeFileSync(join(root, 'data', 'cap-offres.json'), '{"schema": 1, "items": ');
+  rmSync(join(root, 'data', 'discard.log'));
+  writeFileSync(join(root, 'data', 'routine-state.json'), 'not json');
+  const r = exportAt(root);
+  assert.equal(Object.keys(r.apps).length, 8);
+  assert.ok(Object.values(r.apps).every((a) => a.tri === null && a.first_seen_at === null && a.commune === null));
+  assert.deepEqual(r.ecartees_triage, []);
+  assert.deepEqual(r.meta.routine, { at: null, echecs: [], heure: '07:00' });
 }));

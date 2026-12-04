@@ -383,6 +383,28 @@ test('assemble: a proposals part lands in snapshot.proposals (default []); an un
   } finally { await q.close(); }
 });
 
+test('assemble (Cap): an ecartees_triage part lands in snapshot.ecartees_triage (default []); meta.routine is exposed', async () => {
+  const docs = gen('g1');
+  const item = { url: 'https://jobs.exemple.test/1', company: 'Exemple', role: null, raison: 'Hors zone', at: '2026-11-26T06:00:00.000Z' };
+  docs['snapshot/ecartees_triage-g1-0'] = { generation: 'g1', items: [item] };
+  docs['snapshot/meta'].parts.push('snapshot/ecartees_triage-g1-0');
+  docs['snapshot/meta'].routine = { at: '2026-11-27T06:12:00.000Z', echecs: [], heure: '07:00' };
+  const p = await open(docs);
+  try {
+    await settle(p);
+    const s = await last(p);
+    assert.equal(s.status, 'ok');
+    assert.deepEqual(s.snapshot.ecartees_triage, [item]);
+    assert.deepEqual(s.snapshot.routine, { at: '2026-11-27T06:12:00.000Z', echecs: [], heure: '07:00' });
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  const q = await open(gen('g2'));
+  try {
+    await settle(q);
+    assert.deepEqual((await last(q)).snapshot.ecartees_triage, []);
+  } finally { await q.close(); }
+});
+
 // final wave F6: two requests in the same millisecond never tie on created_at, so the latest one wins
 test('created_at is strictly increasing within the page, even in the same millisecond; expectedStatus follows it', async () => {
   const p = await open(withApps(APPS));

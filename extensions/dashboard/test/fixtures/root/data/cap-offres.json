@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "items": {
+    "1": {
+      "first_seen_at": "2026-11-20T11:00:00.000Z",
+      "tri": { "famille": "Famille A", "metier": "Chef de produit", "commune": "Bourg-Exemple", "terrain_region": "non",
+               "verdict": "garde", "raison": null, "at": "2026-11-20T11:05:00.000Z", "par_candidat": null },
+      "doublon_de": null,
+      "verifiee_at": null
+    },
+    "3": {
+      "first_seen_at": "2026-11-21T11:00:00.000Z",
+      "tri": { "famille": "Famille A", "metier": "Responsable d'équipe", "commune": "Ville-Témoin", "terrain_region": "non",
+               "verdict": "garde", "raison": null, "at": "2026-11-21T11:05:00.000Z", "par_candidat": null },
+      "doublon_de": null,
+      "verifiee_at": null
+    },
+    "8": {
+      "first_seen_at": "2026-11-22T11:00:00.000Z",
+      "tri": { "famille": "autre", "metier": null, "commune": null, "terrain_region": null,
+               "verdict": "ecarte", "raison": "Hors famille", "at": "2026-11-22T11:05:00.000Z", "par_candidat": null },
+      "doublon_de": null,
+      "verifiee_at": null
+    }
+  }
+}

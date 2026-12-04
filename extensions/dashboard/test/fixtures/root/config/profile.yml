@@ -17,3 +17,10 @@ form_kit:
   consents: { data_processing: "Oui", job_offers_email: "Non" }
   salary_digits: "42000"
   salary_sentence: "Autour de 42 k€ brut annuel, selon le périmètre."
+
+cap_tri:
+  familles:
+    - { nom: "Famille A", intitules: ["Chef de produit", "Responsable d'équipe"] }
+  reference: { ville: "Villeville", lat: 47.5, lon: -0.5 }
+  rayon_km: 30
+  terrain: { region: "Région X", accepte: true }

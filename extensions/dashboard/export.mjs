@@ -10,6 +10,8 @@ import { resolveColumns, parseTrackerRow, extractTrackerReportNumbers } from '..
 import { buildSnapshot, parseCvAssets } from './lib/snapshot.mjs';
 import { readDossiers, validateDossier } from '../agents/lib/dossiers.mjs';
 import { readPrepRequests } from '../agents/lib/prep-requests.mjs';
+import { readCapOffres } from '../agents/lib/cap-offres.mjs';
+import { readRunStatus } from '../agents/routine-state.mjs';
 import { validateProposals, validateRelances } from '../agents/lib/suivi-files.mjs';
 import { toDocs, syncPlan, fitsInPart, metaFits } from './lib/chunk.mjs';
 import { parseDbLines } from './lib/db-lines.mjs';
@@ -110,6 +112,10 @@ export function collectInput(now = new Date()) {
     proposals: readSuiviFile(root, 'proposals.json', validateProposals, []),
     relances: readSuiviFile(root, 'relances.json', validateRelances, {}),
     prepRequests: readPrepRequests(root).items,
+    // Cap: the per-row tri registry, the triage discards and the last routine run (absent or invalid: nothing)
+    capOffres: readCapOffres(root).items,
+    discardLogContent: read(join(root, 'data', 'discard.log')),
+    routineState: readRunStatus(root),
     now,
   };
 }

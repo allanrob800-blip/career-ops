@@ -677,3 +677,87 @@ test('contact urls over 500 characters become null (never cut); via and salary o
     assert.ok(v.endsWith('…'));
   }
 });
+
+// ---- Cap (livraison 1, task 5): tri, première apparition, commune, doublons, archivage, écartées du triage, routine ----
+test('fixture: apps carry the effective tri (Evaluated only), first_seen_at and commune from data/cap-offres.json', () => {
+  const s = buildSnapshot(loadFixtureInput(NOW));
+  assert.equal(s.apps.length, 8);
+  const byNum = Object.fromEntries(s.apps.map((a) => [a.num, a]));
+  assert.deepEqual(byNum[1].tri, { verdict: 'garde', raison: null, par_candidat: false, at: '2026-11-20T11:05:00.000Z' });
+  assert.equal(byNum[1].first_seen_at, '2026-11-20T11:00:00.000Z');
+  assert.equal(byNum[1].commune, 'Bourg-Exemple');
+  assert.equal(byNum[3].tri, null, 'not Evaluated: no tri');
+  assert.equal(byNum[3].commune, 'Ville-Témoin');
+  assert.equal(byNum[8].tri, null, 'SKIP: no tri, even with a verdict');
+  assert.deepEqual([byNum[2].tri, byNum[2].first_seen_at, byNum[2].commune], [null, null, null]);
+  assert.ok(s.apps.every((a) => !('sources' in a) && !('notes' in a)));
+});
+
+test('fixture: meta.routine from routine-state.json, heure "07:00" without cap.routine_heure', () => {
+  const s = buildSnapshot(loadFixtureInput(NOW));
+  assert.deepEqual(s.routine, { at: '2026-11-27T06:12:00.000Z', echecs: [{ etape: 'Indeed', cause: 'limite de débit' }], heure: '07:00' });
+});
+
+test('routine: no run status gives {at: null, echecs: []}; heure read from cap.routine_heure when it is HH:MM', () => {
+  const input = loadFixtureInput(NOW);
+  input.routineState = null;
+  assert.deepEqual(buildSnapshot(input).routine, { at: null, echecs: [], heure: '07:00' });
+  for (const [value, heure] of [['"06:30"', '06:30'], ['"23:59"', '23:59'], ['"24:00"', '07:00'], ['"7:00"', '07:00'], ['"06:30 "', '07:00'], ['630', '07:00'], ['[1]', '07:00']]) {
+    input.profileYaml = `${loadFixtureInput(NOW).profileYaml}\ncap:\n  routine_heure: ${value}\n`;
+    assert.equal(buildSnapshot(input).routine.heure, heure, value);
+  }
+});
+
+test('tri: the candidate choice wins, with no reason; an item with no verdict gives tri null', () => {
+  const input = loadFixtureInput(NOW);
+  input.capOffres['1'].tri.par_candidat = { verdict: 'ecarte', at: '2026-11-26T09:00:00.000Z' };
+  assert.deepEqual(buildSnapshot(input).apps.find((a) => a.num === 1).tri, { verdict: 'ecarte', raison: null, par_candidat: true, at: '2026-11-26T09:00:00.000Z' });
+  input.capOffres['1'].tri = { ...input.capOffres['1'].tri, verdict: null, par_candidat: null };
+  assert.equal(buildSnapshot(input).apps.find((a) => a.num === 1).tri, null);
+  const a = buildSnapshot({ ...loadFixtureInput(NOW), capOffres: undefined }).apps.find((x) => x.num === 1);
+  assert.deepEqual([a.tri, a.first_seen_at, a.commune], [null, null, null]);
+});
+
+test('doublons: a row linked by doublon_de folds into the card kept, which lists both sources', () => {
+  const input = loadFixtureInput(NOW);
+  input.capOffres['4'] = { first_seen_at: null, tri: null, doublon_de: 3, verifiee_at: null };
+  const s = buildSnapshot(input);
+  assert.equal(s.apps.length, 7);
+  assert.equal(s.apps.find((a) => a.num === 4), undefined);
+  assert.deepEqual(s.apps.find((a) => a.num === 3).sources.map((x) => x.num), [3, 4]);
+  assert.equal(s.timeline.reduce((n, d) => n + d.applied, 0), buildSnapshot(loadFixtureInput(NOW)).timeline.reduce((n, d) => n + d.applied, 0), 'the timeline still counts every row');
+});
+
+test('doublons: a note « doublon de #N » in the tracker links rows too, and the note itself is not exported', () => {
+  const input = loadFixtureInput(NOW);
+  input.trackerContent = input.trackerContent.replace('| Delta Labs | Platform Engineer | 3.8/5 | Applied | ❌ | — | Fictional fixture |',
+    '| Delta Labs | Platform Engineer | 3.8/5 | Applied | ❌ | — | Fictional fixture, doublon de #3 |');
+  const s = buildSnapshot(input);
+  assert.deepEqual(s.apps.map((a) => a.num), [1, 2, 3, 5, 6, 7, 8]);
+  assert.ok(s.apps.every((a) => !('notes' in a)));
+});
+
+test('archive: a Rejected row older than 30 days and an Evaluated row set aside 31 days ago leave; their URLs stay « in the tracker »', () => {
+  const input = loadFixtureInput(new Date('2026-12-14T10:00:00Z'));
+  input.capOffres['1'].tri.verdict = 'ecarte';
+  input.capOffres['1'].tri.at = '2026-11-13T09:00:00.000Z';
+  input.discardLogContent += '2026-12-13T06:00:00.000Z\thttps://jobs.acme.fr/offres/product-manager-42\tHors zone\n';
+  const s = buildSnapshot(input);
+  assert.equal(s.apps.find((a) => a.num === 7), undefined, 'Rejected, last change 2026-11-12');
+  assert.equal(s.apps.find((a) => a.num === 1), undefined, 'ecarte on 2026-11-13');
+  assert.ok(s.apps.find((a) => a.num === 8), 'SKIP of 2026-11-22 stays');
+  assert.ok(!s.ecartees_triage.some((e) => e.url === 'https://jobs.acme.fr/offres/product-manager-42'));
+});
+
+test('fixture: ecartees_triage skips damaged, old and Pending lines; company and role from scan-history, else the host', () => {
+  assert.deepEqual(buildSnapshot(loadFixtureInput(NOW)).ecartees_triage, [
+    { url: 'https://careers.hotel-exemple.test/offres/77', company: 'careers.hotel-exemple.test', role: null, raison: 'Hors zone : Ville-Lointaine, 105 km', at: '2026-11-26T06:31:00.000Z' },
+    { url: 'https://jobs.kilo-exemple.test/offre/12', company: 'Kilo Exemple', role: 'Comptable', raison: 'Hors famille : comptabilité', at: '2026-11-25T06:30:00.000Z' },
+  ]);
+});
+
+test('Cap fields on empty inputs: no tri, no discards, default routine', () => {
+  const s = buildSnapshot({ trackerContent: '', statusLogContent: '', followupsContent: '', pipelineContent: '', reports: [], profileYaml: '', now: NOW });
+  assert.deepEqual(s.ecartees_triage, []);
+  assert.deepEqual(s.routine, { at: null, echecs: [], heure: '07:00' });
+});

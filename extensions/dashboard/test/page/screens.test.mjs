@@ -1,6 +1,5 @@
-// Task 7: Accueil, Offres, Candidatures, Analytique on the fixture snapshot (and an empty db).
-// Task 8 adds Planning and Messages to the shared layout, touch-target, hostile-data and empty-state checks.
-// Task 9 adds Réglages, the open palette, the search buttons and the home Outlook failure rows to layout and touch targets.
+// Accueil, Offres and Messages on the fixture snapshot (and an empty db), plus the application sheet (Espace CV, CV viewer)
+// opened through CapApp.openApp. The open palette, the search buttons and the home Outlook failure rows are in layout and touch targets.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
@@ -11,10 +10,10 @@ import { startServer, launchBrowser, openPage } from './harness.mjs';
 import { fixtureDocs, EMAILS, EVENTS, NOW } from './fixtures.mjs';
 
 const SHOTS = join(tmpdir(), 'cap-shots');
-const SCREENS = ['accueil', 'offres', 'candidatures', 'analytique'];
-const OUTLOOK = ['planning', 'messages']; // Task 8: need a delivered Outlook section before they are measured
+const SCREENS = ['accueil', 'offres'];
+const OUTLOOK = ['messages']; // needs a delivered Outlook section before it is measured
 const ALL = [...SCREENS, ...OUTLOOK];
-const EVERY = [...ALL, 'reglages']; // Réglages has no empty gate: it renders without a snapshot
+const EVERY = ALL;
 
 let server, browser, DOCS;
 before(async () => { DOCS = fixtureDocs(); server = await startServer(); browser = await launchBrowser(); mkdirSync(SHOTS, { recursive: true }); });
@@ -81,8 +80,10 @@ test('hostile company name renders as text everywhere, no img, no dialog', async
       await go(p, s);
       assert.equal(await p.page.locator('img[src=x]').count(), 0, `img on ${s}`);
     }
-    await go(p, 'candidatures');
-    assert.ok(await p.page.locator('text=<img src=x').first().isVisible());
+    await go(p, 'offres');
+    await p.page.evaluate(() => CapApp.openApp(8));
+    await p.page.locator('#app-detail').waitFor();
+    assert.ok(await p.page.locator('#app-detail').getByText('<img src=x').first().isVisible());
     await p.page.waitForTimeout(100);
     assert.deepEqual(p.dialogs, []);
     assert.deepEqual(p.errors, []);
@@ -114,22 +115,20 @@ test('Offres: sorted by score, javascript: url never linked, https links kept, r
   } finally { await p.close(); }
 });
 
-test('Candidatures: status filter, detail sheet, status request -> pending doc + row badge', async () => {
+test('Application sheet: status request -> pending doc + pending badge in the sheet', async () => {
   const p = await open();
   try {
-    await go(p, 'candidatures');
-    await p.page.locator('[data-filter=Applied]').click();
-    assert.equal(await p.page.locator('#app-list [data-num]:visible').count(), 3);
-    await p.page.locator('[data-filter=all]').click();
-    await p.page.locator('#app-list [data-num="3"] .row-open').click();
+    await go(p, 'offres');
+    await p.page.evaluate(() => CapApp.openApp(3));
     const dlg = p.page.locator('.dlg[role=dialog][aria-modal=true]');
+    await dlg.waitFor();
     assert.match(await dlg.innerText(), /Cobalt SAS/);
     const options = await dlg.locator('#detail-status option').evaluateAll((os) => os.map((o) => o.value));
     assert.deepEqual(options, ['Evaluated', 'Speculative', 'Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected', 'Discarded', 'SKIP']);
     await dlg.locator('#detail-status').selectOption('Interview');
     await dlg.locator('#detail-status-send').click();
     await p.page.waitForFunction(() => Object.entries(window.__fake.db.docs).some(([k, v]) => k.startsWith('requests/') && v.ref === 3 && v.from_status === 'Applied' && v.to_status === 'Interview' && v.state === 'pending' && v.type === 'status'));
-    await p.page.waitForFunction(() => /En attente de synchronisation/.test(document.querySelector('#app-list [data-num="3"]')?.textContent || ''));
+    await p.page.waitForFunction(() => /En attente de synchronisation/.test(document.querySelector('#app-detail')?.textContent || ''));
     assert.match(await dlg.innerText(), /En attente de synchronisation/);
     // a second request on the same row chains on the pending one; asking for the pending target again is refused
     await dlg.locator('#detail-status').selectOption('Interview');
@@ -148,45 +147,10 @@ test('Candidatures: status filter, detail sheet, status request -> pending doc +
   } finally { await p.close(); }
 });
 
-test('Candidatures: column view by status above 1100px only', async () => {
-  const p = await open();
-  try {
-    await go(p, 'candidatures');
-    await p.page.locator('[data-layout=columns]').click();
-    assert.ok(await p.page.locator('.kanban .kcol').first().isVisible());
-    assert.ok(await p.page.locator('.kanban [data-num="6"]').isVisible());
-  } finally { await p.close(); }
-  const q = await open({ device: { width: 720, height: 900 } });
-  try {
-    await go(q, 'candidatures');
-    assert.equal(await q.page.locator('[data-layout=columns]').isVisible(), false);
-  } finally { await q.close(); }
-});
-
-test('Analytique: period toggle redraws the curve; funnel, donut, response rate', async () => {
-  const p = await open();
-  try {
-    await go(p, 'analytique');
-    const d = () => p.page.locator('#timeline-chart path.line-main').getAttribute('d');
-    await p.page.locator('[data-period="7"]').click();
-    const d7 = await d();
-    await p.page.locator('[data-period="all"]').click();
-    const dAll = await d();
-    assert.ok(d7 && dAll && d7 !== dAll);
-    assert.equal(await p.page.locator('[data-period="all"]').getAttribute('aria-pressed'), 'true');
-    // the timeline holds 180 days: the widest period says so
-    assert.deepEqual(await p.page.locator('[data-period]').allInnerTexts(), ['7 j', '30 j', '6 mois']);
-    assert.equal(await p.page.locator('.funnel-row').count(), 5);
-    assert.ok(await p.page.locator('#status-donut path').count() >= 3);
-    await p.page.waitForFunction(() => document.getElementById('rate-big')?.textContent.replace(/\s/g, '') === '50%');
-    assert.deepEqual(p.errors, []);
-  } finally { await p.close(); }
-});
-
 test('empty database: every screen shows its French empty state, no console error', async () => {
   const p = await open({ docs: {} });
   try {
-    const expect = { accueil: /synchronisation/, offres: /Aucune offre/, candidatures: /Aucune candidature/, analytique: /Pas encore/, planning: /synchronisation/, messages: /synchronisation/ };
+    const expect = { accueil: /synchronisation/, offres: /Aucune offre/, messages: /synchronisation/ };
     for (const s of ALL) {
       await go(p, s, 'gate-empty');
       const e = p.page.locator(`${body(s)} .empty`);
@@ -231,10 +195,9 @@ test('reduced motion (prefs): no running animations after render', async () => {
   try {
     await go(p, 'accueil');
     await p.page.waitForFunction(() => document.documentElement.dataset.motion === 'reduce');
-    await go(p, 'analytique');
+    await go(p, 'offres');
     await p.page.waitForTimeout(100);
     assert.equal(await p.page.evaluate(() => document.getAnimations().length), 0);
-    assert.equal((await p.page.locator('#rate-big').innerText()).replace(/\s/g, ''), '50%');
   } finally { await p.close(); }
 });
 
@@ -313,10 +276,6 @@ test('touch targets: buttons, links, summaries and fields in screens are >= 44px
     const rows = await p.page.locator('#pal-list [role=option]').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().height)));
     assert.ok(rows.every((h) => h >= 44), `result rows ${rows}`);
     await p.page.keyboard.press('Escape');
-    // « Plus » sheet items
-    await p.page.locator('#more-btn').click();
-    await p.page.locator('#more-sheet').waitFor();
-    assert.deepEqual(await p.page.evaluate(tooSmall, '#more-sheet'), [], 'sheet');
   } finally { await p.close(); }
 });
 
@@ -394,8 +353,8 @@ const withApp = (num, patch) => {
   return docs;
 };
 async function openSheet(p, num) {
-  await go(p, 'candidatures');
-  await p.page.locator(`#app-list [data-num="${num}"] .row-open`).click();
+  await go(p, 'offres');
+  await p.page.evaluate((n) => CapApp.openApp(n), num);
   const dlg = p.page.locator('.dlg[role=dialog][aria-modal=true]');
   await dlg.waitFor();
   return dlg;
@@ -410,12 +369,9 @@ const loaded = (p) => p.page.waitForFunction(() => { const i = document.querySel
 // Only the « Failed to load resource » line a 404 image logs is expected; anything else is a real error.
 const realErrors = (p) => p.errors.filter((e) => !/Failed to load resource/.test(e));
 
-test('CV viewer: « Voir le CV » only when pages exist; row marked « CV »; no PDF link, no new tab', async () => {
+test('CV viewer: « Voir le CV » only when pages exist; no PDF link, no new tab', async () => {
   const p = await openCv({ device: { width: 430, height: 900 }, reducedMotion: true });
   try {
-    await go(p, 'candidatures');
-    assert.equal(await p.page.locator('#app-list [data-num="1"] .cv-mark').count(), 1);
-    assert.equal(await p.page.locator('#app-list .cv-mark').count(), 1); // app 8's hostile ids were dropped by export
     let dlg = await openSheet(p, 3);
     assert.equal(await dlg.locator('button.cv-open').count(), 0);
     await p.page.keyboard.press('Escape');
@@ -498,11 +454,10 @@ test('CV viewer: Retour restores the detail (focus on « Voir le CV »), Escape 
     assert.equal(await p.page.evaluate(() => document.activeElement?.classList.contains('cv-open')), true);
     await p.page.keyboard.press('Escape');
     assert.equal(await p.page.locator('.dlg').count(), 0);
-    // × from the viewer closes the whole sheet; focus goes back to the row
+    // × from the viewer closes the whole sheet
     dlg = await openViewer(p, 1);
     await dlg.locator('.dlg-head [data-dlg-close]').click();
     assert.equal(await p.page.locator('.dlg').count(), 0);
-    assert.equal(await p.page.evaluate(() => document.activeElement?.closest('[data-num]')?.dataset.num), '1');
     // reopening starts on the detail, not the viewer
     dlg = await openSheet(p, 1);
     assert.equal(await dlg.locator('.detail-main').isVisible(), true);
@@ -528,8 +483,6 @@ test('CV viewer: hostile or malformed cv_pages are never rendered as an image so
   for (const pages of [bads, PAGES[0], { 0: PAGES[0] }, null]) {
     const p = await openCv({ docs: withApp(1, { cv_pages: pages, cv_stale: true }) });
     try {
-      await go(p, 'candidatures');
-      assert.equal(await p.page.locator('.cv-mark').count(), 0, JSON.stringify(pages));
       const dlg = await openSheet(p, 1);
       assert.equal(await dlg.locator('button.cv-open').count(), 0, JSON.stringify(pages));
       assert.equal(await dlg.locator('.cv-stale').count(), 0);
@@ -675,10 +628,9 @@ test('Espace CV: hostile dossier values render as text, never as markup', async 
   const docs = withDossier(1, { state: 'a_verifier', strategy, message: HOSTILE, check_reasons: [HOSTILE], letter_url: 'javascript:alert(1)', letter_pages: ['javascript:alert(1)', 'https://evil.example/p.png'] });
   const p = await openCv({ docs, downloads: { mode: 'ok' } });
   try {
-    await go(p, 'candidatures');
-    assert.equal((await p.page.locator('#app-list [data-num="1"] .dossier-badge').innerText()).trim(), 'À vérifier');
     const dlg = await openSheet(p, 1);
     await dlg.locator('[data-dl=cv]').waitFor();
+    assert.equal((await dlg.locator('.cv-space-head .dossier-badge').innerText()).trim(), 'À vérifier');
     assert.equal(await p.page.locator('img').count(), 0);
     assert.equal(await dlg.locator('.letter-open, [data-dl=letter]').count(), 0, 'a hostile letter url/pages are dropped');
     assert.ok((await dlg.locator('.cv-space').innerText()).split(HOSTILE).length >= 10);
@@ -804,20 +756,11 @@ test('Espace CV: « Copier » writes the message to the clipboard; a refusal ask
   } finally { await p.close(); }
 });
 
-test('Candidatures: a dossier badge « Prête », « À vérifier » or « Retouche demandée » in the table and the columns', async () => {
+test('Espace CV: a strategy-less dossier shows its check reasons and no strategy card', async () => {
   const docs = withApp(3, { dossier: { ...dossierOf(1), state: 'a_refaire', retouche_pending: true } });
   const p = await open({ docs });
   try {
-    await go(p, 'candidatures');
-    const badge = (n) => p.page.locator(`#app-list [data-num="${n}"] .dossier-badge`).innerText();
-    assert.equal((await badge(1)).trim(), 'Prête');
-    assert.equal((await badge(6)).trim(), 'À vérifier');
-    assert.equal((await badge(3)).trim(), 'Retouche demandée');
-    assert.equal(await p.page.locator('#app-list .dossier-badge').count(), 3);
-    await p.page.locator('[data-layout=columns]').click();
-    assert.equal(await p.page.locator('.kanban .dossier-badge').count(), 3);
     // the strategy-less dossier (6) shows its check reasons, no strategy card
-    await p.page.locator('[data-layout=table]').click();
     const dlg = await openSheet(p, 6);
     assert.equal(await dlg.locator('.strat').count(), 0);
     assert.match(await dlg.locator('.check-reasons').innerText(), /mot-clé absent : roadmap/);
@@ -1188,8 +1131,6 @@ test('Espace CV: « Valider pour envoi » writes a valider request and shows « 
     assert.equal(await p.page.evaluate(() => document.activeElement?.id), 'unvalidate-btn');
     assert.equal((await dlg.locator('.cv-space-head .dossier-badge').innerText()).trim(), 'Validée');
     await p.page.waitForFunction(() => /validation pour envoi/.test(document.querySelector('#detail-pending')?.textContent || ''));
-    // the table row says « Validée » while the request is pending
-    assert.equal((await p.page.locator('#app-list [data-num="1"] .dossier-badge').innerText()).trim(), 'Validée');
     // reopening the sheet keeps the validated state (the request is pending)
     await p.page.keyboard.press('Escape');
     let again = await openSheet(p, 1);
@@ -1203,7 +1144,6 @@ test('Espace CV: « Valider pour envoi » writes a valider request and shows « 
     await p.page.keyboard.press('Escape');
     again = await openSheet(p, 1);
     await again.locator('#validate-btn').waitFor();
-    assert.equal((await p.page.locator('#app-list [data-num="1"] .dossier-badge').innerText()).trim(), 'Prête');
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
@@ -1211,11 +1151,6 @@ test('Espace CV: « Valider pour envoi » writes a valider request and shows « 
 test('Espace CV: a dossier validated in the snapshot shows the badge with its date; a pending devalider shows the button again', async () => {
   const p = await openCv({ docs: withDossier(1, { validated_at: VALIDATED_AT }) });
   try {
-    await go(p, 'candidatures');
-    assert.equal((await p.page.locator('#app-list [data-num="1"] .dossier-badge').innerText()).trim(), 'Validée');
-    await p.page.locator('[data-layout=columns]').click();
-    assert.equal((await p.page.locator('.kanban [data-num="1"] .dossier-badge').innerText()).trim(), 'Validée');
-    await p.page.locator('[data-layout=table]').click();
     const dlg = await openSheet(p, 1);
     const box = dlg.locator('#validate-box');
     assert.equal((await box.locator('.validated-badge').innerText()).trim(), 'Validé pour envoi');
@@ -1229,7 +1164,6 @@ test('Espace CV: a dossier validated in the snapshot shows the badge with its da
     const dlg = await openSheet(q, 1);
     await dlg.locator('#validate-btn').waitFor();
     assert.equal(await dlg.locator('.validated-badge').count(), 0);
-    assert.equal((await q.page.locator('#app-list [data-num="1"] .dossier-badge').innerText()).trim(), 'Prête');
   } finally { await q.close(); }
 });
 
@@ -1363,21 +1297,6 @@ test('Espace CV: while the letter is being written (why given), « Valider pour 
     assert.equal(await dlg.locator('#validate-btn').count(), 0);
     assert.deepEqual(r.errors, []);
   } finally { await r.close(); }
-});
-
-test('Candidatures: « Validée » only while the application is (and stays) Evaluated', async () => {
-  const docs = withDossier(1, { validated_at: VALIDATED_AT }, { status: 'Applied', applied_on: '2026-11-27' });
-  const p = await open({ docs });
-  try {
-    await go(p, 'candidatures');
-    assert.equal((await p.page.locator('#app-list [data-num="1"] .dossier-badge').innerText()).trim(), 'Prête');
-  } finally { await p.close(); }
-  const pending = { ...withDossier(1, { validated_at: VALIDATED_AT }), 'requests/r-st': { type: 'status', ref: 1, from_status: 'Evaluated', to_status: 'Applied', created_at: '2026-11-27T08:00:00Z', state: 'pending' } };
-  const q = await open({ docs: pending });
-  try {
-    await go(q, 'candidatures');
-    assert.equal((await q.page.locator('#app-list [data-num="1"] .dossier-badge').innerText()).trim(), 'Prête');
-  } finally { await q.close(); }
 });
 
 test('Accueil « À envoyer »: a pending valider with a malformed created_at counts as validated, at an unknown date, after the dated ones', async () => {

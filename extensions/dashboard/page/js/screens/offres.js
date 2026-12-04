@@ -74,6 +74,7 @@
 
   let lastSnap = null;
   function render(root, state) {
+    if (globalThis.CapFiche) CapFiche.update(state);
     if (!CapUI.gate(root, state, EMPTY)) return;
     const snap = state.snapshot;
     lastSnap = snap;
@@ -99,6 +100,11 @@
       if (f) f.value = ui.q;
     }
     applyFilter(root);
+    if (CapUI.intent.openApp != null) { // from the home or the palette: open that application's sheet
+      const n = CapUI.intent.openApp;
+      delete CapUI.intent.openApp;
+      if (globalThis.CapFiche) CapFiche.open(n);
+    }
     if (!root.__capOffres) {
       root.__capOffres = true;
       root.addEventListener('input', (e) => { if (e.target.id === 'offer-filter') { ui.q = e.target.value; applyFilter(root); } });

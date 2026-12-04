@@ -331,7 +331,7 @@
   // Strip leading emoji / pictographs and "Strength:" style prefixes from report bullets.
   const cleanBullet = (s) => String(s ?? '').replace(/^[\s\p{Extended_Pictographic}️‍]+/u, '').replace(/^(strength|gap|point fort|lacune)\s*:\s*/i, '').trim();
 
-  const intent = {}; // cross-screen requests: { openApp: 3 } for Candidatures, { offerQuery: 'Acme' } for Offres
+  const intent = {}; // cross-screen requests: { openApp: 3 } for Offres (opens the sheet), { offerQuery: 'Acme' } for Offres
 
   globalThis.CapUI = {
     esc, safeHref, blobHref, hostOf, fold, countUp, toast, dialog, closeDialog, trapTab, gate, rebuild, reduced, emptyBlock, outlookNote, incompleteNote, INCOMPLETE,

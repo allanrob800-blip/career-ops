@@ -14,7 +14,7 @@
   let detail = null; // { num, dlg }
   const wide = globalThis.matchMedia ? matchMedia('(min-width: 1100px)') : { matches: false, addEventListener() {} };
   const layout = () => (ui.layout === 'columns' && wide.matches ? 'columns' : 'table');
-  wide.addEventListener('change', () => { if (current && current.root.isConnected) { current.root.dataset.sig = ''; render(current.root, current.state); } });
+  wide.addEventListener('change', () => { if (current && current.root && current.root.isConnected) { current.root.dataset.sig = ''; render(current.root, current.state); } });
 
   const pendingFor = (state, num) => state.pending.filter((p) => p.ref === num && (p.state === 'pending' || p.state === 'rejected'));
 
@@ -524,12 +524,12 @@
         <div id="app-list" class="app-list layout-${layout()}">${listHtml(apps, state)}</div>`;
     });
     refreshDetail(state);
-    if (CapUI.intent.openApp != null) {
-      const n = CapUI.intent.openApp;
-      delete CapUI.intent.openApp;
-      openDetail(n);
-    }
   }
 
-  Screens.candidatures = { render };
+  // Temporary (Task 8 replaces it with fiche.js under the same name): Candidatures is no longer a screen,
+  // Offres hands it the state on every render and asks it to open an application's sheet.
+  globalThis.CapFiche = {
+    update(state) { current = { root: current && current.root, state }; refreshDetail(state); },
+    open: openDetail,
+  };
 })();

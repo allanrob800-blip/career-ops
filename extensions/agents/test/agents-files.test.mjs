@@ -44,7 +44,9 @@ const SPECIFIC = {
   eclaireur: ['capture-jd.mjs', 'en faire une capture `jds/`', 'Enregistrer une capture', LINKEDIN_PENDING,
     'Ta lecture est la seule tentative de navigateur pour cette offre dans tout le passage',
     // A republished posting (same employer, same or near role, new URL) goes to the Évaluateur flagged.
-    'republication de #NNN', '`maxAge: 0`'],
+    'republication de #NNN', '`maxAge: 0`',
+    // Indeed is retried once after a pause, else the step is reported as « Échec ».
+    'faire une seule nouvelle tentative après une pause', '« Échec : {étape}, {cause} »', 'Échec : Indeed'],
   candidature: ["S'arrêter avant le bouton d'envoi", 'node apply-scope.mjs launch-options',
     // « Valider pour envoi »: the validated dossiers only, in one run, without questions; the candidate still clicks.
     '`validated_at`', 'uniquement les dossiers validés', 'Remplissage sans blocage',

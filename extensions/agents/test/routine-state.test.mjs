@@ -49,3 +49,13 @@ test('bad arguments exit 1', () => withRoot(null, (r) => {
   assert.equal(run(r, ['nope']).code, 1);
   assert.equal(run(r, ['due-employer-queries', '--today', 'demain']).code, 1);
 }));
+test('mark-employer-queries: an unwritable data path exits 1 with one stderr line and no stack', () => {
+  const root = mkdtempSync(join(tmpdir(), 'routine-state-'));
+  try {
+    writeFileSync(join(root, 'data'), 'not a directory');
+    const res = run(root, ['mark-employer-queries', '--today', '2026-12-08']);
+    assert.equal(res.code, 1);
+    assert.match(res.err, /^cannot write data\/routine-state\.json: .+\n$/);
+    assert.doesNotMatch(res.err, /\n\s+at /);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

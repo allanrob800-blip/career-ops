@@ -71,7 +71,10 @@ if (isMainModule(import.meta.url)) {
   }
   const root = getCareerOpsRoot();
   if (cmd === 'mark-employer-queries') {
-    writeLastRun(root, today);
+    try { writeLastRun(root, today); } catch (e) {
+      console.error(`cannot write data/routine-state.json: ${e.message}`);
+      process.exit(1);
+    }
     process.stdout.write(`${JSON.stringify({ employer_queries_last_run: today })}\n`);
   } else {
     const last = readLastRun(root);

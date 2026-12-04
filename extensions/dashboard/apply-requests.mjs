@@ -254,11 +254,12 @@ function followupsSession(writeText = writeTextAtomic) {
 // The tracker row of a ref: {status, company, role}, or null.
 function trackerRow(ref) {
   const content = trackerContent();
+  const status = trackerStatusByNum(content).get(ref) ?? null;
   const lines = content.split('\n');
   const colmap = resolveColumns(lines);
   for (const line of lines) {
     const row = parseTrackerRow(line, colmap);
-    if (row && row.num === ref) return { status: row.status, company: row.company, role: row.role };
+    if (row && row.num === ref) return { status, company: row.company, role: row.role };
   }
   return null;
 }

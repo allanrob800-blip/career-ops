@@ -646,3 +646,17 @@ test('a throwing prep or follow-ups writer rejects only its own requests', async
     assert.equal(by.c.state, 'applied');
   } finally { if (saved === undefined) delete process.env.CAREER_OPS_ROOT; else process.env.CAREER_OPS_ROOT = saved; }
 });
+
+test('relance reads the status like stats does: a lowercase status cell counts as Applied', () => {
+  writeFileSync(join(root(), 'data/applications.md'), readTracker().replace(/(\| 3 \|.*?\|)\s*Applied\s*\|/, '$1 applied |'));
+  const { results } = run([relance('r1', 3)]);
+  assert.equal(results[0].state, 'applied', results[0].reason);
+});
+
+test('preparer on a CRLF tracker with an Evaluated row is applied', () => {
+  evaluateRow4();
+  writeFileSync(join(root(), 'data/applications.md'), readTracker().replace(/\n/g, '\r\n'));
+  const { results } = run([preparer('p1', 4)]);
+  assert.equal(results[0].state, 'applied', results[0].reason);
+  assert.ok(readPrep().items['4']);
+});

@@ -1,6 +1,7 @@
 // data/prep-requests.json: { schema: 1, items: { "<tracker num>": { requested_at: ISO } } }, the « Préparer le
 // dossier » requests of the candidate. Read by the dashboard snapshot (export.mjs) and by select-for-prep.
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 
 const SCHEMA = 1;
@@ -25,4 +26,19 @@ export function readPrepRequests(root) {
     items[k] = { requested_at: v.requested_at };
   }
   return { schema: SCHEMA, items };
+}
+
+/** Writes the registry atomically: a temporary file beside it, then a rename over it. Throws on another shape. */
+export function writePrepRequests(root, reg) {
+  if (!isObj(reg) || reg.schema !== SCHEMA || !isObj(reg.items)) throw new Error(`prep requests must be {schema: ${SCHEMA}, items: {}}`);
+  const file = prepRequestsPath(root);
+  mkdirSync(join(root, 'data'), { recursive: true });
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify(reg, null, 2)}\n`);
+    renameSync(tmp, file);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
 }

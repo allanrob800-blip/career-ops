@@ -30,3 +30,24 @@ test('readPrepRequests: valid entries are kept by tracker number, invalid ones d
     2: { requested_at: '2026-12-01T08:00:00Z' }, 5: { requested_at: '2026-12-02T09:30:00+01:00' },
   } }));
 });
+
+import { readFileSync, readdirSync } from 'node:fs';
+import { writePrepRequests, prepRequestsPath } from '../lib/prep-requests.mjs';
+
+test('writePrepRequests: writes atomically and readPrepRequests reads it back', () => withRoot(null, (r) => {
+  const reg = { schema: 1, items: { 4: { requested_at: '2026-12-01T08:00:00Z' } } };
+  writePrepRequests(r, reg);
+  assert.deepEqual(readPrepRequests(r), reg);
+  assert.deepEqual(readdirSync(join(r, 'data')), ['prep-requests.json']);
+  assert.ok(readFileSync(prepRequestsPath(r), 'utf8').endsWith('\n'));
+}));
+test('writePrepRequests: creates data/ when missing and refuses another shape', () => {
+  const root = mkdtempSync(join(tmpdir(), 'prep-req-'));
+  try {
+    writePrepRequests(root, { schema: 1, items: {} });
+    assert.deepEqual(readPrepRequests(root), EMPTY);
+    assert.throws(() => writePrepRequests(root, { schema: 2, items: {} }));
+    assert.throws(() => writePrepRequests(root, null));
+    assert.deepEqual(readdirSync(join(root, 'data')), ['prep-requests.json']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

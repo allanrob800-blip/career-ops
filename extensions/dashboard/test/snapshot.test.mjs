@@ -261,7 +261,7 @@ test('dossier: a valid dossier gives its fields and its bounded strategy sheet',
   assert.deepEqual(d.strategy.preuves, [{ texte: 'Équipe de six personnes', source: 'cv.md › expérience' }]);
   assert.deepEqual(
     [d.state, d.prepared_at, d.letter_state, d.has_why, d.message, d.answers, d.check_ok, d.check_reasons, d.retouche_pending],
-    ['pret', '2026-11-26T07:55:00Z', 'a_completer', false, 'Bonjour, je vous propose ma candidature.', [{ q: 'Disponibilité ?', a: 'Sous un mois.' }], true, [], false],
+    ['pret', '2026-11-26T07:55:00Z', 'a_completer', false, 'Bonjour, je vous propose ma candidature.', [{ q: 'Disponibilité ?', a: 'Sous un mois.', a_short: null, origin: null }], true, [], false],
   );
   assert.deepEqual([d.letter_url, d.letter_pages, d.letter_stale], [null, [], null]);
   assert.ok(s.apps.filter((a) => a.num !== 3).every((a) => a.dossier === null));
@@ -453,4 +453,184 @@ test('url and closes_at come from the first linked report, then the tracker URL 
   const six = s.apps.find((a) => a.num === 6);
   assert.equal(six.url, A, 'no report: the tracker URL cell is the fallback');
   assert.equal(six.closes_at, '2026-12-01');
+});
+
+// ---- Task 3: kit, posting age, ATS, via, salary, dossier fields, prep requests ----
+const kitOf = (s) => Object.fromEntries(s.kit.map((e) => [e.key + (e.key === 'language' ? `:${e.label}` : ''), e.value]));
+const withProfile = (yaml, mut = {}) => ({ ...loadFixtureInput(NOW), profileYaml: yaml, ...mut });
+const fixtureDossiers = async () => JSON.parse((await import('node:fs')).readFileSync(new URL('./fixtures/root/data/dossiers.json', import.meta.url), 'utf8'));
+
+test('kit: entries in order from the fixture profile', () => {
+  const s = buildSnapshot(loadFixtureInput(NOW));
+  assert.deepEqual(s.kit.map((e) => e.key), [
+    'first_name', 'last_name', 'email', 'phone', 'phone_intl', 'city', 'linkedin', 'driving_licence',
+    'language', 'language', 'years_experience', 'notice', 'consent_data', 'consent_offers', 'salary_digits', 'salary_sentence',
+  ]);
+  assert.ok(s.kit.every((e) => typeof e.label === 'string' && e.label && typeof e.value === 'string' && e.value));
+  const k = kitOf(s);
+  assert.equal(k.first_name, 'Camille');
+  assert.equal(k.last_name, 'Test');
+  assert.equal(k.phone, '06 12 34 56 78');
+  assert.equal(k.phone_intl, '+33 6 12 34 56 78');
+  assert.equal(k.city, 'Lyon');
+  assert.equal(k.linkedin, 'https://www.linkedin.com/in/camille-test');
+  assert.equal(k.driving_licence, 'Permis B');
+  assert.equal(k['language:Allemand'], 'Courant (C1)');
+  assert.equal(k.years_experience, '8');
+  assert.equal(k.notice, '30 jours');
+  assert.equal(k.consent_data, 'Oui');
+  assert.equal(k.consent_offers, 'Non');
+  assert.equal(k.salary_digits, '42000');
+});
+
+test('kit: a non-French phone has no phone_intl; no form_kit keeps the candidate entries only', () => {
+  const s = buildSnapshot(withProfile('candidate:\n  full_name: "Camille Test"\n  email: "camille@example.com"\n  phone: "+1-555-0123"\n'));
+  assert.deepEqual(s.kit.map((e) => e.key), ['first_name', 'last_name', 'email', 'phone']);
+  const t = buildSnapshot(withProfile('candidate:\n  full_name: "Camille"\n  phone: "0612345678"\n'));
+  assert.deepEqual(t.kit.map((e) => [e.key, e.value]), [['first_name', 'Camille'], ['phone', '0612345678'], ['phone_intl', '+33 6 12 34 56 78']]);
+});
+
+test('kit: notice from cover_letter, form_kit.notice wins; unreadable profile gives []', () => {
+  const only = buildSnapshot(withProfile('candidate:\n  full_name: "Camille Test"\ncover_letter:\n  notice_period_days: 30\n'));
+  assert.equal(kitOf(only).notice, '30 jours');
+  const own = buildSnapshot(withProfile('candidate:\n  full_name: "Camille Test"\ncover_letter:\n  notice_period_days: 30\nform_kit:\n  notice: "1 mois"\n'));
+  assert.equal(kitOf(own).notice, '1 mois');
+  for (const bad of ['', 'a: [unclosed', '- just\n- a list\n', null]) assert.deepEqual(buildSnapshot(withProfile(bad)).kit, []);
+});
+
+test('kit: values are one line, at most 300 characters', () => {
+  const long = 'x'.repeat(400);
+  const s = buildSnapshot(withProfile(`candidate:\n  full_name: "Camille Test"\nform_kit:\n  salary_sentence: "${long}"\n  driving_licence: "a\\nb"\n`));
+  const k = kitOf(s);
+  assert.equal([...k.salary_sentence].length, 300);
+  assert.ok(k.salary_sentence.endsWith('…'));
+  assert.equal(k.driving_licence, 'a b');
+});
+
+test('apps[i].posted and ats', () => {
+  const s = buildSnapshot(loadFixtureInput(NOW));
+  assert.deepEqual(s.apps.find((a) => a.num === 1).posted, { on: '2026-11-18', basis: 'publiee', days: 9 });
+  assert.deepEqual(s.apps.find((a) => a.num === 2).posted, { on: '2026-11-09', basis: 'vue', days: 18 });
+  assert.equal(s.apps.find((a) => a.num === 1).ats, null);
+  const input = loadFixtureInput(NOW);
+  input.reports = input.reports.map((r) => ({ ...r, content: r.content.replace(/^\*\*URL:\*\*.*$/m, '**URL:** https://jobs.smartrecruiters.com/Acme/1-pm') }));
+  assert.equal(buildSnapshot(input).apps.find((a) => a.num === 1).ats, 'smartrecruiters');
+});
+
+test('apps[i].posted: an absurd tracker date gives null', () => {
+  const input = loadFixtureInput(NOW);
+  input.trackerContent = input.trackerContent.replace('| 2026-11-09 |', '| 2027-01-01 |');
+  assert.equal(buildSnapshot(input).apps.find((a) => a.num === 2).posted, null);
+});
+
+test('apps[i].via and salary', () => {
+  const input = loadFixtureInput(NOW);
+  input.trackerContent = [
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | Via |',
+    '|---|------|---------|------|-------|--------|-----|--------|-------|-----|',
+    '| 1 | 2026-11-20 | Acme | PM | 4.2/5 | Evaluated | ✅ | [1](reports/001-acme-pm.md) | n | Agence Test |',
+    '| 2 | 2026-11-09 | Borealis | Data | 3.9/5 | Applied | ❌ | — | n | — |',
+    '| 3 | 2026-11-21 | Cobalt | EM | 4.0/5 | Applied | ✅ | — | n |  |',
+  ].join('\n');
+  input.reports = input.reports.map((r) => ({ ...r, content: r.content.replace('**Score:**', '**Rémunération:** 30-35 k€ + variable\n**Score:**') }));
+  const s = buildSnapshot(input);
+  assert.equal(s.apps[0].via, 'Agence Test');
+  assert.equal(s.apps[1].via, null);
+  assert.equal(s.apps[2].via, null);
+  assert.equal(s.apps[0].salary, '30-35 k€ + variable');
+  assert.equal(s.apps[1].salary, null);
+  assert.equal(buildSnapshot(loadFixtureInput(NOW)).apps[0].via, null);
+});
+
+test('dossier carries a_short, origin, letter_text, source_choice and the bounded contact', async () => {
+  const d = buildSnapshot(loadFixtureInput(NOW)); // no dossiers in the helper input
+  assert.equal(d.apps[0].dossier, null);
+  const input = loadFixtureInput(NOW);
+  input.dossiers = await fixtureDossiers();
+  const a = buildSnapshot(input).apps.find((x) => x.num === 1).dossier;
+  assert.equal(a.answers[0].a_short, 'Sous un mois.');
+  assert.equal(a.answers[0].origin, null);
+  assert.equal(a.answers[1].a_short, null);
+  assert.equal(a.answers[1].origin, 'annonce');
+  assert.equal(a.letter_text, 'Madame, Monsieur,\n\nJe vous propose ma candidature.\n\nBien cordialement,\nCamille Test');
+  assert.equal(a.source_choice, "Site de l'entreprise");
+  assert.equal(a.contact.name, 'Alex Exemple');
+  assert.equal(a.contact.profile_url, 'https://www.linkedin.com/in/alex-exemple');
+  const f = buildSnapshot(input).apps.find((x) => x.num === 6).dossier;
+  assert.equal(f.letter_text, null);
+  assert.equal(f.source_choice, null);
+  assert.equal(f.contact, null);
+});
+
+test('dossier text fields are bounded with a final ellipsis', async () => {
+  const input = loadFixtureInput(NOW);
+  input.dossiers = await fixtureDossiers();
+  const d = input.dossiers.dossiers['1'];
+  d.answers[0].a_short = 'a'.repeat(700);
+  d.letter.text = 'l'.repeat(7000);
+  d.source_choice = 's'.repeat(300);
+  d.contact.note = 'n'.repeat(700);
+  d.contact.message = 'm'.repeat(2000);
+  d.contact.name = 'N'.repeat(200);
+  d.contact.title = 'T'.repeat(200);
+  const o = buildSnapshot(input).apps.find((x) => x.num === 1).dossier;
+  const check = (v, max, ch) => { assert.equal([...v].length, max); assert.equal(v, ch.repeat(max - 1) + '…'); };
+  check(o.answers[0].a_short, 600, 'a');
+  check(o.letter_text, 6000, 'l');
+  check(o.source_choice, 120, 's');
+  check(o.contact.note, 600, 'n');
+  check(o.contact.message, 1500, 'm');
+  check(o.contact.name, 120, 'N');
+  check(o.contact.title, 120, 'T');
+});
+
+test('an invalid or hostile contact is dropped, the rest of the dossier stays', async () => {
+  for (const patch of [
+    { profile_url: 'https://linkedin.com.evil.test/in/x' },
+    { profile_url: 'javascript:alert(1)' },
+    { name: 'Alex\u0000' },
+    { search_url: 'https://evil.test/search' },
+  ]) {
+    const input = loadFixtureInput(NOW);
+    input.dossiers = await fixtureDossiers();
+    Object.assign(input.dossiers.dossiers['1'].contact, patch);
+    const o = buildSnapshot(input).apps.find((x) => x.num === 1).dossier;
+    assert.equal(o.contact, null, JSON.stringify(patch));
+    assert.equal(o.state, 'pret');
+    assert.equal(o.answers.length, 2);
+  }
+  const input = loadFixtureInput(NOW);
+  input.dossiers = await fixtureDossiers();
+  input.dossiers.dossiers['1'].contact.name = '<img src=x onerror=alert(1)>';
+  assert.equal(buildSnapshot(input).apps.find((x) => x.num === 1).dossier.contact.name, '<img src=x onerror=alert(1)>', 'plain text name is kept as data, escaped by the page');
+});
+
+test('a closed row (Rejected, Discarded, SKIP) never exports a contact', async () => {
+  const input = loadFixtureInput(NOW);
+  const store = await fixtureDossiers();
+  for (const [num, status] of [[7, 'Rejected'], [8, 'SKIP'], [3, 'Discarded']]) {
+    store.dossiers[String(num)] = { ...JSON.parse(JSON.stringify(store.dossiers['1'])), report_num: num };
+    if (status === 'Discarded') input.trackerContent = input.trackerContent.replace(/^(\| 3 \|.*?)\| Applied \|/m, '$1| Discarded |');
+  }
+  input.dossiers = store;
+  const s = buildSnapshot(input);
+  for (const num of [3, 7, 8]) {
+    const o = s.apps.find((x) => x.num === num);
+    assert.ok(['Discarded', 'Rejected', 'SKIP'].includes(o.status), `${num} ${o.status}`);
+    assert.ok(o.dossier, `dossier ${num} present`);
+    assert.equal(o.dossier.contact, null, `contact ${num}`);
+  }
+  assert.ok(s.apps.find((x) => x.num === 1).dossier.contact);
+});
+
+test('prep_requested_at comes from input.prepRequests', () => {
+  const input = loadFixtureInput(NOW);
+  input.prepRequests = { 1: { requested_at: '2026-11-26T08:15:00Z' } };
+  const s = buildSnapshot(input);
+  assert.equal(s.apps.find((a) => a.num === 1).prep_requested_at, '2026-11-26T08:15:00Z');
+  assert.equal(s.apps.find((a) => a.num === 2).prep_requested_at, null);
+  for (const bad of [undefined, null, [], 'x']) {
+    input.prepRequests = bad;
+    assert.ok(buildSnapshot(input).apps.every((a) => a.prep_requested_at === null));
+  }
 });

@@ -27,5 +27,11 @@ test('summarizeReport nulls a non-https url and truncates', () => {
 
 test('summarizeReport on empty input', () => {
   const r = summarizeReport('', 2);
-  assert.deepEqual(r, { num: 2, score: null, archetype: null, legitimacy: null, url: null, strengths: [], gaps: [] });
+  assert.deepEqual(r, { num: 2, score: null, archetype: null, legitimacy: null, url: null, salary: null, strengths: [], gaps: [] });
+});
+
+test('summarizeReport reads the optional Rémunération header', () => {
+  assert.equal(summarizeReport('**Rémunération:** 30-35 k€ + variable\n**Score:** 3/5\n', 1).salary, '30-35 k€ + variable');
+  assert.equal(summarizeReport('**Score:** 3/5\n', 1).salary, null);
+  assert.equal(summarizeReport('**Rémunération:**   \n', 1).salary, null);
 });

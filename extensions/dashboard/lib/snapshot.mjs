@@ -12,7 +12,8 @@ import { closeDatesByUrl, closeDateForUrl } from '../../../lib/posting-close.mjs
 import { loadYaml } from '../../../lib/yaml-document.mjs';
 import { isAggregatorUrl } from '../../../url-key.mjs';
 import { summarizeReport } from './report-summary.mjs';
-import { validateDossier } from '../../agents/lib/dossiers.mjs';
+import { validateDossier, validateContact, isLinkedInProfileUrl } from '../../agents/lib/dossiers.mjs';
+import { postedIndex, pipelinePosted, postingAge, atsOf } from '../../agents/lib/posting-age.mjs';
 import { validateSheet } from '../../agents/check-strategy.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -68,6 +69,16 @@ const ANSWER_Q_MAX = 300;
 const ANSWER_A_MAX = 1000;
 const REASONS_MAX = 5;
 const REASON_MAX = 200;
+// Hard export bounds of the dossier texts (a final « … » when cut).
+const A_SHORT_MAX = 600;
+const LETTER_TEXT_MAX = 6000;
+const CONTACT_NOTE_MAX = 600;
+const CONTACT_MESSAGE_MAX = 1500;
+const SOURCE_CHOICE_MAX = 120;
+const CONTACT_NAME_MAX = 120;
+const KIT_VALUE_MAX = 300;
+// A dossier of these statuses keeps no contact in the snapshot (the person is no longer worth writing to).
+const CLOSED = new Set(['Rejected', 'Discarded', 'SKIP']);
 const clip = (s, max) => {
   const cps = [...s];
   return cps.length > max ? `${cps.slice(0, max - 1).join('')}…` : s;
@@ -105,10 +116,28 @@ function cvFor(entry, hashes) {
   return { cv_url: a.url, cv_pages: a.pages, cv_stale: a.stale };
 }
 
+// The recruiter contact of a dossier, validated (validateContact) and bounded; null when absent, invalid (a look-alike
+// LinkedIn host, a control character...) or when the application is closed. An invalid contact never hides the dossier.
+function contactFor(c, status) {
+  if (c === undefined || c === null || CLOSED.has(status) || validateContact(c) !== null) return null;
+  const text = (v, max) => (typeof v === 'string' ? clip(v, max) : null);
+  return {
+    name: text(c.name, CONTACT_NAME_MAX),
+    title: text(c.title, CONTACT_NAME_MAX),
+    profile_url: c.profile_url,
+    search_url: c.search_url,
+    source_url: c.source_url,
+    found_at: c.found_at,
+    note: clip(c.note, CONTACT_NOTE_MAX),
+    message: clip(c.message, CONTACT_MESSAGE_MAX),
+    contacted_at: c.contacted_at,
+  };
+}
+
 // apps[i].dossier: what the dashboard shows of the dossier prepared for tracker row `num` (data/dossiers.json), with
 // its strategy sheet (input.strategies[num], bounded by validateSheet, then for display) and its letter assets. null
 // when the store has no valid dossier for that num. Answers and check reasons are bounded for display too.
-function dossierFor(store, num, sheets, assetEntry, hashes) {
+function dossierFor(store, num, sheets, assetEntry, hashes, status) {
   const d = isObj(store) && isObj(store.dossiers) ? store.dossiers[String(num)] : null;
   if (validateDossier(d) !== null) return null;
   const sheet = isObj(sheets) && Object.hasOwn(sheets, String(num)) && isObj(sheets[String(num)]) ? displaySheet(validateSheet(sheets[String(num)]).sheet) : null;
@@ -121,7 +150,15 @@ function dossierFor(store, num, sheets, assetEntry, hashes) {
     // « Pourquoi cette entreprise ? » drafted by Claude (letter.why_by), shown so the candidate can read and replace it
     why_draft: d.letter.why_by === 'claude' && typeof d.letter.why === 'string' && d.letter.why.trim() !== '' ? clip(d.letter.why, WHY_DRAFT_MAX) : null,
     message: d.message,
-    answers: d.answers.slice(0, ANSWERS_MAX).map((x) => ({ q: clip(x.q, ANSWER_Q_MAX), a: clip(x.a, ANSWER_A_MAX) })),
+    answers: d.answers.slice(0, ANSWERS_MAX).map((x) => ({
+      q: clip(x.q, ANSWER_Q_MAX),
+      a: clip(x.a, ANSWER_A_MAX),
+      a_short: typeof x.a_short === 'string' && x.a_short.trim() ? clip(x.a_short, A_SHORT_MAX) : null,
+      origin: x.origin === 'annonce' ? 'annonce' : null,
+    })),
+    letter_text: typeof d.letter.text === 'string' && d.letter.text.trim() ? clip(d.letter.text, LETTER_TEXT_MAX) : null,
+    source_choice: typeof d.source_choice === 'string' && d.source_choice.trim() ? clip(d.source_choice, SOURCE_CHOICE_MAX) : null,
+    contact: contactFor(d.contact, status),
     strategy: sheet,
     check_ok: d.check.ok,
     check_reasons: d.check.reasons.slice(0, REASONS_MAX).map((r) => clip(r, REASON_MAX)),
@@ -132,6 +169,16 @@ function dossierFor(store, num, sheets, assetEntry, hashes) {
     letter_stale: letter.stale,
   };
 }
+
+// The tracker's Via cell: null when empty or a dash.
+const viaOf = (v) => {
+  const t = typeof v === 'string' ? v.trim() : '';
+  return t && !/^[—–-]+$/.test(t) ? t : null;
+};
+const prepRequestedAt = (items, num) => {
+  const r = Object.hasOwn(items, String(num)) ? items[String(num)] : null;
+  return isObj(r) && typeof r.requested_at === 'string' ? r.requested_at : null;
+};
 
 function parseTracker(content) {
   const lines = String(content ?? '').replace(/\r/g, '').split('\n');
@@ -162,6 +209,73 @@ function parsePipeline(content) {
     offers.push({ url: parts[0], company: parts[1] || null, role: parts[2] || null });
   }
   return offers;
+}
+
+function profileDoc(profileYaml) {
+  let doc = null;
+  try { doc = loadYaml(String(profileYaml ?? '')); } catch { doc = null; }
+  return isObj(doc) ? doc : null;
+}
+
+const oneLine = (v) => String(v).replace(/[\s\p{Cc}]+/gu, ' ').trim();
+// A kit value: a one-line string (a number is written as is), at most 300 characters; anything else is absent.
+function kitText(v) {
+  if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+  if (typeof v !== 'string') return null;
+  const t = oneLine(v);
+  return t ? clip(t, KIT_VALUE_MAX) : null;
+}
+
+// '06 12 34 56 78' (a French number of 10 digits starting with 0) -> '+33 6 12 34 56 78'; any other number: null.
+function phoneIntl(phone) {
+  const d = String(phone).replace(/[\s.\-()]/g, '');
+  const m = /^0([1-9])(\d{8})$/.exec(d);
+  return m ? `+33 ${m[1]} ${m[2].replace(/(\d{2})(?=\d)/g, '$1 ')}` : null;
+}
+
+// 'linkedin.com/in/x' or any linkedin host variant -> 'https://www.linkedin.com/in/x'; not a LinkedIn profile: null.
+function linkedinUrl(v) {
+  const t = kitText(v);
+  if (!t) return null;
+  const u = t.replace(/^(?:https?:\/\/)?(?:www\.|fr\.)?linkedin\.com\//i, 'https://www.linkedin.com/');
+  return isLinkedInProfileUrl(u) ? u : null;
+}
+
+// snapshot.kit: [{key, label, value}], the facts the candidate retypes in application forms, read only from the
+// profile (candidate, cover_letter.notice_period_days, form_kit). An absent field is left out; an unreadable profile
+// gives [].
+function buildKit(profileYaml) {
+  const doc = profileDoc(profileYaml);
+  if (!doc) return [];
+  const c = isObj(doc.candidate) ? doc.candidate : {};
+  const k = isObj(doc.form_kit) ? doc.form_kit : {};
+  const out = [];
+  const add = (key, label, value) => { if (value) out.push({ key, label, value }); };
+  const full = kitText(c.full_name);
+  const sp = full ? full.indexOf(' ') : -1;
+  add('first_name', 'Prénom', full ? (sp < 0 ? full : full.slice(0, sp)) : null);
+  add('last_name', 'Nom', sp < 0 ? null : full.slice(sp + 1));
+  add('email', 'E-mail', kitText(c.email));
+  const phone = kitText(c.phone);
+  add('phone', 'Téléphone', phone);
+  add('phone_intl', 'Téléphone (international)', phone ? phoneIntl(phone) : null);
+  add('city', 'Ville', kitText(c.location));
+  add('linkedin', 'LinkedIn', linkedinUrl(c.linkedin));
+  add('driving_licence', 'Permis', kitText(k.driving_licence));
+  if (Array.isArray(k.languages)) {
+    for (const l of k.languages) {
+      if (isObj(l)) add('language', kitText(l.name), kitText(l.level));
+    }
+  }
+  add('years_experience', 'Expérience (années)', kitText(c.years_of_experience));
+  const days = isObj(doc.cover_letter) ? doc.cover_letter.notice_period_days : null;
+  add('notice', 'Préavis', kitText(k.notice) ?? (Number.isFinite(days) && days >= 0 ? `${days} jours` : null));
+  const consents = isObj(k.consents) ? k.consents : {};
+  add('consent_data', 'Consentement données', kitText(consents.data_processing));
+  add('consent_offers', 'Consentement offres', kitText(consents.job_offers_email));
+  add('salary_digits', 'Salaire (chiffres)', kitText(k.salary_digits));
+  add('salary_sentence', 'Phrase salaire', kitText(k.salary_sentence));
+  return out;
 }
 
 function firstName(profileYaml) {
@@ -209,6 +323,9 @@ export function buildSnapshot(input) {
   const statusByNum = trackerStatusByNum(input.trackerContent);
   const loggedApplied = statusLogAppliedDates(input.statusLogContent);
   const lastChange = lastChangeByNum(input.statusLogContent);
+  const postedIdx = postedIndex(input.scanHistoryContent ?? '');
+  const pipePosted = pipelinePosted(input.pipelineContent ?? '');
+  const prepRequests = isObj(input.prepRequests) ? input.prepRequests : {};
   const closeIndex = closeDatesByUrl(input.scanHistoryContent ?? '');
   const reports = (input.reports ?? []).map((r) => summarizeReport(r.content, r.num));
   const reportByNum = new Map(reports.map((r) => [r.num, r]));
@@ -242,8 +359,13 @@ export function buildSnapshot(input) {
       next_followup: f ? f.next : null,
       followup_urgency: f ? f.urgency : null,
       closes_at: (url && closeDateForUrl(closeIndex, url)) || null,
+      posted: postingAge({ urls: [url], reportNum, evaluatedOn: date, index: postedIdx, pipeline: pipePosted, today }),
+      ats: atsOf(url),
+      via: viaOf(row.via),
+      salary: rep ? rep.salary : null,
+      prep_requested_at: prepRequestedAt(prepRequests, row.num),
       ...cvFor(cvAssets[String(row.num)], cvHashes),
-      dossier: dossierFor(input.dossiers, row.num, input.strategies, cvAssets[String(row.num)], cvHashes),
+      dossier: dossierFor(input.dossiers, row.num, input.strategies, cvAssets[String(row.num)], cvHashes, status),
     };
   });
 
@@ -289,6 +411,7 @@ export function buildSnapshot(input) {
     generation: now.toISOString(),
     generated_at: now.toISOString(),
     profile: { first_name: firstName(input.profileYaml) },
+    kit: buildKit(input.profileYaml),
     apps,
     offers: parsePipeline(input.pipelineContent),
     stats: computeTrackerStats(input.trackerContent),

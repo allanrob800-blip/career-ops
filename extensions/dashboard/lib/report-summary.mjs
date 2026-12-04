@@ -50,6 +50,7 @@ export function summarizeReport(markdown, num) {
     archetype: header(md, 'Archetype'),
     legitimacy: header(md, 'Legitimacy'),
     url: url && url.startsWith('https://') ? url : null,
+    salary: header(md, 'Rémunération'),
     strengths,
     gaps,
   };

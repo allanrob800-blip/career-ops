@@ -49,6 +49,27 @@ Si la synchronisation s'arrête en route, la génération précédente reste ent
 
 `node extensions/dashboard/export.mjs` sans option affiche `{"docs": […]}` ; `--summary` donne la taille de chaque document.
 
+## Contenu de l'instantané (champs ajoutés)
+
+- `snapshot/meta.kit` : `[{key, label, value}]`, les informations que la candidate retape dans les formulaires, lues **uniquement** dans `config/profile.yml` (jamais dans `cv.md`) : `first_name`, `last_name`, `email`, `phone`, `phone_intl` (numéro français à 10 chiffres seulement), `city`, `linkedin`, `driving_licence`, une entrée `language` par langue, `years_experience`, `notice`, `consent_data`, `consent_offers`, `salary_digits`, `salary_sentence`. Un champ absent n'apparaît pas ; un profil illisible donne `[]`. Chaque valeur tient sur une ligne, 300 caractères au plus.
+- `apps[i]` : `posted` (`{on, basis: 'publiee'|'vue', days}` ou `null` : date de publication de `scan-history.tsv` ou de `pipeline.md`, sinon date de la ligne du tracker), `ats` (famille d'ATS déduite de l'hôte de l'URL), `via` (cellule Via du tracker), `salary` (en-tête facultatif `**Rémunération:**` du rapport) et `prep_requested_at` (`data/prep-requests.json`).
+- `apps[i].dossier` : `answers[].a_short`, `answers[].origin`, `letter_text`, `source_choice` et `contact` (validé par `validateContact`, `null` s'il est invalide ou si la ligne est Rejected, Discarded ou SKIP). Bornes dures, avec un « … » final : `a_short` 600, `letter_text` 6000, `contact.note` 600, `contact.message` 1500, `source_choice` 120, `contact.name` et `contact.title` 120.
+
+### Bloc `form_kit` de `config/profile.yml`
+
+```yaml
+form_kit:
+  driving_licence: "Permis B"
+  languages:
+    - { name: "Allemand", level: "Courant (C1)" }
+  notice: "1 mois"            # absent : « {cover_letter.notice_period_days} jours »
+  consents: { data_processing: "Oui", job_offers_email: "Non" }
+  salary_digits: "42000"
+  salary_sentence: "…"
+```
+
+`export.mjs` lit aussi `data/prep-requests.json` (`{schema: 1, items: {"<n° tracker>": {requested_at}}}`) ; absent ou invalide, il ne donne aucune demande.
+
 ## CV des candidatures
 
 Chaque candidature peut montrer son CV adapté : la fiche de la candidature (ligne du tableau, ou `CapApp.openApp(num)`) a un bouton « Voir le CV », et la ligne porte une petite marque « CV ». Le CV s'affiche dans la fiche elle-même, page par page, en images (« ← Retour » ou Échap revient à la fiche).

@@ -814,3 +814,26 @@ test('a throwing cap or pipeline writer rejects only its own requests', async ()
     assert.equal(by.c.state, 'applied');
   } finally { if (saved === undefined) delete process.env.CAREER_OPS_ROOT; else process.env.CAREER_OPS_ROOT = saved; }
 });
+
+test('remettre_url finds a localized Pending section (En attente / Traitees)', () => {
+  const url = 'https://careers.hotel-exemple.test/offres/77';
+  writeFileSync(pipeFile(), '# Pipeline\n\n## En attente\n\n- [ ] https://a.exemple.test/1\n\n## Traitées\n\n- [x] https://d.exemple.test/4\n');
+  assert.equal(run([remettreUrl('a', url)]).results[0].state, 'applied');
+  assert.equal(readFileSync(pipeFile(), 'utf8'),
+    `# Pipeline\n\n## En attente\n\n- [ ] https://a.exemple.test/1\n- [ ] ${url}\n\n## Traitées\n\n- [x] https://d.exemple.test/4\n`);
+});
+
+test('remettre_url with no pending section lands just before the processed one', () => {
+  const url = 'https://careers.hotel-exemple.test/offres/77';
+  writeFileSync(pipeFile(), '# Pipeline\n\n## Processed\n\n- [x] https://d.exemple.test/4\n');
+  assert.equal(run([remettreUrl('a', url)]).results[0].state, 'applied');
+  assert.equal(readFileSync(pipeFile(), 'utf8'), `# Pipeline\n\n- [ ] ${url}\n\n## Processed\n\n- [x] https://d.exemple.test/4\n`);
+});
+
+test('remettre_url keeps CRLF and places the line in the Pending section', () => {
+  const url = 'https://careers.hotel-exemple.test/offres/77';
+  writeFileSync(pipeFile(), '# Pipeline\r\n\r\n## Pending\r\n\r\n- [ ] https://a.exemple.test/1\r\n\r\n## Processed\r\n\r\n- [x] https://d.exemple.test/4\r\n');
+  assert.equal(run([remettreUrl('a', url)]).results[0].state, 'applied');
+  assert.equal(readFileSync(pipeFile(), 'utf8'),
+    `# Pipeline\r\n\r\n## Pending\r\n\r\n- [ ] https://a.exemple.test/1\r\n- [ ] ${url}\r\n\r\n## Processed\r\n\r\n- [x] https://d.exemple.test/4\r\n`);
+});

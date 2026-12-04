@@ -25,6 +25,7 @@ import { getCareerOpsRoot, resolveTrackerPath } from '../../path-resolver.mjs';
 import { trackerStatusByNum } from '../../stats.mjs';
 import { parseTrackerRow, resolveColumns } from '../../tracker-parse.mjs';
 import { parseFollowups } from '../../followup-cadence.mjs';
+import { sectionKind } from '../../lib/pipeline-sections.mjs';
 import { parseDbLines } from './lib/db-lines.mjs';
 import { readDossiers, writeDossiers, setWhy, addRetouche, setValidated, clearValidated, setContacted, purgeContact, normalizeText } from '../agents/lib/dossiers.mjs';
 import { readCapOffres, writeCapOffres, itemOf, isoOrNull } from '../agents/lib/cap-offres.mjs';
@@ -330,7 +331,6 @@ function capSession(writeReg = writeCapOffres) {
 }
 
 const oneLineText = (v) => String(v ?? '').replace(/[\s\p{Cc}|]+/gu, ' ').trim().slice(0, 120);
-const PENDING_HEADING = /^#{1,6}\s*Pending\b/i;
 const ANY_HEADING = /^#{1,6}\s/;
 
 // « Remettre dans la liste » requests of one run: lines added to data/pipeline.md, written once.
@@ -381,8 +381,9 @@ function pipelineSession(writeText = writeTextAtomic) {
       const company = s ? oneLineText(s.company) : '';
       const role = s ? oneLineText(s.title) : '';
       const line = `- [ ] ${data.url}${company ? ` | ${company}${role ? ` | ${role}` : ''}` : ''}`;
-      // After the last pending line of the Pending section; else at the end of that section; else at the end of the file.
-      const start = lines.findIndex((l) => PENDING_HEADING.test(l));
+      // After the last pending line of the pending section (any language); else at its end; with no pending section,
+      // just before the processed one; else at the end of the file.
+      const start = lines.findIndex((l) => sectionKind(l) === 'pending');
       let at = lines.length;
       if (start >= 0) {
         let end = lines.length;
@@ -392,7 +393,9 @@ function pipelineSession(writeText = writeTextAtomic) {
         if (last === start) for (let i = start + 1; i < end; i++) if (lines[i].trim()) last = i;
         at = last + 1;
       }
-      lines.splice(at, 0, line);
+      const processed = start < 0 ? lines.findIndex((l) => sectionKind(l) === 'processed') : -1;
+      if (processed >= 0) lines.splice(processed, 0, line, '');
+      else lines.splice(at, 0, line);
       changed = true;
       return null;
     },

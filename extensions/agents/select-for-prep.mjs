@@ -12,6 +12,7 @@ import { trackerStatusByNum } from '../../stats.mjs';
 import { isMainModule } from '../../lib/is-main-module.mjs';
 import { summarizeReport } from '../dashboard/lib/report-summary.mjs';
 import { readDossiers } from './lib/dossiers.mjs';
+import { readPrepRequests } from './lib/prep-requests.mjs';
 import { isAggregatorUrl } from '../../url-key.mjs';
 
 export const MIN_SCORE = 4.0;
@@ -37,9 +38,10 @@ function preparedOn(dossiers, today) {
 
 // Why an Evaluated row is not prepared today, or null when it may be. Checks run in this order; the first that
 // fails is reported.
-function exclusion(row, legitimacyByReport, dossiers) {
+// A requested row (the candidate pressed « Préparer le dossier ») skips the score floor only.
+function exclusion(row, legitimacyByReport, dossiers, isRequested) {
   if (typeof row.score !== 'number' || Number.isNaN(row.score)) return 'no score';
-  if (row.score < MIN_SCORE) return `score below ${MIN_SCORE.toFixed(1)}`;
+  if (!isRequested && row.score < MIN_SCORE) return `score below ${MIN_SCORE.toFixed(1)}`;
   const d = dossiers[String(row.num)];
   const state = isObj(d) ? d.state : null;
   if (state === 'pret') return 'dossier ready (pret)';
@@ -58,30 +60,43 @@ function exclusion(row, legitimacyByReport, dossiers) {
  * (an `a_refaire` dossier is prepared again), by score descending then number ascending, at most `max`.
  * `max` is a daily cap: with `today` (YYYY-MM-DD, Europe/Paris), dossiers already prepared that Paris day count
  * against it (never below 0).
+ * requested (optional): Map(tracker num → requested_at ISO). Those rows skip the 4.0 floor only (every other
+ * exclusion applies), come first by requested_at then number, and still count against the daily cap. When given,
+ * every candidate and skipped entry carries `requested: boolean`.
  * rows: [{num, status, score: number|null, company, role, url, report_num: number|null}].
  * legitimacyByReport: Map(report_num → tier). Every Evaluated row left out is in `skipped` with its reason, by
  * number; rows of any other status are not listed at all (the daily routine reads this output).
  */
-export function selectForPrep({ rows, legitimacyByReport, store, max = DEFAULT_MAX, today }) {
+export function selectForPrep({ rows, legitimacyByReport, store, max = DEFAULT_MAX, today, requested }) {
   if (!Number.isInteger(max) || max < 0) throw new TypeError('max must be a non-negative integer');
   if (today !== undefined && !(typeof today === 'string' && DAY.test(today))) throw new TypeError('today must be YYYY-MM-DD');
   const dossiers = isObj(store) && isObj(store.dossiers) ? store.dossiers : {};
   const doneToday = today === undefined ? 0 : preparedOn(dossiers, today);
   const cap = Math.max(0, max - doneToday);
   const legit = legitimacyByReport instanceof Map ? legitimacyByReport : new Map();
+  const reqMap = requested instanceof Map ? requested : null;
+  const reqAt = (num) => (reqMap?.has(num) ? Date.parse(reqMap.get(num)) : null);
+  const flag = (num, o) => (reqMap ? { ...o, requested: reqMap.has(num) } : o);
   const kept = [];
   const skipped = [];
   for (const row of rows ?? []) {
     if (row.status !== 'Evaluated') continue;
-    const reason = exclusion(row, legit, dossiers);
-    if (reason) skipped.push({ num: row.num, reason });
+    const reason = exclusion(row, legit, dossiers, reqMap?.has(row.num) === true);
+    if (reason) skipped.push(flag(row.num, { num: row.num, reason }));
     else kept.push(row);
   }
-  kept.sort((a, b) => b.score - a.score || a.num - b.num);
+  kept.sort((a, b) => {
+    const ra = reqAt(a.num);
+    const rb = reqAt(b.num);
+    if (ra !== null && rb !== null) return (ra - rb) || a.num - b.num;
+    if (ra !== null) return -1;
+    if (rb !== null) return 1;
+    return b.score - a.score || a.num - b.num;
+  });
   const limitReason = `daily limit reached (max ${max}, ${doneToday} already prepared today)`;
-  for (const row of kept.slice(cap)) skipped.push({ num: row.num, reason: limitReason });
+  for (const row of kept.slice(cap)) skipped.push(flag(row.num, { num: row.num, reason: limitReason }));
   skipped.sort((a, b) => a.num - b.num);
-  const candidates = kept.slice(0, cap).map(({ num, report_num, company, role, score, url }) => ({
+  const candidates = kept.slice(0, cap).map(({ num, report_num, company, role, score, url }) => flag(num, {
     num, report_num, company, role, score, url: url ?? null,
   }));
   return { candidates, skipped };
@@ -194,6 +209,9 @@ if (isMainModule(import.meta.url)) {
     ? { letters: selectLetters(store) }
     : opts.whyMissing
     ? { why_missing: selectWhyMissing(store, trackerStatusByNum(read(resolveTrackerPath(root)))) }
-    : selectForPrep({ ...loadInput(root), store, max: opts.max, today: parisDay(new Date()) });
+    : selectForPrep({
+      ...loadInput(root), store, max: opts.max, today: parisDay(new Date()),
+      requested: new Map(Object.entries(readPrepRequests(root).items).map(([n, v]) => [Number(n), v.requested_at])),
+    });
   process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);
 }

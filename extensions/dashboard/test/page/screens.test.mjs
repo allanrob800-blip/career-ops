@@ -260,6 +260,7 @@ test('Application sheet: status request -> pending doc + pending badge in the sh
     await p.page.evaluate(() => CapApp.openApp(3));
     const dlg = p.page.locator('.dlg[role=dialog][aria-modal=true]');
     await dlg.waitFor();
+    await p.page.evaluate(() => { const d = document.querySelector('#app-detail .suivi-other'); if (d) d.open = true; });
     assert.match(await dlg.innerText(), /Cobalt SAS/);
     const options = await dlg.locator('#detail-status option').evaluateAll((os) => os.map((o) => o.value));
     assert.deepEqual(options, ['Evaluated', 'Speculative', 'Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected', 'Discarded', 'SKIP']);
@@ -490,11 +491,17 @@ const withApp = (num, patch) => {
   for (const [k, v] of Object.entries(docs)) if (k.startsWith('snapshot/apps-')) for (const a of v.items) if (a.num === num) Object.assign(a, patch);
   return docs;
 };
-async function openSheet(p, num) {
+async function openSheetRaw(p, num) {
   await go(p, 'offres');
   await p.page.evaluate((n) => CapApp.openApp(n), num);
   const dlg = p.page.locator('.dlg[role=dialog][aria-modal=true]');
   await dlg.waitFor();
+  return dlg;
+}
+// the status and note forms sit under « Autre changement » (closed by default): the helper opens it
+async function openSheet(p, num) {
+  const dlg = await openSheetRaw(p, num);
+  await p.page.evaluate(() => { const d = document.querySelector('#app-detail .suivi-other'); if (d) d.open = true; });
   return dlg;
 }
 async function openViewer(p, num) {
@@ -705,7 +712,7 @@ test('Sheet: decision (validate, retouche, refusal) then documents (strategy, vi
     await p.page.keyboard.press('Escape');
     dlg = await openSheet(p, 1);
     const sec = dlg.locator('.cv-space');
-    assert.deepEqual(await dlg.locator('[data-block]:not([hidden]) > summary').allInnerTexts(), ['Offre', 'Décision', 'Documents', 'Kit de copier-coller', 'Suivi']);
+    assert.deepEqual(await dlg.locator('[data-block]:not([hidden]) > summary').allInnerTexts(), ['Offre', 'Décision', 'Documents', 'Kit de copier-coller', 'Recruteur', 'Suivi']);
     await sec.locator('[data-dl=cv]').waitFor();
     assert.deepEqual(await p.page.evaluate(sectionOrder), ['valider', 'retouche', 'refuser', 'strategie', 'voir-cv', 'voir-lettre', 'dl-cv', 'dl-lettre', 'copier', 'pourquoi']);
     // the strategy card: title, angle, proof with its source, kept keywords, dropped keywords with the reason, gaps
@@ -1459,18 +1466,27 @@ test('Accueil « À envoyer »: a pending valider with a malformed created_at co
 });
 
 // ---- Task 8: the sheet (fiche), one block per concern, opened from Offres ----
+// a contact (fictitious recruiter) on the dossier of app `num`; works on an app with no dossier too (then dossier = {contact})
+const CONTACT = { name: 'Léa Martin', title: 'Responsable recrutement', profile_url: 'https://www.linkedin.com/in/lea-martin-test/',
+  search_url: 'https://www.linkedin.com/search/results/people/?keywords=Acme%20recrutement', source_url: 'https://www.acme.test/equipe',
+  found_at: '2026-11-26T08:00:00Z', note: 'Bonjour Léa, je candidate au poste de Data Lead chez Acme.', message: 'Merci d\'avoir accepté.\n\nJe serais ravie d\'échanger sur le poste.', contacted_at: null };
+const withContact = (num, patch = {}, docs = DOCS) => {
+  const d = structuredClone(docs);
+  for (const [k, v] of Object.entries(d)) if (k.startsWith('snapshot/apps-')) for (const a of v.items) if (a.num === num) a.dossier = { ...(a.dossier || {}), contact: patch === null ? null : { ...CONTACT, ...patch } };
+  return d;
+};
 const blockOrder = (p) => p.page.locator('#app-detail [data-block]').evaluateAll((els) => els.map((e) => e.dataset.block));
 const LETTER = 'Bonjour 😀 à tous.\n\nDeuxième paragraphe.\n\nCordialement';
 
-test('Sheet: blocks in the order head, decision, documents, kit, contact, suivi; no decision and no documents without a dossier', async () => {
-  const p = await openCv({ docs: withDossier(1) });
+test('Sheet: blocks in the order head, decision, documents, kit, contact, suivi; no decision and no documents without a dossier; no contact block without a contact', async () => {
+  const p = await openCv({ docs: withContact(1, {}, withDossier(1)) });
   try {
     await openSheet(p, 1);
     assert.deepEqual(await blockOrder(p), ['head', 'decision', 'documents', 'kit', 'contact', 'suivi']);
     assert.ok(await p.page.locator('#app-detail details.fiche-block').count() >= 6);
     await p.page.keyboard.press('Escape');
     await openSheet(p, 3);
-    assert.deepEqual(await blockOrder(p), ['head', 'kit', 'contact', 'suivi']);
+    assert.deepEqual(await blockOrder(p), ['head', 'kit', 'suivi'], 'no contact: no contact block');
     assert.equal(await p.page.locator('#app-detail #validate-btn, #app-detail #form-retouche, #app-detail #refuse-btn, #app-detail .letter-text').count(), 0);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
@@ -1776,3 +1792,295 @@ test('Kit: a fixed value starting with + or # is copied unchanged; the letter co
     assert.deepEqual(await copied(q), ['Un gras mot.\n\npuce']);
   } finally { await q.close(); }
 });
+
+// ---- Task 10: Recruteur and Suivi ----
+const contactBlock = (dlg) => dlg.locator('[data-block=contact]');
+
+test('Recruiter block: name, role, source host, date; « Ouvrir le profil » is a new-tab LinkedIn link; counters 200 and 500; each text has its « Copier »', async () => {
+  const p = await openCv({ docs: withContact(1, {}, withDossier(1)), init: clipboardStub });
+  try {
+    const dlg = await openSheet(p, 1);
+    const c = contactBlock(dlg);
+    const txt = await c.innerText();
+    assert.match(txt, /Léa Martin/);
+    assert.match(txt, /Responsable recrutement/);
+    assert.match(txt, /acme\.test/);
+    assert.match(txt, /26 nov/);
+    const a = c.locator('a.contact-profile');
+    assert.equal((await a.innerText()).trim(), 'Ouvrir le profil');
+    assert.equal(await a.getAttribute('href'), 'https://www.linkedin.com/in/lea-martin-test/');
+    assert.equal(await a.getAttribute('target'), '_blank');
+    assert.equal(await a.getAttribute('rel'), 'noopener noreferrer');
+    assert.equal(await c.locator('a.contact-search').count(), 0);
+    const n1 = [...CONTACT.note].length, n2 = [...CONTACT.message].length;
+    assert.equal((await c.locator('[data-text=note] .kit-count').innerText()).trim(), `${n1} / 200`);
+    assert.equal((await c.locator('[data-text=message] .kit-count').innerText()).trim(), `${n2} / 500`);
+    assert.equal(await c.locator('.kit-count.over').count(), 0);
+    await c.locator('[data-text=note] .kit-copy').click();
+    await c.locator('[data-text=message] .kit-copy').click();
+    assert.deepEqual(await copied(p), [CONTACT.note, CONTACT.message]);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Recruiter block: without a profile the button is « Chercher sur LinkedIn » to search_url; a long note turns its counter orange; a refused copy selects the text', async () => {
+  const long = 'x'.repeat(250);
+  const p = await openCv({ docs: withContact(1, { profile_url: null, note: long, message: 'y'.repeat(501) }, withDossier(1)), init: clipboardStub });
+  try {
+    const dlg = await openSheet(p, 1);
+    const c = contactBlock(dlg);
+    assert.equal(await c.locator('a.contact-profile').count(), 0);
+    const s = c.locator('a.contact-search');
+    assert.equal((await s.innerText()).trim(), 'Chercher sur LinkedIn');
+    assert.equal(await s.getAttribute('href'), CONTACT.search_url);
+    assert.equal(await s.getAttribute('rel'), 'noopener noreferrer');
+    assert.equal(await c.locator('[data-text=note] .kit-count').evaluate((e) => e.classList.contains('over')), true);
+    assert.equal(await c.locator('[data-text=message] .kit-count').evaluate((e) => e.classList.contains('over')), true);
+    assert.equal((await c.locator('[data-text=note] .kit-count').innerText()).trim(), '250 / 200');
+    assert.equal((await c.locator('[data-text=message] .kit-count').innerText()).trim(), '501 / 500');
+    await p.page.evaluate(() => { window.__clipFail = true; });
+    await c.locator('[data-text=note] .kit-copy').click();
+    assert.match(await c.locator('.contact-err').innerText(), /électionnez le texte/i);
+    assert.equal(await p.page.evaluate(() => getSelection().toString()), long);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Recruiter block: no contact, no block; no profile and no search link, no button at all', async () => {
+  const p = await openCv({ docs: withContact(1, null, withDossier(1)) });
+  try {
+    const dlg = await openSheet(p, 1);
+    assert.equal(await dlg.locator('[data-block=contact]').count(), 0);
+  } finally { await p.close(); }
+  const q = await openCv({ docs: withContact(3, { profile_url: null, search_url: 'https://evil.test/search/results/people/?keywords=x' }) });
+  try {
+    const dlg = await openSheet(q, 3);
+    assert.equal(await contactBlock(dlg).count(), 1);
+    assert.equal(await contactBlock(dlg).locator('a.contact-profile, a.contact-search').count(), 0);
+    assert.equal(await contactBlock(dlg).locator('a[href*="evil"]').count(), 0);
+  } finally { await q.close(); }
+});
+
+test('Recruiter block: hostile contact (look-alike host, javascript:, markup in the name) never renders as a link or as markup', async () => {
+  const bad = ['https://linkedin.com.evil.test/in/x', 'https://evil.test/in/x?u=https://www.linkedin.com/in/x', 'javascript:alert(1)', 'http://www.linkedin.com/in/x',
+    'https://user:pw@www.linkedin.com/in/x', 'https://www.linkedin.com:8443/in/x', ' https://www.linkedin.com/in/x', 'https://www.linkedin.com/company/x', 'https://www.linkedin.com/in/x/y', 'https://m.linkedin.com/in/x'];
+  for (const url of bad) {
+    const p = await openCv({ docs: withContact(1, { profile_url: url, search_url: url, source_url: 'javascript:alert(1)', name: HOSTILE, title: HOSTILE }, withDossier(1)) });
+    try {
+      const dlg = await openSheet(p, 1);
+      const c = contactBlock(dlg);
+      assert.equal(await c.locator('a').count(), 0, `a link for ${url}`);
+      assert.equal(await c.locator('img').count(), 0);
+      assert.ok((await c.innerText()).includes(HOSTILE));
+      assert.deepEqual(p.dialogs, []);
+      assert.deepEqual(p.errors, []);
+    } finally { await p.close(); }
+  }
+  const q = await openCv({ docs: withContact(1, { source_url: 'javascript:alert(1)' }, withDossier(1)) });
+  try {
+    const dlg = await openSheet(q, 1);
+    const c = contactBlock(dlg);
+    assert.equal(await c.locator('a[href^="javascript"]').count(), 0);
+    assert.equal(await c.locator('a').count(), 1, 'only the LinkedIn profile link');
+    assert.deepEqual(await q.page.evaluate(() => [CapUI.isLinkedInProfileUrl('https://fr.linkedin.com/in/x'), CapUI.isLinkedInProfileUrl('https://linkedin.com/in/x/'), CapUI.isLinkedInProfileUrl('https://www.linkedin.com/in/'),
+      CapUI.isLinkedInProfileUrl(null), CapUI.isLinkedInProfileUrl('https://www.linkedin.com/in/x\n')]), [true, true, false, false, false]);
+  } finally { await q.close(); }
+});
+
+test('« J\'ai contacté »: one contacte request on a double click, then « Contacté le … »; hidden when contacted_at is set; kept after reopening before the sync', async () => {
+  const p = await openCv({ docs: withContact(1, {}, withDossier(1)) });
+  try {
+    await p.page.evaluate(() => { const o = CapData.requestContacted; CapData.requestContacted = async (...a) => { await new Promise((r) => setTimeout(r, 250)); return o(...a); }; });
+    const dlg = await openSheet(p, 1);
+    await dlg.locator('#contacted-btn').dblclick();
+    await dlg.locator('.contact-done').waitFor();
+    assert.match(await dlg.locator('.contact-done').innerText(), /Contacté le \d+ nov/);
+    await p.page.waitForTimeout(400);
+    assert.equal((await requests(p)).filter((r) => r.type === 'contacte' && r.ref === 1).length, 1);
+    assert.equal(await dlg.locator('#contacted-btn').count(), 0);
+    await p.page.keyboard.press('Escape');
+    const again = await openSheet(p, 1);
+    assert.match(await again.locator('.contact-done').innerText(), /Contacté le/);
+    assert.equal(await again.locator('#contacted-btn').count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  const q = await openCv({ docs: withContact(1, { contacted_at: '2026-11-26T09:00:00Z' }, withDossier(1)) });
+  try {
+    const dlg = await openSheet(q, 1);
+    assert.equal(await dlg.locator('#contacted-btn').count(), 0);
+    assert.match(await dlg.locator('.contact-done').innerText(), /Contacté le 26 nov/);
+  } finally { await q.close(); }
+});
+
+test('« J\'ai contacté »: a failed request enables the button again and says why', async () => {
+  const p = await openCv({ docs: withContact(1, {}, withDossier(1)) });
+  try {
+    await p.page.evaluate(() => { CapData.requestContacted = async () => { throw new Error('Pas de contact enregistré pour cette offre'); }; });
+    const dlg = await openSheet(p, 1);
+    await dlg.locator('#contacted-btn').click();
+    await dlg.locator('#err-contacted').waitFor();
+    assert.match(await dlg.locator('#err-contacted').innerText(), /Pas de contact enregistré/);
+    assert.equal(await dlg.locator('#contacted-btn').isDisabled(), false);
+    assert.equal(await dlg.locator('.contact-done').count(), 0);
+  } finally { await p.close(); }
+});
+
+const suivi = (dlg) => dlg.locator('[data-block=suivi]');
+
+test('Suivi: status, history and next follow-up; the status and note forms sit under « Autre changement », closed', async () => {
+  const p = await openCv({});
+  try {
+    const dlg = await openSheetRaw(p, 2);
+    const s = suivi(dlg);
+    const t = await s.innerText();
+    assert.match(t, /Envoyée/);
+    assert.match(t, /Prochaine relance/);
+    assert.match(t, /17 nov/);
+    assert.equal(await s.locator('.history li').count() > 0, true);
+    const other = s.locator('details.suivi-other');
+    assert.match(await other.locator('summary').innerText(), /Autre changement/);
+    assert.equal(await other.evaluate((e) => e.open), false);
+    assert.equal(await other.locator('#form-status').count(), 1);
+    assert.equal(await other.locator('#form-note').count(), 1);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi: the block is open only when it carries an action to take now', async () => {
+  const p = await openCv({});
+  try {
+    const isOpen = async (num) => { const dlg = await openSheetRaw(p, num); const o = await suivi(dlg).evaluate((e) => e.open); await p.page.keyboard.press('Escape'); return o; };
+    assert.equal(await isOpen(2), true, 'Applied: « J\'ai relancé » and a due follow-up');
+    assert.equal(await isOpen(7), false, 'Rejected: nothing to do');
+  } finally { await p.close(); }
+});
+
+test('Suivi: « J\'ai envoyé » only for an Evaluated row; one status request → Applied on a double click; « Envoi enregistré »', async () => {
+  const p = await openCv({ docs: withApp(3, { status: 'Evaluated' }) });
+  try {
+    await p.page.evaluate(() => { const o = CapData.requestStatus; CapData.requestStatus = async (...a) => { await new Promise((r) => setTimeout(r, 250)); return o(...a); }; });
+    const dlg = await openSheetRaw(p, 3);
+    assert.equal(await suivi(dlg).evaluate((e) => e.open), true);
+    assert.equal(await dlg.locator('#sent-btn').count(), 1);
+    assert.equal(await dlg.locator('#relance-btn').count(), 0);
+    await dlg.locator('#sent-btn').dblclick();
+    await dlg.locator('.sent-done').waitFor();
+    assert.match(await dlg.locator('.sent-done').innerText(), /Envoi enregistré/);
+    await p.page.waitForTimeout(400);
+    const st = (await requests(p)).filter((r) => r.type === 'status');
+    assert.equal(st.length, 1);
+    assert.deepEqual([st[0].ref, st[0].from_status, st[0].to_status], [3, 'Evaluated', 'Applied']);
+    assert.equal(await dlg.locator('#sent-btn').count(), 0);
+    await p.page.keyboard.press('Escape');
+    const again = await openSheet(p, 3);
+    assert.equal(await again.locator('#sent-btn').count(), 0, 'a pending status request hides it');
+    assert.match(await again.locator('.sent-done').textContent(), /Envoi enregistré/, 'the block is closed: read the text, not the rendering');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  const q = await openCv({});
+  try {
+    for (const num of [2, 7]) { const dlg = await openSheet(q, num); assert.equal(await dlg.locator('#sent-btn').count(), 0, `row ${num}`); await q.page.keyboard.press('Escape'); }
+  } finally { await q.close(); }
+});
+
+test('Suivi: the follow-up text of followups_due is shown with « Copier » (plain text); « J\'ai relancé » only for a sent row, one relance request', async () => {
+  const p = await openCv({ init: clipboardStub });
+  try {
+    await p.page.evaluate(() => { const o = CapData.requestRelance; CapData.requestRelance = async (...a) => { await new Promise((r) => setTimeout(r, 250)); return o(...a); }; });
+    const dlg = await openSheet(p, 2);
+    const box = suivi(dlg).locator('.followup-box');
+    assert.equal(await box.locator('.followup-text').evaluate((e) => e.textContent), BOREALIS_TEXT);
+    await box.locator('.followup-copy').click();
+    assert.deepEqual(await copied(p), [BOREALIS_TEXT]);
+    await p.page.evaluate(() => { window.__clipFail = true; });
+    await box.locator('.followup-copy').click();
+    assert.match(await box.locator('.req-err').innerText(), /électionnez le texte/i);
+    assert.equal(await p.page.evaluate(() => getSelection().toString()), BOREALIS_TEXT);
+    await dlg.locator('#relance-btn').dblclick();
+    await dlg.locator('.relance-done').waitFor();
+    await p.page.waitForTimeout(400);
+    assert.equal((await requests(p)).filter((r) => r.type === 'relance' && r.ref === 2).length, 1);
+    assert.equal(await dlg.locator('#relance-btn').count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  const q = await openCv({ docs: withApp(3, { status: 'Evaluated' }) });
+  try {
+    const dlg = await openSheet(q, 3);
+    assert.equal(await dlg.locator('#relance-btn').count(), 0, 'Evaluated is not sent');
+    await q.page.keyboard.press('Escape');
+    const d7 = await openSheet(q, 7);
+    assert.equal(await d7.locator('#relance-btn').count(), 0, 'Rejected is not followed up');
+    await q.page.keyboard.press('Escape');
+    const d5 = await openSheet(q, 5);
+    assert.equal(await d5.locator('#relance-btn').count(), 1, 'Responded');
+    assert.equal(await d5.locator('.followup-box').count(), 0, 'no text for this follow-up');
+  } finally { await q.close(); }
+});
+
+test('Suivi: « Préparer le dossier » only for an Evaluated row with no dossier and no request; one preparer request; then « Demandé… »', async () => {
+  const MSG = /Demandé, il sera prêt à la prochaine routine \(3 par jour au plus\)/;
+  const p = await openCv({ docs: withApp(3, { status: 'Evaluated' }) });
+  try {
+    await p.page.evaluate(() => { const o = CapData.requestPrepare; CapData.requestPrepare = async (...a) => { await new Promise((r) => setTimeout(r, 250)); return o(...a); }; });
+    const dlg = await openSheet(p, 3);
+    await dlg.locator('#prepare-btn').dblclick();
+    await dlg.locator('.prepare-done').waitFor();
+    assert.match(await dlg.locator('.prepare-done').innerText(), MSG);
+    await p.page.waitForTimeout(400);
+    assert.equal((await requests(p)).filter((r) => r.type === 'preparer').length, 1);
+    assert.equal(await dlg.locator('#prepare-btn').count(), 0);
+    await p.page.keyboard.press('Escape');
+    const again = await openSheet(p, 3);
+    assert.match(await again.locator('.prepare-done').textContent(), MSG, 'a reopened sheet still shows the request');
+    assert.equal(await again.locator('#prepare-btn').count(), 0);
+  } finally { await p.close(); }
+  for (const [num, patch, why] of [[1, {}, 'has a dossier'], [3, { status: 'Evaluated', prep_requested_at: '2026-11-26T08:00:00Z' }, 'already requested'], [2, {}, 'Applied']]) {
+    const q = await openCv({ docs: withApp(num, patch) });
+    try {
+      const dlg = await openSheet(q, num);
+      assert.equal(await dlg.locator('#prepare-btn').count(), 0, why);
+      if (why === 'already requested') assert.match(await dlg.locator('.prepare-done').innerText(), MSG);
+    } finally { await q.close(); }
+  }
+});
+
+test('Suivi: a request refused by the page enables the button again and says why (sent, relance, prepare)', async () => {
+  const p = await openCv({ docs: withApp(3, { status: 'Evaluated' }) });
+  try {
+    await p.page.evaluate(() => {
+      for (const n of ['requestStatus', 'requestPrepare', 'requestRelance']) CapData[n] = async () => { throw new Error('Refusé : raison de test'); };
+    });
+    const dlg = await openSheet(p, 3);
+    for (const [btn, err] of [['#sent-btn', '#err-sent'], ['#prepare-btn', '#err-prepare']]) {
+      await dlg.locator(btn).click();
+      await dlg.locator(err).waitFor();
+      assert.match(await dlg.locator(err).innerText(), /raison de test/);
+      assert.equal(await dlg.locator(btn).isDisabled(), false);
+    }
+    await p.page.keyboard.press('Escape');
+    const r = await openSheet(p, 2);
+    await r.locator('#relance-btn').click();
+    await r.locator('#err-relance').waitFor();
+    assert.match(await r.locator('#err-relance').innerText(), /raison de test/);
+    assert.equal(await r.locator('#relance-btn').isDisabled(), false);
+  } finally { await p.close(); }
+});
+
+for (const width of [360, 430]) {
+  test(`Recruiter and Suivi at ${width}px: no horizontal overflow, every control at least 44px tall`, async () => {
+    const long = 'x'.repeat(150);
+    const p = await openCv({ docs: withContact(2, { name: long, title: long, note: long, message: long, source_url: `https://www.acme.test/${long}` }), device: { width, height: 900 }, reducedMotion: true, init: clipboardStub });
+    try {
+      const dlg = await openSheet(p, 2);
+      await dlg.locator('[data-block=contact] .kit-copy').first().waitFor();
+      await dlg.locator('details.suivi-other summary').click();
+      const r = await p.page.evaluate(() => {
+        const panel = document.querySelector('#app-detail .dlg-panel');
+        const bad = [...document.querySelectorAll('#app-detail :is([data-block=contact], [data-block=suivi]) :is(button, a[href], summary)')].filter((e) => e.getBoundingClientRect().height < 43.5).map((e) => e.className || e.tagName);
+        return { over: panel.scrollWidth - panel.clientWidth, doc: document.documentElement.scrollWidth - document.documentElement.clientWidth, bad };
+      });
+      assert.ok(r.over <= 0 && r.doc <= 0, `overflow ${JSON.stringify(r)}`);
+      assert.deepEqual(r.bad, []);
+    } finally { await p.close(); }
+  });
+}

@@ -3,11 +3,13 @@
  * kit, contact, suivi). Head: score and why, salary, age, links. Décision and Documents exist only for an offer with a
  * prepared dossier: « Valider pour envoi », retouche, refusal; the CV and the letter (viewers, downloads, the letter's
  * plain text to copy), the message, the « Pourquoi cette entreprise ? » answer. « ← Retour » or Escape leaves a viewer.
- * kit: the fixed fields and the offer's answers to copy by hand (plain text); contact is an empty placeholder the next task fills; suivi keeps the history, the status and the note requests.
+ * kit: the fixed fields and the offer's answers to copy by hand (plain text); contact: the recruiter (LinkedIn link only on an exact LinkedIn host),
+ * the invitation note and the message to copy, « J'ai contacté »; suivi: status, next follow-up, « J'ai envoyé », « Préparer le dossier »,
+ * « J'ai relancé », the follow-up text to copy, the history, and the status and note requests under « Autre changement ».
  */
 (() => {
   'use strict';
-  const { dossierOf, dossierBadge, pendingFor, pendingHtml, validationOf, expectedOf, cvPages, parisDay } = CapUI.rowParts;
+  const { contactOf, dossierOf, dossierBadge, pendingFor, pendingHtml, validationOf, expectedOf, cvPages, parisDay } = CapUI.rowParts;
   let current = null; // the last state handed to refresh()
   let detail = null; // { num, dlg }
   const CV_STALE = '<p class="cv-stale small">Ce CV a été modifié depuis son envoi sur le tableau de bord.</p>';
@@ -70,8 +72,8 @@
   }
 
   const WHY_DONE = '<p class="req-done" role="status">Envoyé. Claude écrira la lettre à la prochaine session.</p>';
-  const block = (key, title, inner) => `<details class="fiche-block" data-block="${key}" open><summary>${CapUI.esc(title)}</summary><div class="fiche-body">${inner}</div></details>`;
-  // contact: empty until the next task fills it (hidden, so the order test and the later fill keep the place)
+  const block = (key, title, inner, open = true) => `<details class="fiche-block" data-block="${key}"${open ? ' open' : ''}><summary>${CapUI.esc(title)}</summary><div class="fiche-body">${inner}</div></details>`;
+  // an empty block (the kit without anything to copy) keeps its place, hidden
   const placeholder = (key) => `<details class="fiche-block" data-block="${key}" hidden></details>`;
 
   // Plain text, paragraphs separated by blank lines; counted on what is copied.
@@ -173,11 +175,104 @@
       ${report && CapUI.reportHtml ? `<details class="report-box"><summary>Résumé du rapport</summary>${CapUI.reportHtml(report)}</details>` : ''}`;
   }
 
-  function suiviHtml(a, state) {
+  // ---- Recruteur: the contact found for the offer, its two texts to copy by hand, « J'ai contacté » ----
+  const NOTE_MAX = 200, MSG_MAX = 500; // displayed limits: the counter turns orange beyond, nothing is refused
+  const dayOfStamp = (iso) => { const t = Date.parse(iso); return Number.isNaN(t) ? null : CapUI.fmtDay(parisDay.format(new Date(t))); };
+  const contactedHtml = (at) => `<p class="req-done contact-done" role="status" tabindex="-1">Contacté le ${CapUI.esc(dayOfStamp(at) || '—')}</p>`;
+  function contactHtml(a, num) {
+    const c = contactOf(a);
+    if (!c) return '';
     const { esc } = CapUI;
+    const sourceHref = CapUI.safeHref(c.source_url), host = CapUI.hostOf(c.source_url);
+    const meta = [
+      c.title ? `<span class="contact-title">${esc(c.title)}</span>` : '',
+      host ? `<span class="contact-source">Source : ${sourceHref ? `<a href="${esc(sourceHref)}" target="_blank" rel="noopener noreferrer">${esc(host)}</a>` : esc(host)}</span>` : '',
+      c.found_at && dayOfStamp(c.found_at) ? `<span class="contact-found">Trouvé le ${esc(dayOfStamp(c.found_at))}</span>` : '',
+    ].filter(Boolean).join('');
+    const link = c.profile_href
+      ? `<a class="btn btn-soft contact-profile" href="${esc(c.profile_href)}" target="_blank" rel="noopener noreferrer">${CapUI.ICON.link}<span>Ouvrir le profil</span></a>`
+      : c.search_href ? `<a class="btn btn-soft contact-search" href="${esc(c.search_href)}" target="_blank" rel="noopener noreferrer">${CapUI.ICON.link}<span>Chercher sur LinkedIn</span></a>` : '';
+    const text = (kind, label, raw, max) => {
+      const t = CapUI.plainText(raw);
+      if (!t) return '';
+      const n = countChars(t);
+      return `<div class="kit-single contact-text" data-text="${kind}"><div class="kit-vhead"><h4 class="kit-q strat-h">${esc(label)}</h4><span class="kit-count${n > max ? ' over' : ''}">${n} / ${max}</span>${copyBtn(label)}</div><p class="kit-text">${esc(t)}</p></div>`;
+    };
+    const at = c.contacted_at || (CapData.pendingOf(num, 'contacte') || {}).at || null;
+    return block('contact', 'Recruteur', `<p class="contact-name"><strong>${esc(c.name || 'Contact sans nom')}</strong></p>
+      ${meta ? `<p class="muted small contact-meta">${meta}</p>` : ''}
+      ${link ? `<div class="detail-links contact-links">${link}</div>` : ''}
+      ${text('note', "Note d'invitation", c.note, NOTE_MAX)}${text('message', 'Message après acceptation', c.message, MSG_MAX)}
+      <p class="req-err contact-err" role="alert" hidden></p>
+      <div class="contact-state">${at ? contactedHtml(at) : `<div class="req-row"><button type="button" class="btn btn-acc" id="contacted-btn">J'ai contacté</button></div><p class="req-err" id="err-contacted" role="alert" hidden></p>`}</div>`);
+  }
+
+  function bindContact(dlg, num, showErr) {
+    const box = dlg.el.querySelector('[data-block=contact]');
+    if (!box) return;
+    box.addEventListener('click', async (e) => {
+      const btn = e.target.closest('.kit-copy');
+      if (!btn || !box.contains(btn)) return;
+      const node = btn.closest('.contact-text').querySelector('.kit-text');
+      showErr('[data-block=contact] .contact-err', '');
+      if (await CapUI.copyText(node.textContent, node)) CapUI.toast('Copié.');
+      else showErr('[data-block=contact] .contact-err', CapUI.COPY_FAILED);
+    });
+    const done = box.querySelector('#contacted-btn');
+    if (!done) return;
+    done.addEventListener('click', () => inFlight(done, async () => {
+      showErr('#err-contacted', '');
+      try {
+        await CapData.requestContacted(num);
+        const at = (CapData.pendingOf(num, 'contacte') || {}).at || new Date().toISOString();
+        const state = box.querySelector('.contact-state');
+        state.innerHTML = contactedHtml(at);
+        state.querySelector('.contact-done').focus();
+      } catch (ex) { showErr('#err-contacted', (ex && ex.message) || 'La demande n\'a pas pu être enregistrée.'); }
+    }));
+  }
+
+  // ---- Suivi: status, history, next follow-up, the three buttons, then the other changes (status, note) ----
+  const SENT_ROW = new Set(['Applied', 'Responded', 'Assessment', 'Interview']);
+  const PREPARE_DONE = 'Demandé, il sera prêt à la prochaine routine (3 par jour au plus)';
+  // Which actions the sheet offers: the status the row will have (pending requests counted) decides.
+  function suiviActions(a, snap) {
+    const expected = expectedOf(a);
+    const pend = (t) => !!CapData.pendingOf(a.num, t);
+    const f = (Array.isArray(snap.followups_due) ? snap.followups_due : []).find((x) => x && x.num === a.num && typeof x.text === 'string' && x.text.trim());
+    const noDossier = !dossierOf(a);
+    const sentPending = a.status === 'Evaluated' && expected === 'Applied';
+    return {
+      sent: a.status === 'Evaluated' && expected === 'Evaluated', sentDone: sentPending,
+      relance: SENT_ROW.has(a.status) && SENT_ROW.has(expected) && !pend('relance'), relanceDone: pend('relance'),
+      prepare: a.status === 'Evaluated' && expected === 'Evaluated' && noDossier && !a.prep_requested_at && !pend('preparer'),
+      prepareDone: a.status === 'Evaluated' && noDossier && (!!a.prep_requested_at || pend('preparer')),
+      followup: f ? CapUI.plainText(f.text) : '',
+    };
+  }
+  const SENT_DONE = '<p class="req-done sent-done" role="status" tabindex="-1">Envoi enregistré</p>';
+  const RELANCE_DONE = '<p class="req-done relance-done" role="status" tabindex="-1">Relance enregistrée</p>';
+  const PREPARE_DONE_HTML = `<p class="req-done prepare-done" role="status" tabindex="-1">${PREPARE_DONE}</p>`;
+  const actionRow = (act, id, label, cls = 'btn-acc') => `<div class="suivi-act" data-act="${act}"><div class="req-row"><button type="button" class="btn ${cls}" id="${id}">${label}</button></div><p class="req-err" id="err-${act}" role="alert" hidden></p></div>`;
+
+  function suiviHtml(a, snap) {
+    const { esc } = CapUI;
+    const x = suiviActions(a, snap);
+    const urg = { overdue: 'en retard', urgent: 'urgente', waiting: 'à venir', cold: 'sans réponse' }[a.followup_urgency] || '';
     const opts = CapUI.STATUSES.map((s) => `<option value="${s}"${s === a.status ? ' selected' : ''}>${esc(CapUI.statusLabel(s))} (${s})</option>`).join('');
-    return `<h3 class="sub-title">Historique</h3><ol class="history">${historyHtml(a) || '<li class="muted">Pas encore d\'historique.</li>'}</ol>
+    const actions = [
+      x.sent ? actionRow('sent', 'sent-btn', "J'ai envoyé") : x.sentDone ? `<div class="suivi-act" data-act="sent">${SENT_DONE}</div>` : '',
+      x.prepare ? actionRow('prepare', 'prepare-btn', 'Préparer le dossier', 'btn-soft') : x.prepareDone ? `<div class="suivi-act" data-act="prepare">${PREPARE_DONE_HTML}</div>` : '',
+      x.relance ? actionRow('relance', 'relance-btn', "J'ai relancé") : x.relanceDone ? `<div class="suivi-act" data-act="relance">${RELANCE_DONE}</div>` : '',
+    ].join('');
+    const follow = x.followup ? `<div class="followup-box"><p class="muted small">Texte de relance proposé</p><p class="msg-text followup-text">${esc(x.followup)}</p>
+        <div class="req-row"><button type="button" class="btn btn-soft followup-copy">${CapUI.ICON.copy}<span>Copier</span></button></div>
+        <p class="req-err" role="alert" hidden></p></div>` : '';
+    const html = `<p class="suivi-line">${statusChip(a.status)}<span class="muted small suivi-next">Prochaine relance : ${esc(CapUI.fmtDay(a.next_followup))}${urg && CapUI.isoDay(a.next_followup) ? ` · ${esc(urg)}` : ''}</span></p>
+      ${actions ? `<div class="suivi-actions">${actions}</div>` : ''}${follow}
+      <h3 class="sub-title">Historique</h3><ol class="history">${historyHtml(a) || '<li class="muted">Pas encore d\'historique.</li>'}</ol>
       <div id="detail-pending" class="detail-pending"></div>
+      <details class="suivi-other"><summary>Autre changement</summary>
       <form class="req" id="form-status" novalidate>
         <label for="detail-status">Changer le statut</label>
         <div class="req-row"><select id="detail-status">${opts}</select>
@@ -188,8 +283,36 @@
         <textarea id="detail-note" rows="3" maxlength="500" placeholder="Ex. : relancer après le salon"></textarea>
         <div class="req-row"><span class="muted small" id="note-left">500 caractères au plus</span>
           <button type="submit" class="btn btn-acc" id="detail-note-send">Ajouter la note</button></div>
-        <p class="req-err" id="err-note" role="alert" hidden></p></form>
+        <p class="req-err" id="err-note" role="alert" hidden></p></form></details>
       <p class="muted small">Claude applique ces demandes à la prochaine session career-ops.</p>`;
+    return { html, open: !!(actions.includes('<button') || x.followup) };
+  }
+
+  function bindSuivi(dlg, a, num, showErr) {
+    const box = dlg.el.querySelector('[data-block=suivi]');
+    const act = (name, id, done, run) => {
+      const btn = box.querySelector(id);
+      if (!btn) return;
+      btn.addEventListener('click', () => inFlight(btn, async () => {
+        showErr(`#err-${name}`, '');
+        try {
+          await run();
+          const wrap = box.querySelector(`[data-act=${name}]`);
+          wrap.innerHTML = done;
+          wrap.querySelector('.req-done').focus();
+        } catch (ex) { showErr(`#err-${name}`, (ex && ex.message) || 'La demande n\'a pas pu être enregistrée.'); }
+      }));
+    };
+    act('sent', '#sent-btn', SENT_DONE, () => CapData.requestStatus(num, 'Applied'));
+    act('prepare', '#prepare-btn', PREPARE_DONE_HTML, () => CapData.requestPrepare(num));
+    act('relance', '#relance-btn', RELANCE_DONE, () => CapData.requestRelance(num));
+    const fcopy = box.querySelector('.followup-copy');
+    if (fcopy) fcopy.addEventListener('click', async () => {
+      const err = box.querySelector('.followup-box .req-err'), node = box.querySelector('.followup-text');
+      err.hidden = true;
+      if (await CapUI.copyText(node.textContent, node)) CapUI.toast('Relance copiée.');
+      else { err.textContent = CapUI.COPY_FAILED; err.hidden = false; }
+    });
   }
 
   // ---- Kit: the values the candidate copies, one by one, into the application form ----
@@ -246,8 +369,8 @@
       ${block('head', 'Offre', headHtml(a, snap, d))}
       ${d ? block('decision', 'Décision', decisionHtml(a, d, state)) : ''}
       ${d ? block('documents', 'Documents', documentsHtml(a, d, state)) : ''}
-      ${kitHtml(a, snap, d)}${placeholder('contact')}
-      ${block('suivi', 'Suivi', suiviHtml(a, state))}</div>`;
+      ${kitHtml(a, snap, d)}${contactHtml(a, a.num)}
+      ${(() => { const v = suiviHtml(a, snap); return block('suivi', 'Suivi', v.html, v.open); })()}</div>`;
   }
 
   // The two page viewers of the sheet: the CV, and the letter of a prepared dossier.
@@ -459,6 +582,8 @@
     const showErr = (id, msg) => { const e = dlg.el.querySelector(id); e.textContent = msg; e.hidden = !msg; };
     bindDossier(dlg, a, num, showErr);
     bindKit(dlg, showErr);
+    bindContact(dlg, num, showErr);
+    bindSuivi(dlg, a, num, showErr);
     const statusBtn = dlg.el.querySelector('#detail-status-send');
     dlg.el.querySelector('#form-status').addEventListener('submit', (e) => {
       e.preventDefault();

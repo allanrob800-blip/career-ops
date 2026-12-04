@@ -612,3 +612,16 @@ svg text { paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-lin
 .kit-count { font-size: .85rem; color: var(--muted); font-variant-numeric: tabular-nums; margin-right: auto; }
 .kit-count.over { color: var(--warn); font-weight: 700; }
 .kit-copy { white-space: normal; }
+
+/* Recruteur et Suivi */
+.contact-name { margin: 0 0 4px; overflow-wrap: anywhere; }
+.contact-meta { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 0 0 10px; overflow-wrap: anywhere; min-width: 0; }
+.contact-meta a { overflow-wrap: anywhere; }
+.contact-links .btn, .suivi-actions .btn { white-space: normal; }
+.contact-text { margin-bottom: 8px; }
+.contact-state { margin-top: 10px; }
+.suivi-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 10px; }
+.suivi-actions { display: grid; gap: 8px; margin-bottom: 12px; min-width: 0; }
+.suivi-other { margin: 12px 0; min-width: 0; }
+.suivi-other > summary { cursor: pointer; font-weight: 700; min-height: 44px; box-sizing: border-box; padding: 12px 0; }
+.contact-source a { display: inline-flex; align-items: center; min-height: 44px; }

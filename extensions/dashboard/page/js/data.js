@@ -300,6 +300,16 @@
     return getDb().then((d) => writeRequest(d, { type: 'devalider', ref, created_at: stamp(), state: 'pending' }));
   }
 
+  // « J'ai contacté » (contacte), « Préparer le dossier » (preparer), « J'ai relancé » (relance): no text, only the ref.
+  // Claude refuses the ones that cannot apply (no contact, a row not sent) and says why in the request.
+  const noTextRequest = (type) => (ref) => {
+    try { checkRef(ref); } catch (e) { return Promise.reject(e); }
+    return getDb().then((d) => writeRequest(d, { type, ref, created_at: stamp(), state: 'pending' }));
+  };
+  const requestContacted = noTextRequest('contacte');
+  const requestPrepare = noTextRequest('preparer');
+  const requestRelance = noTextRequest('relance');
+
   // The latest still-pending request of a row among the given types, this page's own included: {at, type}, or null.
   function latestPending(ref, types) {
     let best = null;
@@ -392,5 +402,5 @@
   }
 
   globalThis.CapData = { start, stop, getState: currentState, requestStatus, requestNote, requestWhy, requestRetouche,
-    requestValidate, requestUnvalidate, pendingValidation, pendingOf, expectedStatus, savePrefs, markHandled, handledIds, encodeSeg, STATUSES };
+    requestValidate, requestUnvalidate, requestContacted, requestPrepare, requestRelance, pendingValidation, pendingOf, expectedStatus, savePrefs, markHandled, handledIds, encodeSeg, STATUSES };
 })();

@@ -408,6 +408,31 @@
     };
   }
 
+  // ---- the recruiter contact (apps[i].dossier.contact, untrusted): same host rule as the export (Task 1) ----
+  const LINKEDIN_HOSTS = new Set(['www.linkedin.com', 'linkedin.com', 'fr.linkedin.com']);
+  function linkedInUrl(u) {
+    if (typeof u !== 'string' || /\p{Cc}/u.test(u) || u !== u.trim()) return null;
+    let url;
+    try { url = new URL(u); } catch { return null; }
+    if (url.protocol !== 'https:' || !LINKEDIN_HOSTS.has(url.hostname)) return null;
+    return url.port === '' && url.username === '' && url.password === '' ? url : null;
+  }
+  function isLinkedInProfileUrl(u) { const url = linkedInUrl(u); return url !== null && /^\/in\/[^/]+\/?$/.test(url.pathname); }
+  function isLinkedInSearchUrl(u) { const url = linkedInUrl(u); return url !== null && url.pathname === '/search/results/people/' && (url.searchParams.get('keywords') ?? '') !== ''; }
+  // The contact of an application, with only what may be shown: links only when they pass the LinkedIn rule (and safeHref).
+  function contactOf(a) {
+    const c = a && isObj(a.dossier) ? a.dossier.contact : null;
+    if (!isObj(c)) return null;
+    const s = (v) => (typeof v === 'string' ? v.trim() : '');
+    return {
+      name: s(c.name), title: s(c.title),
+      profile_href: isLinkedInProfileUrl(c.profile_url) ? safeHref(c.profile_url) : null,
+      search_href: isLinkedInSearchUrl(c.search_url) ? safeHref(c.search_url) : null,
+      source_url: s(c.source_url), found_at: isoStamp(c.found_at), contacted_at: isoStamp(c.contacted_at),
+      note: typeof c.note === 'string' ? c.note : '', message: typeof c.message === 'string' ? c.message : '',
+    };
+  }
+
   // « Valider pour envoi »: the latest pending valider / devalider request of the row (this page's own included) decides,
   // else the snapshot's validated_at. {on, at}: at is the ISO date of the validation (or of its pending request).
   function validationOf(num, d) {
@@ -424,7 +449,7 @@
     return `<span class="badge ${cls} dossier-badge">${esc(label)}</span>`;
   }
 
-  const rowParts = { cvMark, dossierOf, dossierBadge, pendingFor, pendingHtml, validationOf, expectedOf, cvPages, blobPages, isoStamp, isObj, txt, parisDay };
+  const rowParts = { contactOf, cvMark, dossierOf, dossierBadge, pendingFor, pendingHtml, validationOf, expectedOf, cvPages, blobPages, isoStamp, isObj, txt, parisDay };
 
   const intent = {}; // cross-screen requests: { openApp: 3 } for Offres (opens the sheet), { offerQuery: 'Acme' } for Offres
 
@@ -432,6 +457,6 @@
     esc, safeHref, blobHref, hostOf, fold, countUp, toast, dialog, closeDialog, trapTab, gate, rebuild, reduced, emptyBlock, outlookNote, incompleteNote, INCOMPLETE,
     STATUSES, statusLabel, tone, isSent, figures, SENT, REPLIED, INTERVIEWED, OFFERED, CLOSED,
     today, parisHour, isoDay, addDays, daysBetween, week, fmtDay, fmtLong, fmtWeekday, fmtStamp, fmtNum, fmtPct, plural,
-    ICON, cleanBullet, ageBadge, rowParts, intent, downloads, canDownload, downloadAsset, pdfName, copyText, COPY_FAILED, plainText,
+    ICON, cleanBullet, ageBadge, rowParts, intent, downloads, canDownload, downloadAsset, pdfName, copyText, COPY_FAILED, plainText, isLinkedInProfileUrl, isLinkedInSearchUrl,
   };
 })();

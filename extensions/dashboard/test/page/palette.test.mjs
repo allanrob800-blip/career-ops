@@ -240,6 +240,7 @@ test('typing in a dialog field never opens the palette; the shortcut does, and E
     await go(p, 'offres', 'offres');
     await p.page.evaluate(() => CapApp.openApp(3));
     await p.page.locator('#app-detail').waitFor();
+    await p.page.evaluate(() => { const d = document.querySelector('#app-detail .suivi-other'); if (d) d.open = true; }); // the note form sits under « Autre changement »
     const note = p.page.locator('#detail-note');
     await note.click();
     await p.page.keyboard.type('ok k K /');

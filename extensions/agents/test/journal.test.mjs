@@ -16,9 +16,9 @@ const tmpRoot = () => mkdtempSync(join(tmpdir(), 'journal-'));
 const NOW = new Date('2026-11-28T06:52:00Z');
 
 test('companySlug: lower case ASCII words joined by hyphens, accents dropped, null when nothing is left', () => {
-  assert.equal(companySlug('Pluxee France'), 'pluxee-france');
+  assert.equal(companySlug('Exemple Conseil'), 'exemple-conseil');
   assert.equal(companySlug('Écrin  Santé & Cie'), 'ecrin-sante-cie');
-  assert.equal(companySlug('  --OGI--  '), 'ogi');
+  assert.equal(companySlug('  --Société Test--  '), 'societe-test');
   assert.equal(companySlug('***'), null);
   assert.equal(companySlug(null), null);
 });
@@ -29,8 +29,8 @@ test('parisStamp: the Europe/Paris day and time of a Date', () => {
 });
 
 test('formatEntry: heading with time, writer and title, company links, then the detail', () => {
-  const text = formatEntry({ time: '07:52', who: 'routine', title: '3 offres évaluées', companies: ['OGI', 'Pluxee France'], detail: 'Ligne 1\nLigne 2' });
-  assert.equal(text, '## 07:52 · routine · 3 offres évaluées\n\nEntreprises : [OGI](../entreprises/ogi.md), [Pluxee France](../entreprises/pluxee-france.md)\n\nLigne 1\nLigne 2\n');
+  const text = formatEntry({ time: '07:52', who: 'routine', title: '3 offres évaluées', companies: ['Société Test', 'Exemple Conseil'], detail: 'Ligne 1\nLigne 2' });
+  assert.equal(text, '## 07:52 · routine · 3 offres évaluées\n\nEntreprises : [Société Test](../entreprises/societe-test.md), [Exemple Conseil](../entreprises/exemple-conseil.md)\n\nLigne 1\nLigne 2\n');
 });
 
 test('formatEntry: title on one line and bounded, headings in the detail escaped, control characters dropped', () => {
@@ -101,7 +101,7 @@ test('CLI: add, index and search under CAREER_OPS_ROOT; a detail file is read', 
   try {
     mkdirSync(join(root, 'tmp'));
     writeFileSync(join(root, 'tmp', 'd.txt'), 'Détail depuis un fichier');
-    const add = run(['add', '--who', 'conversation', '--title', 'Journal créé', '--company', 'OGI', '--detail-file', join(root, 'tmp', 'd.txt')], root);
+    const add = run(['add', '--who', 'conversation', '--title', 'Journal créé', '--company', 'Société Test', '--detail-file', join(root, 'tmp', 'd.txt')], root);
     assert.equal(add.status, 0, add.stderr);
     const out = JSON.parse(add.stdout);
     assert.match(out.file, /^data\/journal\/\d{4}-\d{2}-\d{2}\.md$/);

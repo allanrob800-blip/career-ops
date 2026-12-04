@@ -155,7 +155,7 @@ Un champ absent n'apparaît pas dans le kit.
   - `atsOf` :
     - `myworkdayjobs.com`, `myworkdaysite.com` → workday ;
     - `jobs.smartrecruiters.com` → smartrecruiters ;
-    - `*.teamtailor.com` et `carrieres.niji.fr` (`/jobs/` sur un domaine propre) → `null`, sauf `teamtailor` dans l'hôte ;
+    - `*.teamtailor.com` et `carrieres.exemple-test.fr` (`/jobs/` sur un domaine propre) → `null`, sauf `teamtailor` dans l'hôte ;
     - `welcometothejungle.com` → wttj ;
     - `javascript:` → `null`.
 

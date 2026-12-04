@@ -79,7 +79,7 @@ Nouvelles demandes de la page (`apply-requests.mjs`) : `contacte` (date de conta
 ### Agents
 
 - **Expert CV et lettre** : écrit `a_short` pour chaque réponse, `letter.text`, et, à la préparation d'un dossier, cherche le recruteur selon le mode `contacto` (recherche web seulement, 3 requêtes au plus, jamais de page LinkedIn ouverte, aucun nom inventé) ; écrit `contact` avec les deux messages en français (structure : poste auquel il a postulé, une preuve de `cv.md`, une proposition simple). Sans nom trouvé : `contact` avec seulement `search_url` et les messages.
-- Rattrapage des 6 dossiers existants : un passage de l'Expert pour ajouter ces champs, sans refaire CV ni lettre.
+- Rattrapage des dossiers existants : un passage de l'Expert pour ajouter ces champs, sans refaire CV ni lettre.
 
 ## Lot 3 : fiabilité
 

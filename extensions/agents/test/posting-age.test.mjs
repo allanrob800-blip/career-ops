@@ -90,7 +90,7 @@ test('atsOf: known hosts', () => {
 });
 
 test('atsOf: custom domains and junk are null', () => {
-  assert.equal(atsOf('https://carrieres.niji.fr/jobs/123'), null);
+  assert.equal(atsOf('https://carrieres.exemple-test.fr/jobs/123'), null);
   assert.equal(atsOf('https://evil.test/?u=jobs.lever.co'), null);
   assert.equal(atsOf('https://jobs.lever.co.evil.test/x'), null);
   assert.equal(atsOf('javascript:alert(1)'), null);

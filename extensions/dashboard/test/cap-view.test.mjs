@@ -52,6 +52,26 @@ test('mergeDoublons: links to an unknown row or to itself change nothing; the st
   }
 });
 
+test('mergeDoublons: rows that only share a # are never folded nor dropped', () => {
+  const apps = [app(3, 'Applied'), app(3, 'Evaluated'), app(4, 'Evaluated')];
+  const out = mergeDoublons(apps, {});
+  assert.deepEqual(out, apps);
+  assert.ok(out.every((a) => !('sources' in a)));
+  assert.deepEqual(mergeDoublons(apps, { 3: { doublon_de: null } }), apps);
+});
+
+test('mergeDoublons: with a duplicated #, an explicit link folds only the rows it names (the first row of a #)', () => {
+  const a3 = app(3, 'Applied', { url: 'https://jobs.exemple.test/offre/3a' });
+  const b3 = app(3, 'Evaluated', { url: 'https://jobs.exemple.test/offre/3b' });
+  const out = mergeDoublons([a3, b3, app(4, 'Evaluated'), app(5, 'Evaluated', { notes: 'doublon de #3' })], {});
+  assert.equal(out.length, 3, 'only #5 is absorbed');
+  assert.deepEqual(out[0].sources, [{ num: 3, url: 'https://jobs.exemple.test/offre/3a' }, { num: 5, url: 'https://jobs.exemple.test/offre/5' }]);
+  assert.deepEqual([out[1], out[2].num], [b3, 4]);
+  // the second #3 row's own note links it; capItems['3'] belongs to the first #3 row only
+  const out2 = mergeDoublons([a3, app(3, 'Evaluated', { notes: 'doublon de #4' }), app(4, 'Applied'), app(6, 'Evaluated')], { 3: { doublon_de: 6 } });
+  assert.deepEqual(out2.map((a) => [a.num, a.status, (a.sources ?? []).map((x) => x.num)]), [[3, 'Applied', [3, 6]], [4, 'Applied', [4, 3]]]);
+});
+
 // ---- archive ----
 test('archive: a Discarded row changed 31 days ago leaves, 29 days ago stays', () => {
   const out = archive([

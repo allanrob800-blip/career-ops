@@ -34,59 +34,64 @@ function keyOf(url) {
   try { return postingKey(String(url ?? '')) || null; } catch { return null; }
 }
 
-/** The tracker numbers a row says it duplicates: « doublon de #N » / « republication de #N » in its notes, and doublon_de. */
-function linksOf(app, capItems) {
-  const out = [];
-  for (const m of String(app.notes ?? '').matchAll(LINK)) out.push(parseInt(m[1], 10));
-  const item = isObj(capItems) && Object.hasOwn(capItems, String(app.num)) ? capItems[String(app.num)] : null;
-  if (isObj(item) && Number.isInteger(item.doublon_de)) out.push(item.doublon_de);
-  return out;
+/** The tracker numbers a row says it duplicates in its own notes: « doublon de #N » / « republication de #N ». */
+function noteLinks(app) {
+  return [...String(app.notes ?? '').matchAll(LINK)].map((m) => parseInt(m[1], 10));
 }
 
 /**
- * Folds rows linked as duplicates into one card. Links are explicit only (see linksOf) and read both ways, so a chain
- * (7 -> 5 -> 3) or a cycle (3 <-> 5) gives one card. The card kept is the most advanced status (STATUS_ORDER), then the
- * smallest number; it keeps its own fields, stays where it was in the list and gains `sources: [{num, url}]` (itself
- * first, then the absorbed rows by number). Absorbed rows leave the list. A card that absorbed nothing has no sources.
+ * Folds rows linked as duplicates into one card. Grouping is by explicit link only, never by a shared number: two
+ * rows that merely carry the same `#` (a tracker defect that verify-pipeline / dedup-tracker handle) both stay.
+ * Links: the row's own note (« doublon de #N » / « republication de #N »), and `capItems[num].doublon_de`. Links are
+ * read both ways, so a chain (7 -> 5 -> 3) or a cycle (3 <-> 5) gives one card. When a number names several rows,
+ * the first of them in list order stands for it, both as a link target and as the row `capItems[num]` belongs to.
+ * A link to the row's own number or to a number not in the list is ignored. The card kept is the most advanced
+ * status (STATUS_ORDER), then the smallest number, then the earliest row; it keeps its own fields, stays where it
+ * was in the list and gains `sources: [{num, url}]` (itself first, then the absorbed rows by number, then list
+ * order). Absorbed rows leave the list. A card that absorbed nothing has no sources.
  */
 export function mergeDoublons(apps, capItems) {
   const list = Array.isArray(apps) ? apps : [];
-  const byNum = new Map(list.map((a) => [a.num, a]));
-  const parent = new Map(list.map((a) => [a.num, a.num]));
-  const find = (n) => {
-    let r = n;
-    while (parent.get(r) !== r) r = parent.get(r);
-    while (parent.get(n) !== r) { const next = parent.get(n); parent.set(n, r); n = next; }
+  const firstIndex = new Map();
+  list.forEach((a, i) => { if (!firstIndex.has(a.num)) firstIndex.set(a.num, i); });
+  const parent = list.map((_, i) => i);
+  const find = (i) => {
+    let r = i;
+    while (parent[r] !== r) r = parent[r];
+    while (parent[i] !== r) { const next = parent[i]; parent[i] = r; i = next; }
     return r;
   };
-  for (const a of list) {
-    for (const target of linksOf(a, capItems)) {
-      if (target === a.num || !byNum.has(target)) continue;
-      const ra = find(a.num);
-      const rb = find(target);
-      if (ra !== rb) parent.set(ra, rb);
+  list.forEach((a, i) => {
+    const targets = noteLinks(a);
+    const item = firstIndex.get(a.num) === i && isObj(capItems) && Object.hasOwn(capItems, String(a.num)) ? capItems[String(a.num)] : null;
+    if (isObj(item) && Number.isInteger(item.doublon_de)) targets.push(item.doublon_de);
+    for (const target of targets) {
+      if (target === a.num || !firstIndex.has(target)) continue;
+      const ra = find(i);
+      const rb = find(firstIndex.get(target));
+      if (ra !== rb) parent[ra] = rb;
     }
-  }
+  });
   const groups = new Map();
-  for (const a of list) {
-    const r = find(a.num);
+  list.forEach((_, i) => {
+    const r = find(i);
     if (!groups.has(r)) groups.set(r, []);
-    groups.get(r).push(a);
-  }
-  const keptOf = new Map();
+    groups.get(r).push(i);
+  });
+  const keptAt = new Map(); // row index -> the merged card, or null for an absorbed row
   for (const members of groups.values()) {
     if (members.length < 2) continue;
-    const sorted = [...members].sort((x, y) => rank(x.status) - rank(y.status) || x.num - y.num);
-    const kept = sorted[0];
-    const rest = members.filter((m) => m !== kept).sort((x, y) => x.num - y.num);
-    keptOf.set(kept.num, { ...kept, sources: [kept, ...rest].map((m) => ({ num: m.num, url: m.url ?? null })) });
-    for (const m of rest) keptOf.set(m.num, null);
+    const byRank = [...members].sort((x, y) => rank(list[x].status) - rank(list[y].status) || list[x].num - list[y].num || x - y);
+    const kept = byRank[0];
+    const rest = members.filter((m) => m !== kept).sort((x, y) => list[x].num - list[y].num || x - y);
+    keptAt.set(kept, { ...list[kept], sources: [kept, ...rest].map((m) => ({ num: list[m].num, url: list[m].url ?? null })) });
+    for (const m of rest) keptAt.set(m, null);
   }
   const out = [];
-  for (const a of list) {
-    if (!keptOf.has(a.num)) out.push(a);
-    else if (keptOf.get(a.num)) out.push(keptOf.get(a.num));
-  }
+  list.forEach((a, i) => {
+    if (!keptAt.has(i)) out.push(a);
+    else if (keptAt.get(i)) out.push(keptAt.get(i));
+  });
   return out;
 }
 

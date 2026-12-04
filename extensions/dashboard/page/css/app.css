@@ -31,6 +31,10 @@
   --bar: light-dark(rgb(249 249 251 / .86), rgb(22 22 24 / .82));
   --good: light-dark(#1d6b33, #4cd97b);
   --warn: light-dark(#8a4b00, #ffb340);
+  /* orange (Accueil: routine banner, « envoyées »): --orange-ink and white on --orange-fill stay AA */
+  --orange: light-dark(#e8780c, #ff9f0a);
+  --orange-fill: #b43d00;
+  --orange-ink: light-dark(#b43d00, #ff9f5a);
   /* alert (red): posting too old; text on its own soft tint, AA in both themes */
   --alert: light-dark(#b3261e, #ff8a80);
   --soft-alert: color-mix(in srgb, var(--alert) 12%, transparent);
@@ -220,8 +224,43 @@ svg text { paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-lin
 
 /* ---------- Accueil ---------- */
 .home { display: grid; gap: 16px; grid-template-columns: minmax(0, 1fr); align-content: start; max-width: 760px; }
-.home-greet { font: 700 clamp(1.2rem, 4vw, 1.5rem)/1.2 var(--font-text); overflow-wrap: anywhere; }
-.home-calm { padding: 18px; }
+/* freshness and the routine banner (orange, text in --text for contrast) */
+.home-fresh { margin-top: -8px; color: var(--muted); font-size: .95rem; font-weight: 600; }
+.home-banner { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border-radius: 14px; overflow-wrap: anywhere;
+  background: color-mix(in srgb, var(--orange) 16%, var(--glass)); border: 1px solid color-mix(in srgb, var(--orange) 45%, transparent); color: var(--text); }
+.home-banner p { font-weight: 600; }
+.home-banner p + p { margin-top: 4px; }
+.home-banner-ico { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--orange-fill); color: #fff; font-weight: 800; font-size: .9rem; }
+/* the four figures */
+.figs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (min-width: 720px) { .figs { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.fig { display: grid; gap: 2px; padding: 14px; min-height: 76px; text-decoration: none; color: var(--text-2); }
+.fig-n { font: 800 1.75rem/1.1 var(--font-text); color: var(--text); font-variant-numeric: tabular-nums; }
+.fig-envoyees .fig-n { color: var(--orange-ink); }
+.fig-reponses .fig-n { color: var(--good); }
+.fig-refus .fig-n { color: var(--muted); }
+.fig:focus-visible { outline: 2px solid var(--acc-ink); outline-offset: 2px; }
+/* the replies bar */
+.rbar-card { display: grid; gap: 10px; }
+.rbar { display: flex; gap: 2px; height: 14px; border-radius: 7px; overflow: hidden; }
+.rbar-seg { flex: 1 1 0; min-width: 6px; }
+.rbar-attente { background: light-dark(#aeaeb2, #636366); }
+.rbar-cours { background: var(--acc-fill); }
+.rbar-refus { background: light-dark(#3a3a3c, #d1d1d6); }
+.rbar-offre { background: light-dark(#248a3d, #30d158); }
+.rbar-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: .9rem; color: var(--text-2); }
+.rbar-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.rbar-dot { width: 10px; height: 10px; border-radius: 50%; flex: none; }
+/* « Aujourd'hui » and « Les plus intéressantes » */
+.home-today { display: grid; gap: 12px; }
+.home-h { font: 700 1.25rem/1.25 var(--font-text); }
+.todo-flush { margin-top: 0; }
+.todo-go { gap: 8px; }
+.todo-chev { margin-left: auto; color: var(--muted); font-weight: 400; }
+.todo-link.top-row { display: flex; align-items: center; gap: 12px; }
+#to-check { padding-block: 6px; }
+.top-main { display: grid; flex: 1; min-width: 0; }
+.top-score { flex: none; font-variant-numeric: tabular-nums; }
 .todo-ico svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .row-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
 .row-badges:empty { display: none; }
@@ -240,7 +279,6 @@ svg text { paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-lin
 .todo-item > a:not(.btn) { gap: .3em; } /* a flex link drops the space between its count and its words */
 .todo-quiet { color: var(--muted); font-size: .9rem; padding: 6px 4px; }
 .todo-quiet a { display: inline-flex; align-items: center; min-height: 44px; text-underline-offset: 3px; }
-.todo-calm { padding: 10px 4px; }
 /* a follow-up with a text to copy: the text and « Copier » go under the row */
 .todo-follow { flex-wrap: wrap; }
 .followup-box { flex: 1 1 100%; display: grid; gap: 8px; min-width: 0; }

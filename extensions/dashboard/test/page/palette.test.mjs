@@ -321,7 +321,7 @@ test('opening with data: the home screen ends with no animation left running', a
     await go(p, 'accueil');
     await p.page.waitForFunction(() => !document.documentElement.classList.contains('cap-boot') && !document.querySelector('.is-entering'));
     await p.page.waitForFunction(() => document.getAnimations().length === 0);
-    assert.ok(await p.page.locator('.home-greet').isVisible());
+    assert.ok(await p.page.locator('#screen-accueil .home').isVisible());
   } finally { await p.close(); }
 });
 

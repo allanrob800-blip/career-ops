@@ -39,20 +39,22 @@ async function go(p, name, view = name) {
   await p.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 }
 
-test('Accueil: a greeting, then only the non-empty sections in order; no ring, KPI or mini-week', async () => {
+test('Accueil: no greeting; « Aujourd\'hui » holds only the non-empty lists in order; no ring or mini-week', async () => {
   const p = await open({ hash: 'accueil' });
   try {
     await go(p, 'accueil');
     await p.page.waitForFunction(() => document.querySelector('#interviews'));
     assert.equal((await p.page.locator('#h-accueil').innerText()).trim(), 'Accueil');
-    assert.match(await p.page.locator('.home-greet').innerText(), /^Bonjour Camille/);
+    assert.equal(await p.page.locator('.home-greet, #greeting').count(), 0);
+    assert.doesNotMatch(await p.page.locator(body('accueil')).innerText(), /Bonjour Camille|Bon après-midi|Bonsoir/); // « Bonjour, » opens a follow-up text
     // fixture: Acme is a ready dossier to read; Borealis, Echo and Foxtrot are due follow-ups; three events in the next 14 days
-    assert.deepEqual(await p.page.locator('.home > section').evaluateAll((l) => l.map((e) => e.id)), ['to-review', 'followups', 'to-handle', 'interviews']);
-    assert.deepEqual(await p.page.locator('.home > section h2').allInnerTexts(), ['À relire', 'Relances', 'Réponses à traiter', 'Entretiens à venir']);
+    assert.equal(await p.page.locator('#today-title').innerText(), 'Aujourd\'hui');
+    assert.deepEqual(await p.page.locator('#today > section').evaluateAll((l) => l.map((e) => e.id)), ['to-review', 'followups', 'to-handle', 'interviews']);
+    assert.deepEqual(await p.page.locator('#today > section h3').allInnerTexts(), ['À relire', 'Relances', 'Réponses à traiter', 'Entretiens à venir']);
     assert.match(await p.page.locator('#followups').innerText(), /Borealis/);
     assert.match(await p.page.locator('#sync-note').innerText(), /Synchronisé/);
-    assert.equal(await p.page.locator('#goal-ring, #goal-count, .kpi, .kpis, .mini-week, .hero, .quick, .agenda').count(), 0);
-    assert.doesNotMatch(await p.page.locator(body('accueil')).innerText(), /objectif|Taux de réponse|Candidatures envoyées|7 prochains jours/i);
+    assert.equal(await p.page.locator('#goal-ring, #goal-count, .mini-week, .hero, .quick, .agenda').count(), 0);
+    assert.doesNotMatch(await p.page.locator(body('accueil')).innerText(), /objectif|Taux de réponse|7 prochains jours/i);
     assert.equal(await p.page.evaluate(() => typeof globalThis.CapCharts), 'undefined');
     assert.equal(await p.page.locator('script[src*="charts"]').count(), 0);
     assert.deepEqual(p.errors, []);
@@ -117,17 +119,17 @@ test('Accueil: a row opens the offer\'s sheet', async () => {
   } finally { await p.close(); }
 });
 
-test('Accueil: nothing to do gives the greeting and « Rien à faire pour l\'instant »', async () => {
+test('Accueil: nothing to do today gives no « Aujourd\'hui » block, no greeting and no « Rien à faire »', async () => {
   const docs = structuredClone(DOCS);
   docs['snapshot/meta'].followups_due = [];
   patchApp(docs, 1, { dossier: { ...dossierOf(1), state: 'a_refaire' } });
   const p = await open({ docs, mcp: { events: [{ moreResults: false }], emails: [{ moreResults: false }] } });
   try {
     await go(p, 'accueil');
-    await p.page.waitForFunction(() => document.querySelector('#screen-accueil .home-calm'));
-    assert.match(await p.page.locator('.home-greet').innerText(), /^Bonjour Camille/);
-    assert.match(await p.page.locator('.home-calm').innerText(), /Rien à faire pour l'instant/);
-    assert.equal(await p.page.locator('.home > section').count(), 0);
+    await p.page.waitForFunction(() => document.querySelector('#screen-accueil #figures'));
+    await p.page.waitForTimeout(100);
+    assert.equal(await p.page.locator('#today, #today-title, .home-greet, .home-calm').count(), 0);
+    assert.doesNotMatch(await p.page.locator(body('accueil')).innerText(), /Aujourd'hui|Rien à faire|Bonjour/);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
@@ -141,7 +143,7 @@ test('Accueil « Réponses à traiter »: « N message(s) à traiter » links to
     await two.page.waitForFunction(() => document.querySelector('#to-handle') && document.querySelector('#interviews'));
     assert.match((await msgs(two).innerText()).replace(/\s+/g, ' '), /2 messages à traiter/);
     assert.equal(await msgs(two).locator('a[href="#messages"]').count(), 1);
-    assert.deepEqual(await two.page.locator('.home > section').evaluateAll((l) => l.map((e) => e.id)), ['to-review', 'followups', 'to-confirm', 'to-handle', 'interviews']);
+    assert.deepEqual(await two.page.locator('#today > section').evaluateAll((l) => l.map((e) => e.id)), ['to-review', 'followups', 'to-confirm', 'to-handle', 'interviews']);
     assert.deepEqual(two.errors, []);
   } finally { await two.close(); }
   // one handled before the page opened: singular
@@ -213,6 +215,225 @@ test('Accueil « Entretiens à venir »: the next 14 days only, soonest first, h
     assert.deepEqual(p.dialogs, []);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
+});
+
+// ---- Task 11: Accueil as a dashboard (freshness and banner, four figures, replies bar, today, best offers) ----
+// The fixture's routine ran at 07:12 Paris on the fixture day (06:12Z) with one failure (Indeed, limite de débit);
+// the page's clock is NOW, 10:00 Paris.
+const withRoutine = (routine, docs = structuredClone(DOCS)) => {
+  if (routine === undefined) delete docs['snapshot/meta'].routine; else docs['snapshot/meta'].routine = routine;
+  return docs;
+};
+// Extra fictitious rows, added to the first apps part.
+const addApps = (docs, rows) => {
+  const k = Object.keys(docs).find((x) => x.startsWith('snapshot/apps-'));
+  docs[k].items.push(...rows.map((r) => ({ company: `Société ${r.num}`, role: 'Chargée d\'affaires', url: null, score: null, date: '2026-11-20', report_num: null, applied_on: null, tri: null, dossier: null, ...r })));
+  return docs;
+};
+const homeOrder = (p) => p.page.locator('.home > *').evaluateAll((l) => l.map((e) => e.id).filter(Boolean));
+const figs = (p) => p.page.locator('#figures [data-fig]').evaluateAll((l) => l.map((a) => [a.dataset.fig, a.querySelector('.fig-n').textContent.trim(), a.querySelector('.fig-l').textContent.trim()]));
+
+test('Accueil: « Mis à jour aujourd\'hui à 7 h 12 », then the orange banner (role=status) with the failure\'s exact text, at the top', async () => {
+  const p = await open();
+  try {
+    await go(p, 'accueil');
+    await p.page.locator('#routine-banner').waitFor();
+    assert.equal((await p.page.locator('#fresh').innerText()).trim(), 'Mis à jour aujourd\'hui à 7 h 12');
+    const banner = p.page.locator('#routine-banner');
+    assert.equal(await banner.getAttribute('role'), 'status');
+    assert.deepEqual((await banner.locator('p').allInnerTexts()).map((t) => t.trim()), ['La routine de ce matin a échoué : Indeed, limite de débit']);
+    const order = await homeOrder(p);
+    assert.deepEqual(order.slice(0, 2), ['fresh', 'routine-banner']);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Accueil banner: a routine from yesterday at 10:00 → « n\'a pas tourné »; today without failure → no banner; never before heure + 2 h', async () => {
+  const banner = (p) => p.page.locator('#routine-banner');
+  // yesterday's run, 10:00 Paris today (past 07:00 + 2 h)
+  const late = await open({ docs: withRoutine({ at: '2026-11-26T06:12:00.000Z', echecs: [], heure: '07:00' }) });
+  try {
+    await go(late, 'accueil');
+    await banner(late).waitFor();
+    assert.equal((await late.page.locator('#fresh').innerText()).trim(), 'Mis à jour hier à 7 h 12');
+    assert.equal(await banner(late).getAttribute('role'), 'status');
+    assert.deepEqual((await banner(late).locator('p').allInnerTexts()).map((t) => t.trim()), ['La routine de ce matin n\'a pas tourné']);
+    assert.deepEqual(late.errors, []);
+  } finally { await late.close(); }
+  // today's run, no failure
+  const ok = await open({ docs: withRoutine({ at: '2026-11-27T06:12:00.000Z', echecs: [], heure: '07:00' }) });
+  try {
+    await go(ok, 'accueil');
+    await ok.page.locator('#fresh').waitFor();
+    assert.equal((await ok.page.locator('#fresh').innerText()).trim(), 'Mis à jour aujourd\'hui à 7 h 12');
+    assert.equal(await banner(ok).count(), 0);
+  } finally { await ok.close(); }
+  // yesterday's run, but the routine is due at 09:30: no banner before 11:30; an older run reads « le 24 nov. à … »
+  const early = await open({ docs: withRoutine({ at: '2026-11-24T17:05:00.000Z', echecs: [], heure: '09:30' }) });
+  try {
+    await go(early, 'accueil');
+    await early.page.locator('#fresh').waitFor();
+    assert.equal((await early.page.locator('#fresh').innerText()).trim(), 'Mis à jour le 24 nov. à 18 h 05');
+    assert.equal(await banner(early).count(), 0);
+  } finally { await early.close(); }
+  // the same at 08:30 with the default hour: still before 09:00
+  const morning = await open({ docs: withRoutine({ at: '2026-11-26T06:12:00.000Z', echecs: [], heure: '07:00' }), now: '2026-11-27T08:30:00+01:00' });
+  try {
+    await go(morning, 'accueil');
+    await morning.page.locator('#fresh').waitFor();
+    assert.equal(await banner(morning).count(), 0);
+  } finally { await morning.close(); }
+});
+
+test('Accueil banner: one line per failure, values as text; no routine in the snapshot (older export) → no freshness line and no banner', async () => {
+  const hostile = '<img src=x onerror=alert(1)>';
+  const two = await open({ docs: withRoutine({ at: '2026-11-27T06:12:00.000Z', echecs: [{ etape: 'Indeed', cause: 'limite de débit' }, { etape: hostile, cause: 'délai dépassé' }], heure: '07:00' }) });
+  try {
+    await go(two, 'accueil');
+    await two.page.locator('#routine-banner').waitFor();
+    assert.deepEqual((await two.page.locator('#routine-banner p').allInnerTexts()).map((t) => t.trim()), [
+      'La routine de ce matin a échoué : Indeed, limite de débit',
+      `La routine de ce matin a échoué : ${hostile}, délai dépassé`,
+    ]);
+    assert.equal(await two.page.locator('#routine-banner img').count(), 0);
+    await two.page.waitForTimeout(100);
+    assert.deepEqual(two.dialogs, []);
+    assert.deepEqual(two.errors, []);
+  } finally { await two.close(); }
+  for (const routine of [undefined, { at: null, echecs: [], heure: '07:00' }]) {
+    const p = await open({ docs: withRoutine(routine) });
+    try {
+      await go(p, 'accueil');
+      await p.page.locator('#figures').waitFor();
+      assert.equal(await p.page.locator('#fresh, #routine-banner').count(), 0);
+      assert.doesNotMatch(await p.page.locator(body('accueil')).innerText(), /Mis à jour|routine/);
+      assert.deepEqual(p.errors, []);
+    } finally { await p.close(); }
+  }
+});
+
+// Fixture rows: 1 Evaluated kept (4.2, ready dossier not validated), 2 Applied, 3 Applied → to check, 4 Applied → Offer,
+// 5 Responded, 6 Interview, 7 Rejected, 8 SKIP → Evaluated without a verdict (2.1); plus 9 set aside, 10 Speculative,
+// 11 kept with a validated dossier (4.6), 12 Hired, 13 kept (3.0).
+function dashboardDocs() {
+  const docs = structuredClone(DOCS);
+  patchApp(docs, 3, { status: 'Evaluated', applied_on: null, tri: { verdict: 'a_verifier', raison: 'Secteur de terrain à préciser', par_candidat: false, at: '2026-11-26T06:10:00.000Z' } });
+  patchApp(docs, 4, { status: 'Offer' });
+  patchApp(docs, 8, { status: 'Evaluated', tri: null });
+  addApps(docs, [
+    { num: 9, status: 'Evaluated', score: 3.4, tri: { verdict: 'ecarte', raison: 'Hors zone', par_candidat: false, at: '2026-11-26T06:10:00.000Z' } },
+    { num: 10, status: 'Speculative', score: 3.6 },
+    { num: 11, status: 'Evaluated', company: 'Horizon Conseil', role: 'Ingénieure commerciale', commune: 'Bourg-Exemple', score: 4.6, tri: { verdict: 'garde', raison: null, par_candidat: false, at: '2026-11-26T06:10:00.000Z' }, dossier: { ...dossierOf(1), validated_at: '2026-11-26T09:00:00Z' } },
+    { num: 12, status: 'Hired', score: 4.1 },
+    { num: 13, status: 'Evaluated', company: 'Isard Industrie', role: 'Technico-commerciale', commune: 'Ville-Témoin', score: 3.0, tri: { verdict: 'garde', raison: null, par_candidat: true, at: '2026-11-26T06:10:00.000Z' } },
+  ]);
+  return docs;
+}
+
+test('Accueil figures: À décider, Envoyées, Réponses, Refus count exactly the fixture rows; the replies bar splits what was sent, with its legend', async () => {
+  const p = await open({ docs: dashboardDocs() });
+  try {
+    await go(p, 'accueil');
+    await p.page.locator('#figures').waitFor();
+    // À décider: 1, 8 (no verdict) and 13; not 11 (validated), 3 (to check) nor 9 (set aside)
+    // Envoyées: 2, 4, 5, 6, 10, 12 (not 7, Rejected) · Réponses: 4, 5, 6 · Refus: 7
+    assert.deepEqual(await figs(p), [['decider', '3', 'à décider'], ['envoyees', '6', 'envoyées'], ['reponses', '3', 'réponses'], ['refus', '1', 'refus']]);
+    assert.equal(await p.page.locator('#figures [data-fig=decider]').getAttribute('href'), '#offres');
+    for (const k of ['envoyees', 'reponses', 'refus']) assert.equal(await p.page.locator(`#figures [data-fig=${k}]`).getAttribute('href'), '#suivi');
+    // bar: no reply 2, 10 · ongoing 5, 6 · refusal 7 · offer 4, 12
+    assert.equal(await p.page.locator('#replies-bar-title').innerText(), 'Réponses à tes 7 candidatures');
+    const seg = await p.page.locator('#replies-bar .rbar-seg').evaluateAll((l) => l.map((s) => [s.dataset.part, s.style.flexGrow]));
+    assert.deepEqual(seg, [['attente', '2'], ['cours', '2'], ['refus', '1'], ['offre', '2']]);
+    assert.deepEqual((await p.page.locator('#replies-bar .rbar-legend li').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()), ['Sans réponse 2', 'En cours 2', 'Refus 1', 'Offre 2']);
+    // today: « À vérifier (1) » leads to Offres; best offers: 11, 1, 13 (not 8, fourth)
+    assert.equal(await p.page.locator('#to-check').getByRole('link', { name: 'À vérifier (1)', exact: true }).count(), 1);
+    assert.equal(await p.page.locator('#to-check a').getAttribute('href'), '#offres');
+    assert.equal(await p.page.locator('#top-offers-title').innerText(), 'Les plus intéressantes');
+    assert.deepEqual(await p.page.locator('#top-offers [data-open]').evaluateAll((l) => l.map((b) => b.dataset.open)), ['11', '1', '13']);
+    assert.match((await p.page.locator('#top-offers [data-open="11"]').innerText()).replace(/\s+/g, ' '), /Horizon Conseil.*Ingénieure commerciale · Bourg-Exemple.*4,6/);
+    assert.deepEqual(await homeOrder(p), ['fresh', 'routine-banner', 'figures', 'replies-bar', 'today', 'top-offers', 'sync-note']);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Accueil figures: À décider opens Offres on « À décider »; Réponses opens Suivi with its filter asked for; a best offer opens its sheet', async () => {
+  const p = await open({ docs: dashboardDocs() });
+  try {
+    await go(p, 'accueil');
+    await p.page.locator('#figures [data-fig=decider]').click();
+    await p.page.waitForFunction(() => location.hash === '#offres' && document.querySelector('#screen-offres .fchip'));
+    assert.equal(await p.page.locator('.fchip[data-chip=decider]').getAttribute('aria-pressed'), 'true'); // not the default « Prêtes »
+    await go(p, 'accueil');
+    await p.page.locator('#figures [data-fig=reponses]').click();
+    await p.page.waitForFunction(() => location.hash === '#suivi');
+    assert.equal(await p.page.evaluate(() => CapUI.intent.suiviFilter), 'reponses');
+    await go(p, 'accueil');
+    await p.page.locator('#top-offers [data-open="11"]').click();
+    await p.page.locator('#app-detail').waitFor();
+    assert.match(await p.page.locator('.dlg-title').innerText(), /Horizon Conseil/);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Accueil: nothing sent → neither the bar nor the sent figures; once one is sent, Envoyées, Réponses and Refus show even at 0', async () => {
+  const none = structuredClone(DOCS);
+  for (const n of [2, 3, 4, 5, 6, 7]) patchApp(none, n, { status: 'Evaluated', applied_on: null, tri: { verdict: 'garde', raison: null, par_candidat: false, at: '2026-11-26T06:10:00.000Z' } });
+  const p = await open({ docs: none });
+  try {
+    await go(p, 'accueil');
+    await p.page.locator('#figures').waitFor();
+    assert.deepEqual((await figs(p)).map(([k]) => k), ['decider']);
+    assert.equal(await p.page.locator('#replies-bar, [data-fig=envoyees], [data-fig=reponses], [data-fig=refus]').count(), 0);
+    assert.doesNotMatch(await p.page.locator(body('accueil')).innerText(), /candidatures|envoyées/);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  const one = structuredClone(none);
+  patchApp(one, 2, { status: 'Applied', applied_on: '2026-11-10', tri: null });
+  const q = await open({ docs: one });
+  try {
+    await go(q, 'accueil');
+    await q.page.locator('#replies-bar').waitFor();
+    assert.deepEqual((await figs(q)).slice(1), [['envoyees', '1', 'envoyée'], ['reponses', '0', 'réponse'], ['refus', '0', 'refus']]);
+    assert.equal(await q.page.locator('#replies-bar-title').innerText(), 'Réponses à ta candidature');
+    assert.deepEqual((await q.page.locator('#replies-bar .rbar-legend li').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()), ['Sans réponse 1']);
+    assert.equal(await q.page.locator('#replies-bar .rbar-seg').count(), 1);
+  } finally { await q.close(); }
+  // nothing to decide either: no figures block at all
+  const empty = structuredClone(none);
+  for (const n of [1, 2, 3, 4, 5, 6, 7]) patchApp(empty, n, { tri: { verdict: 'ecarte', raison: 'Hors zone', par_candidat: false, at: '2026-11-26T06:10:00.000Z' } });
+  const r = await open({ docs: empty });
+  try {
+    await go(r, 'accueil');
+    await r.page.locator('#sync-note').waitFor();
+    assert.equal(await r.page.locator('#figures').count(), 0);
+  } finally { await r.close(); }
+});
+
+test('Accueil: no empty block has a title in the DOM (full fixture and a base with nothing to show)', async () => {
+  const titled = () => [...document.querySelectorAll('.home :is(h2, h3)')].map((h) => {
+    const box = h.closest('section') || h.parentElement;
+    return { t: h.textContent.trim(), items: box.querySelectorAll('li, .rbar-seg').length };
+  });
+  const full = await open({ docs: dashboardDocs() });
+  try {
+    await go(full, 'accueil');
+    await full.page.waitForFunction(() => document.querySelector('#interviews'));
+    const t = await full.page.evaluate(titled);
+    assert.ok(t.length >= 6, JSON.stringify(t));
+    assert.deepEqual(t.filter((x) => !x.items), []);
+  } finally { await full.close(); }
+  const docs = withRoutine(undefined);
+  docs['snapshot/meta'].followups_due = [];
+  for (const n of [1, 2, 3, 4, 5, 6, 7, 8]) patchApp(docs, n, { status: 'Evaluated', applied_on: null, dossier: null, tri: { verdict: 'ecarte', raison: 'Hors zone', par_candidat: false, at: '2026-11-26T06:10:00.000Z' } });
+  const bare = await open({ docs, mcp: { events: [{ moreResults: false }], emails: [{ moreResults: false }] } });
+  try {
+    await go(bare, 'accueil');
+    await bare.page.locator('#sync-note').waitFor();
+    await bare.page.waitForTimeout(150);
+    assert.deepEqual(await bare.page.evaluate(titled), []);
+    assert.equal(await bare.page.locator('#figures, #replies-bar, #today, #top-offers, #fresh, #routine-banner, .home-calm, .home-greet').count(), 0);
+    assert.deepEqual(bare.errors, []);
+  } finally { await bare.close(); }
 });
 
 test('hostile company name renders as text everywhere, no img, no dialog', async () => {
@@ -1134,7 +1355,7 @@ test('Accueil « À envoyer »: validated dossiers by validation date, « lettre
   try {
     await go(p, 'accueil');
     const sec = p.page.locator('#to-send');
-    assert.equal((await sec.locator('h2').innerText()).trim(), 'À envoyer');
+    assert.equal((await sec.locator('h3').innerText()).trim(), 'À envoyer');
     const rows = sec.locator('[data-send]');
     assert.deepEqual(await rows.evaluateAll((l) => l.map((r) => r.dataset.send)), ['3', '1']);
     assert.match(await rows.nth(0).innerText(), /Cobalt SAS/);
@@ -1164,7 +1385,7 @@ test('Accueil « À confirmer »: proposals with evidence; Confirmer asks for th
   try {
     await go(p, 'accueil');
     const sec = p.page.locator('#to-confirm');
-    assert.equal((await sec.locator('h2').innerText()).trim(), 'À confirmer');
+    assert.equal((await sec.locator('h3').innerText()).trim(), 'À confirmer');
     assert.deepEqual(await sec.locator('[data-proposal]').evaluateAll((l) => l.map((r) => r.dataset.proposal)), [P_COBALT, P_ECHO]);
     const cobalt = sec.locator(`[data-proposal="${P_COBALT}"]`);
     const t = (await cobalt.innerText()).replace(/\s+/g, ' ');

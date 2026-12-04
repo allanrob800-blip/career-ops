@@ -93,7 +93,7 @@ test('mcp unavailable (null): Messages says so, Accueil and follow-ups still ren
     assert.match(await p.page.locator(body('messages')).innerText(), /Outlook n'est pas accessible depuis cet appareil/);
     assert.equal(await p.page.locator(`${body('messages')} button`).count(), 0);
     await go(p, 'accueil');
-    await p.page.waitForFunction(() => document.querySelector('.home-greet') && document.querySelector('[data-outlook-note=calendar]'));
+    await p.page.waitForFunction(() => document.querySelector('.home') && document.querySelector('[data-outlook-note=calendar]'));
     assert.match(await p.page.locator(body('accueil')).innerText(), /Outlook n'est pas accessible depuis cet appareil/);
     assert.match(await p.page.locator('#followups').innerText(), /Borealis/); // follow-ups still render
     assert.deepEqual(await mcpCalls(p), []);

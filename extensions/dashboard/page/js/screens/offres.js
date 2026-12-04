@@ -117,6 +117,11 @@
       const hit = q && list.find((it) => CapUI.fold([it.company, it.role, CapUI.hostOf(it.url)].join(' ')).includes(q));
       if (hit) ui.chip = hit.bucket;
     }
+    if (CapUI.intent.offerChip != null) { // from Accueil's « à décider » figure: that chip
+      const k = CapUI.intent.offerChip;
+      delete CapUI.intent.offerChip;
+      if (CHIPS.some(([c]) => c === k)) { ui.chip = k; ui.q = ''; }
+    }
     if (!ui.chip || (ui.chip === 'evaluer' && !counts.evaluer)) ui.chip = defaultChip(counts);
     const sig = JSON.stringify([snap.generation, state.pending.map((p) => p.id + p.state), ui.chip, ui.sort]);
     CapUI.rebuild(root, 'offres', sig, () => {

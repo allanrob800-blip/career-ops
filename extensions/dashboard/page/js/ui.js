@@ -411,7 +411,9 @@
 
   const rowParts = { contactOf, cvMark, dossierOf, dossierBadge, pendingFor, pendingHtml, validationOf, expectedOf, cvPages, isObj, txt, parisDay };
 
-  const intent = {}; // cross-screen requests: { openApp: 3 } for Offres (opens the sheet), { offerQuery: 'Acme' } for Offres
+  // cross-screen requests: { openApp: 3 } for Offres (opens the sheet), { offerQuery: 'Acme' } for Offres, { offerChip:
+  // 'decider' } for Offres (that chip), { suiviFilter: 'envoyees' | 'reponses' | 'refus' } for Suivi (its filter, Task 13)
+  const intent = {};
 
   globalThis.CapUI = {
     esc, safeHref, blobHref, hostOf, fold, companyLabel, toast, dialog, closeDialog, trapTab, gate, rebuild, reduced, emptyBlock, outlookNote, incompleteNote, INCOMPLETE,

@@ -85,9 +85,9 @@ test('journalIndex: headings of the last N Paris days, newest day first', () => 
 test('searchJournal: case and accent insensitive, over titles and bodies', () => {
   const root = tmpRoot();
   try {
-    addEntry(root, { who: 'routine', title: 'Dossier prêt', detail: 'Pluxée relancée' }, NOW);
+    addEntry(root, { who: 'routine', title: 'Dossier prêt', detail: 'Exemplé relancée' }, NOW);
     addEntry(root, { who: 'mac', title: 'Autre chose' }, NOW);
-    assert.deepEqual(searchJournal(root, 'PLUXEE', { days: 30, today: '2026-11-28' }).map((e) => e.title), ['Dossier prêt']);
+    assert.deepEqual(searchJournal(root, 'EXEMPLE', { days: 30, today: '2026-11-28' }).map((e) => e.title), ['Dossier prêt']);
     assert.deepEqual(searchJournal(root, 'pret', { days: 30, today: '2026-11-28' }).map((e) => e.title), ['Dossier prêt']);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

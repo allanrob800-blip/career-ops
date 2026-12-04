@@ -5,6 +5,12 @@
 // validated_at (optional, ISO or null): the candidate validated this ready dossier for sending (« Valider pour envoi »).
 // A dossier sent back to a_refaire (addRetouche), prepared again or given its letter (the Expert writes
 // validated_at: null) loses it.
+// contact (optional, object or null): the person to write to at the company, never invented:
+//   { name, title, profile_url, search_url, source_url, found_at, note, message, contacted_at }
+//   name, title, profile_url, source_url, found_at, contacted_at: string or null (the last two ISO); search_url, note,
+//   message: strings. profile_url is a LinkedIn /in/<slug> URL, search_url a LinkedIn people search with `keywords`
+//   (https, host www.linkedin.com, linkedin.com or fr.linkedin.com). Length bounds are applied at export, not here.
+// validateDossier does not look at contact: an invalid one never makes a dossier invalid (the export drops it).
 import { readFileSync, writeFileSync, renameSync, mkdirSync, rmSync } from 'node:fs';
 import { join, isAbsolute } from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -17,6 +23,8 @@ const LETTER_STATES = new Set(['a_completer', 'prete']);
 const NO_DOSSIER = 'no dossier for this application';
 const NOT_READY = 'dossier not ready';
 const CHANGED = 'dossier changed since you looked at it';
+const LINKEDIN_HOSTS = new Set(['www.linkedin.com', 'linkedin.com', 'fr.linkedin.com']);
+const NO_CONTACT = 'no contact for this dossier';
 const CONTROL = /\p{Cc}/u;
 const ISO = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/;
 
@@ -168,4 +176,59 @@ export function clearValidated(store, num) {
   if (!d) return { ok: false, reason: NO_DOSSIER };
   d.validated_at = null;
   return { ok: true };
+}
+
+// The parsed https LinkedIn URL on an allowed host, or null.
+function linkedInUrl(u) {
+  if (typeof u !== 'string') return null;
+  let url;
+  try { url = new URL(u); } catch { return null; }
+  return url.protocol === 'https:' && LINKEDIN_HOSTS.has(url.hostname) ? url : null;
+}
+
+/** true for https://{www.,fr.,}linkedin.com/in/<slug>, with an optional trailing slash. */
+export function isLinkedInProfileUrl(u) {
+  const url = linkedInUrl(u);
+  return url !== null && /^\/in\/[^/]+\/?$/.test(url.pathname);
+}
+
+/** true for a LinkedIn people search: path /search/results/people/ and a non-empty `keywords` parameter. */
+export function isLinkedInSearchUrl(u) {
+  const url = linkedInUrl(u);
+  return url !== null && url.pathname === '/search/results/people/' && (url.searchParams.get('keywords') ?? '') !== '';
+}
+
+/** null when `c` matches the contact contract, else the first problem found. */
+export function validateContact(c) {
+  if (!isObj(c)) return 'contact must be an object';
+  for (const k of ['name', 'title']) {
+    if (c[k] !== null && (typeof c[k] !== 'string' || CONTROL.test(c[k]))) return `contact.${k} must be a string with no control character, or null`;
+  }
+  if (c.profile_url !== null && !isLinkedInProfileUrl(c.profile_url)) return 'contact.profile_url must be a LinkedIn profile URL or null';
+  if (!isLinkedInSearchUrl(c.search_url)) return 'contact.search_url must be a LinkedIn people search URL';
+  if (c.source_url !== null && (typeof c.source_url !== 'string' || CONTROL.test(c.source_url))) return 'contact.source_url must be a string or null';
+  for (const k of ['found_at', 'contacted_at']) {
+    if (c[k] !== null && !isIso(c[k])) return `contact.${k} must be an ISO date or null`;
+  }
+  if (typeof c.note !== 'string') return 'contact.note must be a string';
+  if (typeof c.message !== 'string') return 'contact.message must be a string';
+  return null;
+}
+
+/** « J'ai contacté »: sets contact.contacted_at; a contact already marked keeps its first date. */
+export function setContacted(store, num, at) {
+  const d = dossierFor(store, num);
+  if (!d) return { ok: false, reason: NO_DOSSIER };
+  if (!isObj(d.contact)) return { ok: false, reason: NO_CONTACT };
+  if (!isIso(at)) return { ok: false, reason: 'at must be an ISO date' };
+  if (!isIso(d.contact.contacted_at)) d.contact.contacted_at = at;
+  return { ok: true };
+}
+
+/** Removes the contact (sets it to null). true when there was one to remove. */
+export function purgeContact(store, num) {
+  const d = dossierFor(store, num);
+  if (!d || !isObj(d.contact)) return false;
+  d.contact = null;
+  return true;
 }

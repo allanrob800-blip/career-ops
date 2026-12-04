@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import {
   readDossiers, writeDossiers, validateDossier, normalizeText, setWhy, addRetouche, setValidated, clearValidated,
+  validateContact, isLinkedInProfileUrl, isLinkedInSearchUrl, setContacted, purgeContact,
 } from '../lib/dossiers.mjs';
 
 const FIXTURE_ROOT = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'root');
@@ -290,4 +291,83 @@ test('setWhy on a written letter sends it back to be rewritten and drops the val
   assert.equal(d.letter.pdf, 'output/003-cedre-energie-lettre.pdf', 'the old PDF stays until the new letter replaces it');
   assert.equal(d.validated_at, null);
   assert.equal(validateDossier(d), null);
+});
+
+// A complete contact as the data contract describes it (fictional).
+function contact(over = {}) {
+  return {
+    name: 'Camille Test',
+    title: 'Responsable recrutement',
+    profile_url: 'https://www.linkedin.com/in/camille-test',
+    search_url: 'https://www.linkedin.com/search/results/people/?keywords=Cedre%20Energie%20recrutement',
+    source_url: 'https://example.test/equipe',
+    found_at: AT,
+    note: 'Trouvée sur la page équipe.',
+    message: 'Bonjour, votre équipe recrute.',
+    contacted_at: null,
+    ...over,
+  };
+}
+
+test('validateContact: accepts the full contract and the all-null variant', () => {
+  assert.equal(validateContact(contact()), null);
+  assert.equal(validateContact(contact({
+    name: null, title: null, profile_url: null, source_url: null, found_at: null, contacted_at: null,
+  })), null);
+});
+
+test('validateContact: refuses unsafe or foreign URLs', () => {
+  for (const u of ['javascript:alert(1)', 'https://linkedin.com.evil.test/in/x', 'http://www.linkedin.com/in/x']) {
+    assert.notEqual(validateContact(contact({ profile_url: u })), null, u);
+  }
+  assert.notEqual(validateContact(contact({ search_url: 'https://www.linkedin.com/in/x' })), null);
+  assert.notEqual(validateContact(contact({ search_url: 'https://www.linkedin.com/search/results/all/?keywords=x' })), null);
+  assert.notEqual(validateContact(contact({ search_url: null })), null);
+});
+
+test('validateContact: refuses a bad note, found_at or control character', () => {
+  assert.notEqual(validateContact(contact({ note: 3 })), null);
+  assert.notEqual(validateContact(contact({ found_at: 'hier' })), null);
+  assert.notEqual(validateContact(contact({ name: 'Camille\u0007Test' })), null);
+  assert.notEqual(validateContact(null), null);
+});
+
+test('isLinkedInProfileUrl / isLinkedInSearchUrl', () => {
+  for (const u of ['https://www.linkedin.com/in/a-b', 'https://fr.linkedin.com/in/a-b/', 'https://linkedin.com/in/a-b']) {
+    assert.equal(isLinkedInProfileUrl(u), true, u);
+  }
+  for (const u of ['https://www.linkedin.com/company/a-b', 'https://www.linkedin.com/in/', 'https://www.linkedin.com/in',
+    'https://de.linkedin.com/in/a-b', 'https://example.test/in/a-b', 'not a url', null]) {
+    assert.equal(isLinkedInProfileUrl(u), false, String(u));
+  }
+  assert.equal(isLinkedInSearchUrl('https://fr.linkedin.com/search/results/people/?keywords=x'), true);
+  assert.equal(isLinkedInSearchUrl('https://www.linkedin.com/search/results/people/'), false);
+  assert.equal(isLinkedInSearchUrl('https://example.test/search/results/people/?keywords=x'), false);
+});
+
+test('setContacted: sets contacted_at and keeps the first date', () => {
+  const store = storeWith(dossier({ contact: contact() }));
+  assert.deepEqual(setContacted(store, 3, AT), { ok: true });
+  assert.equal(store.dossiers[3].contact.contacted_at, AT);
+  assert.deepEqual(setContacted(store, 3, '2026-11-28T08:00:00Z'), { ok: true });
+  assert.equal(store.dossiers[3].contact.contacted_at, AT);
+});
+
+test('setContacted: refuses a missing contact or dossier', () => {
+  assert.deepEqual(setContacted(storeWith(), 3, AT), { ok: false, reason: 'no contact for this dossier' });
+  assert.deepEqual(setContacted(storeWith(dossier({ contact: null })), 3, AT), { ok: false, reason: 'no contact for this dossier' });
+  assert.deepEqual(setContacted(storeWith(), 9, AT), { ok: false, reason: 'no dossier for this application' });
+});
+
+test('purgeContact: nulls the contact, false when there was none', () => {
+  const store = storeWith(dossier({ contact: contact() }));
+  assert.equal(purgeContact(store, 3), true);
+  assert.equal(store.dossiers[3].contact, null);
+  assert.equal(purgeContact(store, 3), false);
+  assert.equal(purgeContact(storeWith(), 3), false);
+  assert.equal(purgeContact(storeWith(), 9), false);
+});
+
+test('validateDossier: an invalid optional contact does not invalidate the dossier', () => {
+  assert.equal(validateDossier(dossier({ contact: { profile_url: 'javascript:alert(1)' } })), null);
 });

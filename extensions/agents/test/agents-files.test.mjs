@@ -86,8 +86,12 @@ const SPECIFIC = {
     // a row keyed on an aggregator URL.
     'liste d\'autres offres', 'compte comme non confirmée, jamais comme fermée', 'ajout délibéré',
     '{cellule Report existante telle quelle}', 'du premier rapport lié dans la cellule Report',
-    "la ligne reste indexée sur l'URL de l'agrégateur"],
+    "la ligne reste indexée sur l'URL de l'agrégateur",
+    // Task 9: the Cap tri fields, written with set-tri, never a verdict.
+    'node extensions/agents/cap-offres.mjs set-tri', '`cap_tri.familles`', '`autre`', '--terrain inconnu', 'ne fixes jamais le verdict',
+    'le nom de la commune seul'],
 };
+SPECIFIC.eclaireur.push('`modes/_brief.md`', 'la famille et le lieu');
 
 const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/u;
 const FR_PHONE = /\b0[1-9](?:[ .]?\d{2}){4}\b/;
@@ -157,7 +161,11 @@ test('README: agents table, file contracts, routine, postule, Mac install, updat
     'select-for-prep.mjs --why-missing', '"why_by": "claude | candidat (facultatif)"',
     // Task 12: reliable routine and the new dossier fields
     'routine-state.mjs due-employer-queries', 'routine-state.mjs mark-employer-queries', 'aging.mjs', 'data/routine-state.json',
-    '"a_short"', '"source_choice"', '"contact"', '"text"', 'J+7']) {
+    '"a_short"', '"source_choice"', '"contact"', '"text"', 'J+7',
+    // Task 9: tri, offers to re-check, run status, one-time backfill, and the new data files.
+    'tri.mjs run', 'expirees.mjs list', 'routine-state.mjs mark-run', '5 bis', '5 ter', '7 bis', '`geocodage_echec`',
+    'cap-offres.mjs verifiee --num', 'set-status.mjs --row', '--note "offre fermée"', 'Rattrapage unique', 'tri.mjs run --backfill',
+    'data/cap-offres.json', 'data/geocache.json', '`last_run`']) {
     assert.ok(text.includes(s), `missing: ${s}`);
   }
   assert.doesNotMatch(text, EMAIL);

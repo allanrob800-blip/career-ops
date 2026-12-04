@@ -634,3 +634,46 @@ test('prep_requested_at comes from input.prepRequests', () => {
     assert.ok(buildSnapshot(input).apps.every((a) => a.prep_requested_at === null));
   }
 });
+
+// ---- final review: location, bounded urls, via and salary ----
+test('apps[i].location: scan-history location by posting key, the tracker cell first, one line bounded to 120', () => {
+  const s = buildSnapshot(loadFixtureInput(NOW));
+  assert.equal(s.apps.find((a) => a.num === 1).location, 'Paris');
+  assert.equal(s.apps.find((a) => a.num === 2).location, null);
+  const input = loadFixtureInput(NOW);
+  input.trackerContent = [
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | Location |',
+    '|---|------|---------|------|-------|--------|-----|--------|-------|----------|',
+    '| 1 | 2026-11-20 | Acme | PM | 4.2/5 | Evaluated | ✅ | [1](reports/001-acme-pm.md) | n | Lyon,   télétravail partiel |',
+    `| 2 | 2026-11-09 | Borealis | Data | 3.9/5 | Applied | ❌ | — | n | ${'V'.repeat(200)} |`,
+  ].join('\n');
+  const t = buildSnapshot(input);
+  assert.equal(t.apps[0].location, 'Lyon, télétravail partiel');
+  assert.equal([...t.apps[1].location].length, 120);
+  assert.ok(t.apps[1].location.endsWith('…'));
+});
+
+test('contact urls over 500 characters become null (never cut); via and salary over 200 are cut with an ellipsis', async () => {
+  const { readDossiers } = await import('../../agents/lib/dossiers.mjs');
+  const { FIXTURE_ROOT } = await import('./helpers.mjs');
+  const input = loadFixtureInput(NOW);
+  input.dossiers = readDossiers(FIXTURE_ROOT);
+  const c = input.dossiers.dossiers['1'].contact;
+  c.source_url = `https://exemple.test/${'a'.repeat(600)}`;
+  const o = buildSnapshot(input).apps.find((x) => x.num === 1).dossier.contact;
+  assert.equal(o.source_url, null);
+  assert.equal(o.search_url, c.search_url);
+  c.source_url = `https://exemple.test/${'a'.repeat(400)}`;
+  assert.equal(buildSnapshot(input).apps.find((x) => x.num === 1).dossier.contact.source_url, c.source_url);
+  input.trackerContent = [
+    '| # | Date | Company | Role | Score | Status | PDF | Report | Notes | Via |',
+    '|---|------|---------|------|-------|--------|-----|--------|-------|-----|',
+    `| 1 | 2026-11-20 | Acme | PM | 4.2/5 | Evaluated | ✅ | [1](reports/001-acme-pm.md) | n | ${'A'.repeat(300)} |`,
+  ].join('\n');
+  input.reports = input.reports.map((r) => ({ ...r, content: r.content.replace('**Score:**', `**Rémunération:** ${'9'.repeat(300)}\n**Score:**`) }));
+  const a = buildSnapshot(input).apps[0];
+  for (const v of [a.via, a.salary]) {
+    assert.equal([...v].length, 200);
+    assert.ok(v.endsWith('…'));
+  }
+});

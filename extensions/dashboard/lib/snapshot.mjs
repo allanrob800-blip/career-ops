@@ -13,7 +13,7 @@ import { loadYaml } from '../../../lib/yaml-document.mjs';
 import { isAggregatorUrl } from '../../../url-key.mjs';
 import { summarizeReport } from './report-summary.mjs';
 import { validateDossier, validateContact, isLinkedInProfileUrl } from '../../agents/lib/dossiers.mjs';
-import { postedIndex, pipelinePosted, postingAge, atsOf } from '../../agents/lib/posting-age.mjs';
+import { postedIndex, locationIndex, locationOf, pipelinePosted, postingAge, atsOf } from '../../agents/lib/posting-age.mjs';
 import { validateSheet } from '../../agents/check-strategy.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -77,6 +77,10 @@ const CONTACT_MESSAGE_MAX = 1500;
 const SOURCE_CHOICE_MAX = 120;
 const CONTACT_NAME_MAX = 120;
 const KIT_VALUE_MAX = 300;
+const LOCATION_MAX = 120;
+const URL_MAX = 500; // an over-long URL is dropped, not cut: a cut URL is a wrong link
+const VIA_MAX = 200;
+const urlOrNull = (u) => (typeof u === 'string' && [...u].length <= URL_MAX ? u : null);
 // A dossier of these statuses keeps no contact in the snapshot (the person is no longer worth writing to).
 const CLOSED = new Set(['Rejected', 'Discarded', 'SKIP']);
 const clip = (s, max) => {
@@ -124,9 +128,9 @@ function contactFor(c, status) {
   return {
     name: text(c.name, CONTACT_NAME_MAX),
     title: text(c.title, CONTACT_NAME_MAX),
-    profile_url: c.profile_url,
-    search_url: c.search_url,
-    source_url: c.source_url,
+    profile_url: urlOrNull(c.profile_url),
+    search_url: urlOrNull(c.search_url),
+    source_url: urlOrNull(c.source_url),
     found_at: c.found_at,
     note: clip(c.note, CONTACT_NOTE_MAX),
     message: clip(c.message, CONTACT_MESSAGE_MAX),
@@ -173,7 +177,12 @@ function dossierFor(store, num, sheets, assetEntry, hashes, status) {
 // The tracker's Via cell: null when empty or a dash.
 const viaOf = (v) => {
   const t = typeof v === 'string' ? v.trim() : '';
-  return t && !/^[—–-]+$/.test(t) ? t : null;
+  return t && !/^[—–-]+$/.test(t) ? clip(t, VIA_MAX) : null;
+};
+// One line, at most 120 characters (a final « … » when cut); null when empty.
+const locationText = (v) => {
+  const t = typeof v === 'string' ? oneLine(v) : '';
+  return t ? clip(t, LOCATION_MAX) : null;
 };
 const prepRequestedAt = (items, num) => {
   const r = Object.hasOwn(items, String(num)) ? items[String(num)] : null;
@@ -324,6 +333,7 @@ export function buildSnapshot(input) {
   const loggedApplied = statusLogAppliedDates(input.statusLogContent);
   const lastChange = lastChangeByNum(input.statusLogContent);
   const postedIdx = postedIndex(input.scanHistoryContent ?? '');
+  const locIdx = locationIndex(input.scanHistoryContent ?? '');
   const pipePosted = pipelinePosted(input.pipelineContent ?? '');
   const prepRequests = isObj(input.prepRequests) ? input.prepRequests : {};
   const closeIndex = closeDatesByUrl(input.scanHistoryContent ?? '');
@@ -361,6 +371,7 @@ export function buildSnapshot(input) {
       closes_at: (url && closeDateForUrl(closeIndex, url)) || null,
       posted: postingAge({ urls: [url], reportNum, evaluatedOn: date, index: postedIdx, pipeline: pipePosted, today }),
       ats: atsOf(url),
+      location: locationText(row.location) ?? locationText(locationOf([url], locIdx)),
       via: viaOf(row.via),
       salary: rep ? rep.salary : null,
       prep_requested_at: prepRequestedAt(prepRequests, row.num),

@@ -9,6 +9,13 @@ function header(md, name) {
   return v || null;
 }
 
+const SALARY_MAX = 200;
+// Over-long text is cut with a final « … ».
+function bound(v) {
+  const cps = typeof v === 'string' ? [...v] : null;
+  return cps && cps.length > SALARY_MAX ? `${cps.slice(0, SALARY_MAX - 1).join('')}…` : v;
+}
+
 function clip(s) {
   const t = s.trim();
   return t.length > MAX_LEN ? t.slice(0, MAX_LEN) : t;
@@ -50,7 +57,7 @@ export function summarizeReport(markdown, num) {
     archetype: header(md, 'Archetype'),
     legitimacy: header(md, 'Legitimacy'),
     url: url && url.startsWith('https://') ? url : null,
-    salary: header(md, 'Rémunération'),
+    salary: bound(header(md, 'Rémunération')),
     strengths,
     gaps,
   };

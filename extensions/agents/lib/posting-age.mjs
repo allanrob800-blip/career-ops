@@ -20,22 +20,38 @@ function keyOf(url) {
   try { return postingKey(String(url ?? '')) || null; } catch { return null; }
 }
 
-/** scan-history.tsv text → Map(postingKey → posted_at), columns read by header name. */
-export function postedIndex(content) {
+// scan-history.tsv text → Map(postingKey → value of column `column`), columns read by header name, first row wins.
+function columnIndex(content, column) {
   const index = new Map();
   const lines = String(content ?? '').split(/\r?\n/);
   const header = (lines.shift() ?? '').split('\t');
   const iUrl = header.indexOf('url');
-  const iPosted = header.indexOf('posted_at');
-  if (iUrl < 0 || iPosted < 0) return index;
+  const iCol = header.indexOf(column);
+  if (iUrl < 0 || iCol < 0) return index;
   for (const line of lines) {
     if (!line) continue;
     const cells = line.split('\t');
-    const posted = unescapeFormulaCell(cells[iPosted] ?? '').trim();
+    const value = unescapeFormulaCell(cells[iCol] ?? '').trim();
     const key = keyOf(unescapeFormulaCell(cells[iUrl] ?? '').trim());
-    if (posted && key && !index.has(key)) index.set(key, posted);
+    if (value && key && !index.has(key)) index.set(key, value);
   }
   return index;
+}
+
+/** scan-history.tsv text → Map(postingKey → posted_at), columns read by header name. */
+export const postedIndex = (content) => columnIndex(content, 'posted_at');
+
+/** scan-history.tsv text → Map(postingKey → location), columns read by header name. */
+export const locationIndex = (content) => columnIndex(content, 'location');
+
+/** The location of a posting from a locationIndex, looked up by the posting key of the first URL that has one, else null. */
+export function locationOf(urls, index) {
+  for (const u of Array.isArray(urls) ? urls : []) {
+    const k = u ? keyOf(u) : null;
+    const v = k ? index?.get(k) : null;
+    if (v) return v;
+  }
+  return null;
 }
 
 /** pipeline.md text → {byReport: Map(num → {url, posted}), byUrl: Map(postingKey → posted)}. */

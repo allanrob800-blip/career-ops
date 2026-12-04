@@ -371,3 +371,25 @@ test('purgeContact: nulls the contact, false when there was none', () => {
 test('validateDossier: an invalid optional contact does not invalidate the dossier', () => {
   assert.equal(validateDossier(dossier({ contact: { profile_url: 'javascript:alert(1)' } })), null);
 });
+
+test('LinkedIn URLs: whitespace, control characters, port and userinfo are refused', () => {
+  const bad = [' https://www.linkedin.com/in/x', 'https://www.linkedin.com/in/x\n', 'https://www.linkedin.com/in/a\tb',
+    'https://www.linkedin.com:8443/in/x', 'https://u:p@www.linkedin.com/in/x', 'https://www.linkedin.com@evil.test/in/x'];
+  for (const u of bad) {
+    assert.equal(isLinkedInProfileUrl(u), false, JSON.stringify(u));
+    assert.notEqual(validateContact(contact({ profile_url: u })), null, JSON.stringify(u));
+  }
+  const search = 'https://www.linkedin.com/search/results/people/?keywords=x';
+  for (const u of [` ${search}`, `${search}\n`, 'https://www.linkedin.com/search/results/people/?keywords=a\tb',
+    search.replace('.com/', '.com:8443/'), search.replace('//', '//u:p@')]) {
+    assert.equal(isLinkedInSearchUrl(u), false, JSON.stringify(u));
+    assert.notEqual(validateContact(contact({ search_url: u })), null, JSON.stringify(u));
+  }
+  assert.equal(isLinkedInProfileUrl('https://WWW.LINKEDIN.COM/in/x'), true);
+});
+
+test('setContacted: refuses a non-ISO date', () => {
+  const store = storeWith(dossier({ contact: contact() }));
+  assert.deepEqual(setContacted(store, 3, 'hier'), { ok: false, reason: 'at must be an ISO date' });
+  assert.equal(store.dossiers[3].contact.contacted_at, null);
+});

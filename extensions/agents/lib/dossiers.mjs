@@ -180,10 +180,11 @@ export function clearValidated(store, num) {
 
 // The parsed https LinkedIn URL on an allowed host, or null.
 function linkedInUrl(u) {
-  if (typeof u !== 'string') return null;
+  if (typeof u !== 'string' || CONTROL.test(u) || u !== u.trim()) return null;
   let url;
   try { url = new URL(u); } catch { return null; }
-  return url.protocol === 'https:' && LINKEDIN_HOSTS.has(url.hostname) ? url : null;
+  if (url.protocol !== 'https:' || !LINKEDIN_HOSTS.has(url.hostname)) return null;
+  return url.port === '' && url.username === '' && url.password === '' ? url : null;
 }
 
 /** true for https://{www.,fr.,}linkedin.com/in/<slug>, with an optional trailing slash. */

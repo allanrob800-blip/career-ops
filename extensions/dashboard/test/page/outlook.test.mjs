@@ -296,13 +296,15 @@ test('« Marquer comme traité »: handled/{id} is written and the message shows
     await go(p, 'accueil');
     await p.page.waitForFunction(() => document.querySelector('#interviews'));
     assert.match(await p.page.locator('#interviews').innerText(), /Point avec Acme/);
-    assert.equal(await p.page.locator(body('accueil')).locator('[data-count=messages]').count(), 0, 'no message count on the home');
+    assert.equal((await p.page.locator('[data-count=messages]').innerText()).trim(), '2');
     await go(p, 'messages');
     await p.page.locator(`${body('messages')} [data-group="Acme"] button`, { hasText: 'Marquer comme traité' }).click();
     await p.page.waitForFunction(() => window.__fake.db.docs['handled/AAMk-acme-1']?.message_id === 'AAMk-acme-1');
     await p.page.waitForFunction((sel) => document.querySelector(`${sel} [data-group="Acme"] .bubble`)?.classList.contains('is-handled'), body('messages'));
     assert.equal(await p.page.locator(`${body('messages')} [data-group="Acme"] button`).count(), 0);
     assert.equal(await p.page.locator(`${body('messages')} button`, { hasText: 'Marquer comme traité' }).count(), 1);
+    await go(p, 'accueil');
+    await p.page.waitForFunction(() => document.querySelector('[data-count=messages]')?.textContent.trim() === '1');
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });

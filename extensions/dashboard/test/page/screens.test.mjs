@@ -46,8 +46,8 @@ test('Accueil (À faire): a greeting, then only the non-empty sections in order;
     assert.equal((await p.page.locator('#h-accueil').innerText()).trim(), 'À faire');
     assert.match(await p.page.locator('.home-greet').innerText(), /^Bonjour Camille/);
     // fixture: Acme is a ready dossier to read; Borealis, Echo and Foxtrot are due follow-ups; three events in the next 14 days
-    assert.deepEqual(await p.page.locator('.home > section').evaluateAll((l) => l.map((e) => e.id)), ['to-review', 'followups', 'interviews']);
-    assert.deepEqual(await p.page.locator('.home > section h2').allInnerTexts(), ['À relire', 'Relances', 'Entretiens à venir']);
+    assert.deepEqual(await p.page.locator('.home > section').evaluateAll((l) => l.map((e) => e.id)), ['to-review', 'followups', 'to-handle', 'interviews']);
+    assert.deepEqual(await p.page.locator('.home > section h2').allInnerTexts(), ['À relire', 'Relances', 'Réponses à traiter', 'Entretiens à venir']);
     assert.match(await p.page.locator('#followups').innerText(), /Borealis/);
     assert.match(await p.page.locator('#sync-note').innerText(), /Synchronisé/);
     assert.equal(await p.page.locator('#goal-ring, #goal-count, .kpi, .kpis, .mini-week, .hero, .quick, .agenda').count(), 0);
@@ -127,6 +127,57 @@ test('Accueil: nothing to do gives the greeting and « Rien à faire pour l\'ins
     assert.match(await p.page.locator('.home-greet').innerText(), /^Bonjour Camille/);
     assert.match(await p.page.locator('.home-calm').innerText(), /Rien à faire pour l'instant/);
     assert.equal(await p.page.locator('.home > section').count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Accueil « Réponses à traiter »: « N message(s) à traiter » links to Messages, between À confirmer and Entretiens; nothing for 0 or unavailable mail', async () => {
+  const msgs = (p) => p.page.locator('#to-handle');
+  // fixture: two unhandled messages, plus a proposal to confirm
+  const two = await open({ docs: withProposals([proposal(P_COBALT, 3, 'Cobalt SAS', 'Applied', 'Interview')]) });
+  try {
+    await go(two, 'accueil');
+    await two.page.waitForFunction(() => document.querySelector('#to-handle') && document.querySelector('#interviews'));
+    assert.match((await msgs(two).innerText()).replace(/\s+/g, ' '), /2 messages à traiter/);
+    assert.equal(await msgs(two).locator('a[href="#messages"]').count(), 1);
+    assert.deepEqual(await two.page.locator('.home > section').evaluateAll((l) => l.map((e) => e.id)), ['to-review', 'followups', 'to-confirm', 'to-handle', 'interviews']);
+    assert.deepEqual(two.errors, []);
+  } finally { await two.close(); }
+  // one handled before the page opened: singular
+  const one = await open({ docs: { ...DOCS, 'handled/AAMk-inconnu-1': { message_id: 'AAMk-inconnu-1', at: '2026-11-26T10:00:00Z' } } });
+  try {
+    await go(one, 'accueil');
+    await one.page.waitForFunction(() => document.querySelector('#to-handle'));
+    assert.match((await msgs(one).innerText()).replace(/\s+/g, ' '), /1 message à traiter/);
+    assert.doesNotMatch(await msgs(one).innerText(), /messages/);
+  } finally { await one.close(); }
+  // none left, or no mail at all: no line
+  const none = await open({ mcp: { emails: [{ moreResults: false }] } });
+  try {
+    await go(none, 'accueil');
+    await none.page.waitForFunction(() => document.querySelector('#interviews'));
+    assert.equal(await msgs(none).count(), 0);
+  } finally { await none.close(); }
+  const off = await open({ mcp: { byTool: { outlook_email_search: { mode: 'error', code: 'approval_required' } } } });
+  try {
+    await go(off, 'accueil');
+    await off.page.waitForFunction(() => document.querySelector('#interviews'));
+    assert.equal(await msgs(off).count(), 0);
+    assert.deepEqual(off.errors, []);
+  } finally { await off.close(); }
+});
+
+test('Accueil: an empty base with messages to handle shows that line, not « Rien à faire pour l\'instant »', async () => {
+  const docs = structuredClone(DOCS);
+  docs['snapshot/meta'].followups_due = [];
+  patchApp(docs, 1, { dossier: { ...dossierOf(1), state: 'a_refaire' } });
+  const p = await open({ docs, mcp: { events: [{ moreResults: false }] } });
+  try {
+    await go(p, 'accueil');
+    await p.page.waitForFunction(() => document.querySelector('#to-handle'));
+    assert.match((await p.page.locator('#to-handle').innerText()).replace(/\s+/g, ' '), /2 messages à traiter/);
+    assert.equal(await p.page.locator('.home-calm').count(), 0);
+    assert.doesNotMatch(await p.page.locator(body('accueil')).innerText(), /Rien à faire/);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });

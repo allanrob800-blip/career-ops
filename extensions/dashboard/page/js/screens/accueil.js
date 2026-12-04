@@ -179,6 +179,19 @@
       .sort((a, b) => a.t - b.t);
   }
 
+  // « Réponses à traiter »: the unhandled messages of the mail watch, only while mail is readable.
+  function unhandled(ctx) {
+    const o = ctx.outlook;
+    const mail = o && (o.mail || o);
+    if (!mail || mail.status !== 'ok' || !Array.isArray(o.messages)) return 0;
+    return o.messages.filter((m) => m && !m.handled).length;
+  }
+
+  function handleHtml(n) {
+    return `<section class="card glass rise" style="--i:1" id="to-handle" aria-labelledby="to-handle-title"><h2 id="to-handle-title" class="card-title">Réponses à traiter</h2>
+      <ul class="todo-list"><li class="todo-item"><span class="todo-ico">${CapUI.ICON.chat}</span><a href="#messages"><span data-count="messages">${CapUI.esc(n)}</span> ${n > 1 ? 'messages' : 'message'} à traiter</a></li></ul></section>`;
+  }
+
   function interviewsHtml(list) {
     const { esc } = CapUI;
     const rows = list.map(({ e, day }) => {
@@ -222,10 +235,10 @@
     const apps = Array.isArray(snap.apps) ? snap.apps : [];
     // the lists also depend on the handled/ store and on requests written here (CapData), not only on `state`
     const ready = readyDossiers(apps, state.pending);
-    const lists = { review: toReview(ready), send: toSend(ready), confirm: toConfirm(snap), events: upcoming(ctx, today) };
+    const lists = { review: toReview(ready), send: toSend(ready), confirm: toConfirm(snap), unhandled: unhandled(ctx), events: upcoming(ctx, today) };
     const greet = greeting(snap.profile && typeof snap.profile.first_name === 'string' ? snap.profile.first_name : '');
     const sig = JSON.stringify([snap.generation, state.pending.map((p) => p.id + p.state), calSig(ctx.outlook), today, state.stale, greet,
-      lists.review.map((x) => [x.a.num, readyAge(x.d), postedAge(x.a)]), lists.send.map((x) => [x.a.num, x.v.on, x.v.at]), lists.confirm.map((p) => p.id), lists.events.map((x) => x.e.id || x.t)]);
+      lists.review.map((x) => [x.a.num, readyAge(x.d), postedAge(x.a)]), lists.send.map((x) => [x.a.num, x.v.on, x.v.at]), lists.confirm.map((p) => p.id), lists.unhandled, lists.events.map((x) => x.e.id || x.t)]);
     CapUI.rebuild(root, 'accueil', sig, () => paint(root, state, ctx, lists, greet));
   }
 
@@ -234,7 +247,7 @@
     const snap = state.snapshot;
     const follow = followHtml(snap);
     const sections = [lists.review.length ? reviewHtml(lists.review) : '', lists.send.length ? sendHtml(lists.send) : '', follow,
-      lists.confirm.length ? confirmHtml(lists.confirm, Array.isArray(snap.apps) ? snap.apps : []) : '', lists.events.length ? interviewsHtml(lists.events) : ''].filter(Boolean);
+      lists.confirm.length ? confirmHtml(lists.confirm, Array.isArray(snap.apps) ? snap.apps : []) : '', lists.unhandled ? handleHtml(lists.unhandled) : '', lists.events.length ? interviewsHtml(lists.events) : ''].filter(Boolean);
     const sync = `Synchronisé le ${CapUI.fmtStamp(state.synced_at)}${state.stale ? ' · peut-être pas à jour' : ''}`;
     root.innerHTML = `<div class="home">
       <p class="home-greet" id="greeting">${esc(greet)}</p>

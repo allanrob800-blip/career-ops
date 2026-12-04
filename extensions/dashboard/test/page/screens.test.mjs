@@ -705,7 +705,7 @@ test('Sheet: decision (validate, retouche, refusal) then documents (strategy, vi
     await p.page.keyboard.press('Escape');
     dlg = await openSheet(p, 1);
     const sec = dlg.locator('.cv-space');
-    assert.deepEqual(await dlg.locator('[data-block]:not([hidden]) > summary').allInnerTexts(), ['Offre', 'Décision', 'Documents', 'Suivi']);
+    assert.deepEqual(await dlg.locator('[data-block]:not([hidden]) > summary').allInnerTexts(), ['Offre', 'Décision', 'Documents', 'Kit de copier-coller', 'Suivi']);
     await sec.locator('[data-dl=cv]').waitFor();
     assert.deepEqual(await p.page.evaluate(sectionOrder), ['valider', 'retouche', 'refuser', 'strategie', 'voir-cv', 'voir-lettre', 'dl-cv', 'dl-lettre', 'copier', 'pourquoi']);
     // the strategy card: title, angle, proof with its source, kept keywords, dropped keywords with the reason, gaps
@@ -1586,3 +1586,171 @@ test('Sheet: CapFiche.refresh shows the pending requests of the row without rebu
     assert.equal(await dlg.locator('#detail-note').inputValue(), 'à garder');
   } finally { await p.close(); }
 });
+
+// ---- Kit: the fixed fields and the offer's answers, each copied by hand into the application form ----
+const kitOf = (docs) => docs['snapshot/meta'].kit;
+const withAnswers = (num, answers, dossierPatch = {}, appPatch = {}) => withDossier(num, { answers, ...dossierPatch }, appPatch);
+const withKit = (docs, kit) => { const d = structuredClone(docs); d['snapshot/meta'].kit = kit; return d; };
+const copied = (p) => p.page.evaluate(() => window.__copied);
+const SHORT187 = 'a'.repeat(187);
+
+test('Kit: fixed fields, one row per kit entry in order, « Copier » puts the exact value in the clipboard; an empty kit has no fixed part', async () => {
+  const p = await openCv({ docs: DOCS, init: clipboardStub });
+  try {
+    const dlg = await openSheet(p, 3);
+    const kit = dlg.locator('[data-block=kit]');
+    assert.equal(await kit.isVisible(), true);
+    const rows = kit.locator('.kit-fixed .kit-row');
+    const expected = kitOf(DOCS);
+    assert.equal(await rows.count(), expected.length);
+    assert.deepEqual(await rows.locator('.kit-label').allInnerTexts(), expected.map((k) => k.label));
+    assert.deepEqual(await rows.locator('.kit-value').allInnerTexts(), expected.map((k) => k.value));
+    assert.deepEqual(await rows.locator('.kit-copy').allInnerTexts(), expected.map(() => 'Copier'));
+    const i = expected.findIndex((k) => k.key === 'phone_intl');
+    await rows.nth(i).locator('.kit-copy').click();
+    assert.deepEqual(await copied(p), ['+33 6 12 34 56 78']);
+    assert.match(await kit.innerText(), /Ne cliquez pas sur Envoyer avant d'avoir relu/);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  // no kit and nothing specific to the offer: no fixed part (and no block at all for an offer without a dossier)
+  const q = await openCv({ docs: withKit(DOCS, []) });
+  try {
+    const dlg = await openSheet(q, 3);
+    assert.equal(await dlg.locator('[data-block=kit] .kit-fixed').count(), 0);
+    assert.equal(await dlg.locator('[data-block=kit]').isVisible(), false);
+    assert.deepEqual(q.errors, []);
+  } finally { await q.close(); }
+  // no kit but a dossier with answers: the offer part still shows, the fixed part does not
+  const r = await openCv({ docs: withKit(withAnswers(1, [{ q: 'Disponibilité ?', a: 'Sous un mois.', a_short: null, origin: null }]), []) });
+  try {
+    const dlg = await openSheet(r, 1);
+    assert.equal(await dlg.locator('[data-block=kit] .kit-fixed').count(), 0);
+    assert.equal(await dlg.locator('[data-block=kit] .kit-offer .kit-answer').count(), 1);
+  } finally { await r.close(); }
+});
+
+test('Kit: offer part. short and standard versions with counters, annonce questions first, source, message, salary', async () => {
+  const answers = [
+    { q: 'Disponibilité ?', a: 'Sous un mois.', a_short: SHORT187, origin: null },
+    { q: 'Votre motivation ?', a: 'b'.repeat(520), a_short: 'c'.repeat(260), origin: null },
+    { q: 'Prétentions ?', a: 'Autour de 42 k€.', a_short: null, origin: 'annonce' },
+  ];
+  const p = await openCv({ docs: withAnswers(1, answers, { message: 'Bonjour,\n\nVoici ma candidature.', source_choice: 'LinkedIn' }), init: clipboardStub });
+  try {
+    const dlg = await openSheet(p, 1);
+    const offer = dlg.locator('[data-block=kit] .kit-offer');
+    assert.equal((await offer.locator('.kit-ann h4').innerText()).trim(), "Questions de l'annonce");
+    const qs = await offer.locator('.kit-answer .kit-q').allInnerTexts();
+    assert.deepEqual(qs.map((s) => s.trim()), ['Prétentions ?', 'Disponibilité ?', 'Votre motivation ?'], 'annonce questions first');
+    assert.equal(await offer.locator('.kit-ann .kit-answer').count(), 1);
+    const first = offer.locator('.kit-answer').first();
+    assert.equal(await first.locator('.kit-version').count(), 1, 'no a_short: the standard version only');
+    assert.equal((await first.locator('.kit-version .kit-vlabel').innerText()).trim(), 'Standard');
+    const disp = offer.locator('.kit-answer', { hasText: 'Disponibilité' });
+    assert.deepEqual(await disp.locator('.kit-vlabel').allInnerTexts(), ['Courte', 'Standard']);
+    assert.equal((await disp.locator('.kit-version[data-version=short] .kit-count').innerText()).trim(), '187 / 250');
+    assert.equal(await disp.locator('.kit-count.over').count(), 0);
+    const mot = offer.locator('.kit-answer', { hasText: 'motivation' });
+    assert.equal((await mot.locator('[data-version=short] .kit-count').innerText()).trim(), '260 / 250');
+    assert.equal((await mot.locator('[data-version=standard] .kit-count').innerText()).trim(), '520 / 500');
+    assert.equal(await mot.locator('.kit-count.over').count(), 2, 'soft limits: orange, nothing refused');
+    await disp.locator('[data-version=short] .kit-copy').click();
+    assert.deepEqual(await copied(p), [SHORT187]);
+    assert.equal((await offer.locator('.kit-source .kit-q').innerText()).trim(), 'Comment avez-vous connu ce poste ?');
+    assert.equal((await offer.locator('.kit-source .kit-text').innerText()).trim(), 'LinkedIn');
+    assert.equal((await offer.locator('.kit-message h4, .kit-message .kit-q').first().innerText()).trim(), 'Message au recruteur');
+    assert.match(await offer.locator('.kit-message .kit-text').innerText(), /Voici ma candidature/);
+    await offer.locator('.kit-message .kit-copy').click();
+    assert.equal((await copied(p)).at(-1), 'Bonjour,\n\nVoici ma candidature.');
+    const sal = offer.locator('.kit-salary');
+    assert.equal((await sal.locator('h4, .kit-q').first().innerText()).trim(), 'Prétention salariale');
+    const salary = kitOf(DOCS).filter((k) => k.key.startsWith('salary_')).map((k) => k.value);
+    assert.deepEqual((await sal.locator('.kit-text').allInnerTexts()).map((s) => s.trim()), salary);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  // no source_choice: no « Comment avez-vous connu ce poste ? »
+  const q = await openCv({ docs: withAnswers(1, answers, { source_choice: null }) });
+  try {
+    const dlg = await openSheet(q, 1);
+    assert.equal(await dlg.locator('.kit-source').count(), 0);
+  } finally { await q.close(); }
+});
+
+test('Kit: the copied text is plain (no ** and no leading list marker); a refused clipboard asks to select the text and selects it', async () => {
+  const md = '**Très** motivé.\n\n- première puce\n- seconde puce\n\n\n\n## Titre\nFin __ici__.';
+  const answers = [{ q: 'Motivation ?', a: md, a_short: null, origin: null }];
+  const p = await openCv({ docs: withAnswers(1, answers), init: clipboardStub });
+  try {
+    const dlg = await openSheet(p, 1);
+    await dlg.locator('.kit-answer .kit-copy').click();
+    assert.deepEqual(await copied(p), ['Très motivé.\n\npremière puce\nseconde puce\n\nTitre\nFin ici.']);
+    await p.page.evaluate(() => { window.__clipFail = true; });
+    await dlg.locator('.kit-answer .kit-copy').click();
+    assert.match(await dlg.locator('#err-kit-copy').innerText(), /électionnez le texte/i);
+    assert.equal(await p.page.evaluate(() => getSelection().toString().includes('seconde puce')), true);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  const k = await openCv({ docs: DOCS, init: clipboardStub });
+  try {
+    const dlg = await openSheet(k, 3);
+    await k.page.evaluate(() => { window.__clipFail = true; });
+    await dlg.locator('.kit-fixed .kit-row').nth(2).locator('.kit-copy').click();
+    assert.match(await dlg.locator('#err-kit-copy').innerText(), /électionnez le texte/i);
+    assert.equal(await k.page.evaluate(() => getSelection().toString().includes('camille@example.com')), true);
+    assert.deepEqual(k.errors, []);
+  } finally { await k.close(); }
+  assert.equal(await (async () => { const b = await openCv({}); try { return await b.page.evaluate(() => CapUI.plainText('# T\n* a\n+ b\n\n\n\nc **d** __e__')); } finally { await b.close(); } })(), 'T\na\nb\n\nc d e');
+});
+
+test('Kit: ATS alert for Workday and SmartRecruiters; the « Envoyer » reminder always', async () => {
+  const ALERT = 'Workday / SmartRecruiters remplissent votre parcours depuis le CV : relisez chaque champ';
+  for (const ats of ['workday', 'smartrecruiters']) {
+    const p = await openCv({ docs: withApp(3, { ats }) });
+    try {
+      const dlg = await openSheet(p, 3);
+      assert.equal((await dlg.locator('[data-block=kit] .kit-alert-ats').innerText()).trim(), ALERT);
+      assert.match(await dlg.locator('[data-block=kit] .kit-alert-send').innerText(), /Ne cliquez pas sur Envoyer avant d'avoir relu/);
+    } finally { await p.close(); }
+  }
+  const q = await openCv({ docs: withApp(3, { ats: 'greenhouse' }) });
+  try {
+    const dlg = await openSheet(q, 3);
+    assert.equal(await dlg.locator('.kit-alert-ats').count(), 0);
+    assert.equal(await dlg.locator('.kit-alert-send').count(), 1);
+  } finally { await q.close(); }
+});
+
+test('Kit: hostile values in an answer, the source, the message or the kit are shown as text', async () => {
+  const kit = [{ key: 'city', label: HOSTILE, value: HOSTILE }, { key: 'email', label: 'E-mail', value: HOSTILE }];
+  const answers = [{ q: HOSTILE, a: HOSTILE, a_short: HOSTILE, origin: 'annonce' }];
+  const p = await openCv({ docs: withKit(withAnswers(1, answers, { source_choice: HOSTILE, message: HOSTILE }), kit), init: clipboardStub });
+  try {
+    const dlg = await openSheet(p, 1);
+    const k = dlg.locator('[data-block=kit]');
+    assert.equal(await k.locator('img').count(), 0);
+    assert.equal((await k.locator('.kit-fixed .kit-value').first().innerText()).trim(), HOSTILE);
+    assert.equal((await k.locator('.kit-answer .kit-q').innerText()).trim(), HOSTILE);
+    assert.deepEqual(p.dialogs, []);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+for (const width of [360, 430]) {
+  test(`Kit at ${width}px: no horizontal overflow, every control at least 44px tall`, async () => {
+    const long = 'x'.repeat(120);
+    const answers = [{ q: `Question ${long}`, a: `${long} ${long}`, a_short: long, origin: 'annonce' }, { q: 'Disponibilité ?', a: 'Sous un mois.', a_short: null, origin: null }];
+    const kit = [...kitOf(DOCS), { key: 'linkedin', label: 'LinkedIn', value: `https://www.linkedin.com/in/${long}` }];
+    const p = await openCv({ docs: withKit(withAnswers(1, answers, { source_choice: 'LinkedIn' }, { ats: 'workday' }), kit), device: { width, height: 900 }, reducedMotion: true, init: clipboardStub });
+    try {
+      const dlg = await openSheet(p, 1);
+      await dlg.locator('[data-block=kit] .kit-copy').first().waitFor();
+      const r = await p.page.evaluate(() => {
+        const panel = document.querySelector('#app-detail .dlg-panel');
+        const bad = [...document.querySelectorAll('#app-detail [data-block=kit] button, #app-detail [data-block=kit] summary')].filter((e) => e.getBoundingClientRect().height < 43.5).map((e) => e.className || e.tagName);
+        return { over: panel.scrollWidth - panel.clientWidth, doc: document.documentElement.scrollWidth - document.documentElement.clientWidth, bad };
+      });
+      assert.ok(r.over <= 0 && r.doc <= 0, `overflow ${JSON.stringify(r)}`);
+      assert.deepEqual(r.bad, []);
+    } finally { await p.close(); }
+  });
+}

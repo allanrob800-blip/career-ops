@@ -254,6 +254,15 @@
     }
   }
 
+  // Plain text for a form field: no emphasis marks (** and paired __), no heading # or list marker at the start of a line,
+  // trailing spaces removed, several blank lines reduced to one.
+  function plainText(s) {
+    return String(s ?? '').replace(/\r\n?/g, '\n')
+      .replace(/\*\*/g, '').replace(/(?<![\w])__(?=\S)(.+?)(?<=\S)__(?![\w])/g, '$1')
+      .replace(/^[ \t]*#{1,6}[ \t]+/gm, '').replace(/^[ \t]*[-*+•][ \t]+/gm, '')
+      .replace(/[ \t]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
   // ---- loading / empty / unavailable gate ----
   const UNAVAILABLE = ['Données indisponibles pour l\'instant', 'La base de la page ne répond pas. Réessayez dans un moment : vos données ne sont pas perdues.'];
   const INCOMPLETE = 'Synchronisation incomplète — les données seront rétablies à la prochaine session';
@@ -392,6 +401,8 @@
         preuves: pairs(s.preuves, 'texte', 'source'), repris: texts(s.mots_cles_repris),
         ecartes: pairs(s.mots_cles_ecartes, 'mot', 'raison'), ecarts: pairs(s.ecarts, 'exigence', 'traitement'),
       },
+      answers: Array.isArray(d.answers) ? d.answers.filter(isObj).map((x) => ({ q: txt(x.q), a: txt(x.a), a_short: txt(x.a_short), origin: x.origin === 'annonce' ? 'annonce' : null })).filter((x) => x.q && x.a) : [],
+      source_choice: txt(d.source_choice),
       letter_text: typeof d.letter_text === 'string' && d.letter_text.trim() !== '' ? d.letter_text : null,
       letter_url: blobHref(d.letter_url), letter_pages: blobPages(d.letter_pages), letter_stale: d.letter_stale === true,
     };
@@ -421,6 +432,6 @@
     esc, safeHref, blobHref, hostOf, fold, countUp, toast, dialog, closeDialog, trapTab, gate, rebuild, reduced, emptyBlock, outlookNote, incompleteNote, INCOMPLETE,
     STATUSES, statusLabel, tone, isSent, figures, SENT, REPLIED, INTERVIEWED, OFFERED, CLOSED,
     today, parisHour, isoDay, addDays, daysBetween, week, fmtDay, fmtLong, fmtWeekday, fmtStamp, fmtNum, fmtPct, plural,
-    ICON, cleanBullet, ageBadge, rowParts, intent, downloads, canDownload, downloadAsset, pdfName, copyText, COPY_FAILED,
+    ICON, cleanBullet, ageBadge, rowParts, intent, downloads, canDownload, downloadAsset, pdfName, copyText, COPY_FAILED, plainText,
   };
 })();

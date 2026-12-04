@@ -3,7 +3,7 @@
  * kit, contact, suivi). Head: score and why, salary, age, links. Décision and Documents exist only for an offer with a
  * prepared dossier: « Valider pour envoi », retouche, refusal; the CV and the letter (viewers, downloads, the letter's
  * plain text to copy), the message, the « Pourquoi cette entreprise ? » answer. « ← Retour » or Escape leaves a viewer.
- * kit and contact are empty placeholders the next tasks fill; suivi keeps the history, the status and the note requests.
+ * kit: the fixed fields and the offer's answers to copy by hand (plain text); contact is an empty placeholder the next task fills; suivi keeps the history, the status and the note requests.
  */
 (() => {
   'use strict';
@@ -71,7 +71,7 @@
 
   const WHY_DONE = '<p class="req-done" role="status">Envoyé. Claude écrira la lettre à la prochaine session.</p>';
   const block = (key, title, inner) => `<details class="fiche-block" data-block="${key}" open><summary>${CapUI.esc(title)}</summary><div class="fiche-body">${inner}</div></details>`;
-  // kit and contact: empty until the next tasks fill them (hidden, so the order test and the later fill keep the place)
+  // contact: empty until the next task fills it (hidden, so the order test and the later fill keep the place)
   const placeholder = (key) => `<details class="fiche-block" data-block="${key}" hidden></details>`;
 
   // Plain text, paragraphs separated by blank lines; counted on what is copied.
@@ -191,6 +191,51 @@
       <p class="muted small">Claude applique ces demandes à la prochaine session career-ops.</p>`;
   }
 
+  // ---- Kit: the values the candidate copies, one by one, into the application form ----
+  const SHORT_MAX = 250, STD_MAX = 500; // displayed limits: the counter turns orange beyond, nothing is refused
+  const KIT_SEND = 'Ne cliquez pas sur Envoyer avant d\'avoir relu';
+  const KIT_ATS = 'Workday / SmartRecruiters remplissent votre parcours depuis le CV : relisez chaque champ';
+  const copyBtn = (what) => `<button type="button" class="btn btn-soft kit-copy" aria-label="${CapUI.esc(`Copier : ${what}`)}">${CapUI.ICON.copy}<span>Copier</span></button>`;
+  function kitHtml(a, snap, d) {
+    const { esc } = CapUI;
+    const kit = (Array.isArray(snap.kit) ? snap.kit : []).filter((k) => k && typeof k === 'object' && typeof k.label === 'string' && k.value != null && String(k.value).trim() !== '');
+    const row = (label, value) => `<li class="kit-row"><span class="kit-label">${esc(label)}</span><span class="kit-value kit-text">${esc(value)}</span>${copyBtn(label)}</li>`;
+    const fixed = kit.length ? `<section class="kit-fixed"><h4 class="strat-h">Champs fixes</h4><ul class="kit-rows">${kit.map((k) => row(k.label, String(k.value))).join('')}</ul></section>` : '';
+    const answers = d ? d.answers : [];
+    const version = (kind, label, text, max) => {
+      const n = countChars(CapUI.plainText(text));
+      return `<div class="kit-version" data-version="${kind}"><div class="kit-vhead"><span class="kit-vlabel">${label}</span><span class="kit-count${n > max ? ' over' : ''}">${n} / ${max}</span>${copyBtn(`${label}`)}</div><p class="kit-text">${esc(text)}</p></div>`;
+    };
+    const answer = (x) => `<div class="kit-answer"><p class="kit-q">${esc(x.q)}</p>${x.a_short ? version('short', 'Courte', x.a_short, SHORT_MAX) : ''}${version('standard', 'Standard', x.a, STD_MAX)}</div>`;
+    const ann = answers.filter((x) => x.origin === 'annonce'), other = answers.filter((x) => x.origin !== 'annonce');
+    const single = (cls, title, text) => `<div class="kit-single ${cls}"><div class="kit-vhead"><h4 class="kit-q strat-h">${esc(title)}</h4>${copyBtn(title)}</div><p class="kit-text">${esc(text)}</p></div>`;
+    const salary = kit.filter((k) => k.key === 'salary_digits' || k.key === 'salary_sentence');
+    const parts = [
+      ann.length ? `<div class="kit-ann"><h4 class="strat-h">Questions de l'annonce</h4>${ann.map(answer).join('')}</div>` : '',
+      other.length ? `<div class="kit-std">${ann.length ? '<h4 class="strat-h">Autres questions</h4>' : ''}${other.map(answer).join('')}</div>` : '',
+      d && d.source_choice ? `<div class="kit-source kit-single"><div class="kit-vhead"><p class="kit-q">Comment avez-vous connu ce poste ?</p>${copyBtn('Comment avez-vous connu ce poste ?')}</div><p class="kit-text">${esc(d.source_choice)}</p></div>` : '',
+      d && d.message ? single('kit-message', 'Message au recruteur', d.message) : '',
+      salary.length ? `<div class="kit-salary"><h4 class="strat-h">Prétention salariale</h4>${salary.map((k) => `<div class="kit-single"><div class="kit-vhead"><span class="kit-label">${esc(k.label)}</span>${copyBtn(k.label)}</div><p class="kit-text">${esc(String(k.value))}</p></div>`).join('')}</div>` : '',
+    ].join('');
+    if (!fixed && !parts) return placeholder('kit');
+    const ats = a.ats === 'workday' || a.ats === 'smartrecruiters' ? `<p class="kit-alert kit-alert-ats" role="note">${esc(KIT_ATS)}</p>` : '';
+    return block('kit', 'Kit de copier-coller', `<p class="kit-alert kit-alert-send" role="note">${esc(KIT_SEND)}</p>${ats}${fixed}${parts ? `<div class="kit-offer">${parts}</div>` : ''}<p class="req-err" id="err-kit-copy" role="alert" hidden></p>`);
+  }
+
+  // Each « Copier » of the kit copies the plain text of its neighbour value; a refused clipboard selects that text.
+  function bindKit(dlg, showErr) {
+    const kit = dlg.el.querySelector('[data-block=kit]');
+    if (!kit) return;
+    kit.addEventListener('click', async (e) => {
+      const btn = e.target.closest('.kit-copy');
+      if (!btn || !kit.contains(btn)) return;
+      const node = btn.closest('.kit-row, .kit-version, .kit-single').querySelector('.kit-text');
+      showErr('#err-kit-copy', '');
+      if (await CapUI.copyText(CapUI.plainText(node.textContent), node)) CapUI.toast('Copié.');
+      else showErr('#err-kit-copy', CapUI.COPY_FAILED);
+    });
+  }
+
   // The blocks, in order: head, decision, documents, kit, contact, suivi. An offer without a dossier has no decision
   // and no documents.
   function detailHtml(a, snap, state) {
@@ -199,7 +244,7 @@
       ${block('head', 'Offre', headHtml(a, snap, d))}
       ${d ? block('decision', 'Décision', decisionHtml(a, d, state)) : ''}
       ${d ? block('documents', 'Documents', documentsHtml(a, d, state)) : ''}
-      ${placeholder('kit')}${placeholder('contact')}
+      ${kitHtml(a, snap, d)}${placeholder('contact')}
       ${block('suivi', 'Suivi', suiviHtml(a, state))}</div>`;
   }
 
@@ -265,7 +310,7 @@
     if (lcopy) {
       lcopy.addEventListener('click', async () => {
         showErr('#err-letter-copy', '');
-        if (await CapUI.copyText(d.letter_text, space.querySelector('.letter-text'))) CapUI.toast('Lettre copiée.');
+        if (await CapUI.copyText(CapUI.plainText(d.letter_text), space.querySelector('.letter-text'))) CapUI.toast('Lettre copiée.');
         else showErr('#err-letter-copy', CapUI.COPY_FAILED);
       });
     }
@@ -274,7 +319,7 @@
     if (copy) {
       copy.addEventListener('click', async () => {
         showErr('#err-copy', '');
-        if (await CapUI.copyText(d.message, space.querySelector('.msg-text'))) CapUI.toast('Message copié.');
+        if (await CapUI.copyText(CapUI.plainText(d.message), space.querySelector('.msg-text'))) CapUI.toast('Message copié.');
         else showErr('#err-copy', CapUI.COPY_FAILED);
       });
     }
@@ -411,6 +456,7 @@
     if (rep) rep.addEventListener('click', () => { const box = main.querySelector('.report-box'); if (box) { box.open = true; box.querySelector('summary').focus(); } });
     const showErr = (id, msg) => { const e = dlg.el.querySelector(id); e.textContent = msg; e.hidden = !msg; };
     bindDossier(dlg, a, num, showErr);
+    bindKit(dlg, showErr);
     const statusBtn = dlg.el.querySelector('#detail-status-send');
     dlg.el.querySelector('#form-status').addEventListener('submit', (e) => {
       e.preventDefault();

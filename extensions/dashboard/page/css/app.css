@@ -596,3 +596,19 @@ svg text { paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-lin
 .age-badge { background: var(--track); color: var(--muted); }
 .age-badge.badge-late { background: var(--soft-acc); color: var(--acc-ink); }
 .offer[data-num] { cursor: pointer; }
+
+/* Kit de copier-coller */
+.kit-alert { margin: 0 0 10px; padding: 10px 12px; border-radius: 12px; font-weight: 700; font-size: .9rem; background: color-mix(in srgb, var(--warn) 16%, transparent); color: var(--warn); overflow-wrap: anywhere; }
+.kit-fixed, .kit-offer, .kit-ann, .kit-std, .kit-salary { display: grid; gap: 8px; min-width: 0; }
+.kit-offer { margin-top: 14px; }
+.kit-rows { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
+.kit-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; }
+.kit-row .kit-label { grid-column: 1 / -1; font-size: .8rem; font-weight: 700; color: var(--muted); }
+.kit-text, .kit-value { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; min-width: 0; }
+.kit-answer, .kit-single { display: grid; gap: 6px; min-width: 0; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--line); }
+.kit-q { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
+.kit-vhead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; justify-content: space-between; min-width: 0; }
+.kit-vlabel { font-weight: 700; font-size: .85rem; }
+.kit-count { font-size: .85rem; color: var(--muted); font-variant-numeric: tabular-nums; margin-right: auto; }
+.kit-count.over { color: var(--warn); font-weight: 700; }
+.kit-copy { white-space: normal; }

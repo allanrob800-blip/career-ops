@@ -133,7 +133,9 @@ Le même fichier porte `last_run` : `{ "at": "ISO", "echecs": [{ "etape": "…",
 
 ### `data/cap-offres.json` (tri Cap par ligne du tracker)
 
-`{ "schema": 1, "items": { "<n° du tracker>": { "first_seen_at": "ISO", "tri": { "famille", "metier", "commune", "terrain_region": "oui|non|inconnu", "verdict": "garde|a_verifier|ecarte", "raison", "at": "ISO", "par_candidat": null | { "verdict": "garde|ecarte", "at": "ISO" } }, "doublon_de": null | n°, "verifiee_at": "ISO" | null } } }`. Écrit par `cap-offres.mjs` (`set-tri`, `doublon`, `verifiee`, par l'Évaluateur et la routine) et par `tri.mjs` (verdicts) ; `par_candidat` vient des demandes de la page. Le verdict effectif est `par_candidat.verdict` s'il existe, sinon `verdict`. Écriture atomique ; un item ou un champ invalide est ignoré à la lecture.
+`{ "schema": 1, "items": { "<n° du tracker>": { "first_seen_at": "ISO", "tri": { "famille", "metier", "commune", "terrain_region": "oui|non|inconnu", "verdict": "garde|a_verifier|ecarte", "raison", "at": "ISO", "par_candidat": null | { "verdict": "garde|ecarte", "at": "ISO" } }, "doublon_de": null | n°, "verifiee_at": "ISO" | null } } }`. Écrit par `cap-offres.mjs` (`set-tri`, `doublon`, `verifiee`, par l'Évaluateur et la routine) et par `tri.mjs` (verdicts) ; `par_candidat` vient des demandes de la page. Le verdict effectif est `par_candidat.verdict` s'il existe, sinon `verdict`. Écriture atomique ; un item ou un champ invalide est ignoré à la lecture ; un fichier présent mais illisible n'est jamais réécrit (les écrivains refusent et le laissent tel quel).
+
+Une offre remise (« Remettre ») depuis les écartées du triage revient dans `data/pipeline.md` comme une offre neuve, sans trace du choix du candidat : après son évaluation, le tri la juge à nouveau sur la famille et le lieu et peut la remettre dans « Écartées ». Il faut alors appuyer une seconde fois sur « Remettre » ; ce choix-là est enregistré dans `par_candidat` et l'emporte ensuite.
 
 ### `data/geocache.json` (communes géocodées)
 

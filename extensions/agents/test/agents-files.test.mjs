@@ -166,7 +166,9 @@ test('README: agents table, file contracts, routine, postule, Mac install, updat
     // Task 9: tri, offers to re-check, run status, one-time backfill, and the new data files.
     'tri.mjs run', 'expirees.mjs list', 'routine-state.mjs mark-run', '5 bis', '5 ter', '7 bis', '`geocodage_echec`',
     'cap-offres.mjs verifiee --num', 'set-status.mjs --row', '--note "offre fermée"', 'Rattrapage unique', 'tri.mjs run --backfill',
-    'data/cap-offres.json', 'data/geocache.json', '`last_run`']) {
+    'data/cap-offres.json', 'data/geocache.json', '`last_run`',
+    // An offer put back from a triage discard is judged afresh after evaluation (final review M6).
+    'appuyer une seconde fois sur « Remettre »']) {
     assert.ok(text.includes(s), `missing: ${s}`);
   }
   assert.doesNotMatch(text, EMAIL);

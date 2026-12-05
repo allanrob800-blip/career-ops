@@ -2862,6 +2862,29 @@ test('morning screen: a visit yesterday and one new kept offer → the screen, i
   } finally { await p.close(); }
 });
 
+test('morning screen: a new Evaluated offer with no tri yet counts as a new offer; a non-Evaluated one does not', async () => {
+  const docs = morningDocs(YESTERDAY_EVENING, {
+    1: { status: 'Evaluated', first_seen_at: '2026-11-27T06:10:00.000Z', tri: null },
+    3: { status: 'Applied', first_seen_at: '2026-11-27T06:11:00.000Z', tri: null },
+  });
+  const p = await open({ docs, hash: 'accueil' });
+  try {
+    await waitMatin(p);
+    assert.deepEqual(await p.page.locator('#matin [data-m-offer]').evaluateAll((l) => l.map((e) => e.dataset.mOffer)), ['1']);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('morning screen: the visit time is written like Accueil, « 8 h 05 » (no leading zero)', async () => {
+  const docs = morningDocs('2026-11-26T07:05:00.000Z', { 1: { first_seen_at: '2026-11-27T06:10:00.000Z', tri: garde('2026-11-27T06:12:00.000Z') } });
+  const p = await open({ docs, hash: 'accueil' });
+  try {
+    await waitMatin(p);
+    assert.match(await p.page.locator('#matin .m-since').innerText(), /^Depuis ta visite d'hier, 8 h 05$/);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
 test('morning screen: a visit already today → Accueil opens directly', async () => {
   const docs = morningDocs('2026-11-27T06:30:00.000Z', { 1: { first_seen_at: '2026-11-27T06:10:00.000Z', tri: garde('2026-11-27T06:12:00.000Z') } });
   const p = await open({ docs });

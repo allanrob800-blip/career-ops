@@ -15,7 +15,7 @@
   const RISE_MS = 550;
   const VERDICTS = ['garde', 'a_verifier', 'ecarte'];
   const parisDayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit' });
-  const timeFmt = new Intl.DateTimeFormat('fr-FR', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit' });
+  const timeFmt = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Paris', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   const PROPOSAL_ID = /^p-[0-9a-f]{16}$/;
 
   const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -37,8 +37,10 @@
     const fresh = (v) => { const t = at(v); return !Number.isNaN(t) && t > since; };
     const byVerdict = { garde: [], a_verifier: [], ecarte: [] };
     for (const a of Array.isArray(snap.apps) ? snap.apps : []) {
-      if (!isObj(a) || !Number.isInteger(a.num) || !isObj(a.tri) || !VERDICTS.includes(a.tri.verdict) || !fresh(a.first_seen_at)) continue;
-      byVerdict[a.tri.verdict].push(a);
+      if (!isObj(a) || !Number.isInteger(a.num) || !fresh(a.first_seen_at)) continue;
+      // An Evaluated offer with no tri yet (step 9 bis skipped or failed) counts as kept, as on Offres and Accueil.
+      if (a.tri == null && a.status === 'Evaluated') byVerdict.garde.push(a);
+      else if (isObj(a.tri) && VERDICTS.includes(a.tri.verdict)) byVerdict[a.tri.verdict].push(a);
     }
     const best = (x, y) => (score(y) - score(x)) || (x.num - y.num);
     out.offres = byVerdict.garde.sort(best);
@@ -89,7 +91,8 @@
   }
 
   // ---- drawing ----
-  const hm = (ms) => timeFmt.format(new Date(ms)).replace(':', ' h ');
+  // « 8 h 05 », as on Accueil (no leading zero on the hour)
+  const hm = (ms) => { const [h, m] = timeFmt.format(new Date(ms)).split(':').map(Number); return `${h} h ${String(m).padStart(2, '0')}`; };
   const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
   function sinceLine(visitAt, now) {
     const v = at(visitAt);

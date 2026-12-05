@@ -472,6 +472,34 @@ test('event times: a {dateTime, timeZone} pair resolves to the right instant, sh
   } finally { await p.close(); }
 });
 
+test('an all-day event keeps its written date, in any zone or offset: listed on that day on Accueil and Suivi, and inside the 14 days on that day', async () => {
+  const events = [
+    { id: 'ad-tokyo', subject: 'Point avec Acme', isAllDay: true, start: { dateTime: '2026-12-02T00:00:00.0000000', timeZone: 'Asia/Tokyo' }, end: { dateTime: '2026-12-03T00:00:00.0000000', timeZone: 'Asia/Tokyo' } },
+    { id: 'ad-offset', subject: 'Entretien journée offset', isAllDay: true, start: { dateTime: '2026-12-03T00:00:00+02:00' }, end: { dateTime: '2026-12-04T00:00:00+02:00' } },
+    // today (27 Nov) in Tokyo starts on 26 Nov in Paris: still listed today, inside the window
+    { id: 'ad-today', subject: 'Entretien journée aujourd\'hui', isAllDay: true, start: { dateTime: '2026-11-27T00:00:00', timeZone: 'Asia/Tokyo' }, end: { dateTime: '2026-11-28T00:00:00', timeZone: 'Asia/Tokyo' } },
+  ];
+  const p = await open({ mcp: { events } });
+  try {
+    await go(p, 'accueil');
+    await p.page.waitForFunction(() => document.querySelectorAll('#interviews [data-interview]').length === 3);
+    const st = await p.page.evaluate(() => CapOutlook.getState().events.map((e) => [e.subject, e.day, e.time, e.endTime]));
+    assert.deepEqual(st, [
+      ['Entretien journée aujourd\'hui', '2026-11-27', null, null],
+      ['Point avec Acme', '2026-12-02', null, null],
+      ['Entretien journée offset', '2026-12-03', null, null],
+    ]);
+    const rows = (await p.page.locator('#interviews [data-interview]').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim());
+    assert.match(rows[0], /Entretien journée aujourd'hui vendredi 27 novembre · Toute la journée/);
+    assert.match(rows[1], /Point avec Acme mercredi 2 décembre · Toute la journée/);
+    assert.match(rows[2], /Entretien journée offset jeudi 3 décembre · Toute la journée/);
+    await go(p, 'suivi');
+    await acme(p).locator('.sv-int').waitFor();
+    assert.equal((await acme(p).locator('.sv-int').innerText()).replace(/\s+/g, ' ').trim(), 'Entretien mercredi 2 décembre · toute la journée');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
 // I3: the clock is simulated (manual start, then CapApp.connect under page.clock), the DOM is read directly.
 async function openClocked(fake) {
   const p = await openPage(browser, { url: server.url, manualStart: true, reducedMotion: true, fake });

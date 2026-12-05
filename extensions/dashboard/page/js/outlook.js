@@ -292,7 +292,9 @@
         subject, start: { dateTime: start.dateTime, timeZone: start.timeZone }, end: end ? { dateTime: end.dateTime, timeZone: end.timeZone } : null,
         location: text(place, 300) || null, company: CapMatch.matchCompany(fields, companies),
         webLink: typeof o.webLink === 'string' && o.webLink.length <= 2048 ? o.webLink : null,
-        startMs: start.ms, day: start.day, time: o.isAllDay === true ? null : start.time, endTime: end && o.isAllDay !== true ? end.time : null,
+        // an all-day event keeps its written date (its midnight may fall on another day in Paris); startMs still sorts
+        startMs: start.ms, day: o.isAllDay === true ? start.dateTime.trim().slice(0, 10) : start.day,
+        time: o.isAllDay === true ? null : start.time, endTime: end && o.isAllDay !== true ? end.time : null,
       });
     }
     return out.sort((a, b) => a.startMs - b.startMs);

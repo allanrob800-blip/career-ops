@@ -174,3 +174,15 @@ test('metaFits agrees with the toDocs meta check', () => {
   assert.equal(metaFits(snap), true);
   assert.doesNotThrow(() => toDocs(snap));
 });
+
+test('toDocs: ecartees_triage gets its own parts like proposals; routine stays in snapshot/meta', () => {
+  const s = { ...fakeSnapshot({ apps: 1 }), routine: { at: null, echecs: [], heure: '07:00' },
+    ecartees_triage: [{ url: 'https://jobs.exemple.test/1', company: 'Exemple', role: null, raison: 'Hors zone', at: '2026-11-26T06:00:00.000Z' }] };
+  const docs = toDocs(s);
+  const meta = docs[0].data;
+  assert.deepEqual(meta.routine, s.routine);
+  assert.equal('ecartees_triage' in meta, false);
+  const part = docs.find((d) => d.path === 'snapshot/ecartees_triage-g20261127T100000000Z-0');
+  assert.deepEqual(part.data.items, s.ecartees_triage);
+  assert.ok(meta.parts.includes(part.path));
+});

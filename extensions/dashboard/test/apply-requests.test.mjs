@@ -692,3 +692,173 @@ test('an unreadable follow-ups.md rejects the relance with its reason; the statu
   assert.equal(out.ops.length, 2);
   assert.match(row3(), /Interview/);
 });
+
+// ---- remettre / ecarter / remettre_url (Cap: the candidate overrides the morning sort) ----
+const capFile = () => join(root(), 'data/cap-offres.json');
+const readCap = () => JSON.parse(readFileSync(capFile(), 'utf8'));
+const pipeFile = () => join(root(), 'data/pipeline.md');
+const remettre = (id, ref, created_at) => req(id, { type: 'remettre', ref, created_at });
+const ecarter = (id, ref, created_at) => req(id, { type: 'ecarter', ref, created_at });
+const remettreUrl = (id, url, extra = {}) => req(id, { type: 'remettre_url', url, ...extra });
+const KILO = 'https://jobs.kilo-exemple.test/offre/12';
+
+test('remettre / ecarter on a row that is not Evaluated is refused, nothing is written', () => {
+  const before = readFileSync(capFile(), 'utf8');
+  const { results } = run([remettre('a', 3, '2026-11-27T10:00:00Z'), ecarter('b', 3, '2026-11-27T10:01:00Z'), remettre('c', 999, '2026-11-27T10:02:00Z')]);
+  assert.equal(results[0].state, 'rejected');
+  assert.equal(results[0].reason, 'only an evaluated offer can be sorted');
+  assert.equal(results[1].reason, 'only an evaluated offer can be sorted');
+  assert.equal(results[2].reason, 'row not found');
+  assert.equal(readFileSync(capFile(), 'utf8'), before);
+});
+
+test('remettre / ecarter write par_candidat; the most recent created_at wins in one pass, whatever the input order', () => {
+  evaluateRow4();
+  const first = run([ecarter('e', 4, '2026-11-27T10:00:00Z'), remettre('r', 4, '2026-11-27T11:00:00Z')]);
+  assert.deepEqual(first.results.map((r) => r.state), ['applied', 'applied']);
+  assert.deepEqual(readCap().items['4'].tri.par_candidat, { verdict: 'garde', at: '2026-11-27T11:00:00Z' });
+  const second = run([remettre('r2', 4, '2026-11-28T10:00:00Z'), ecarter('e2', 4, '2026-11-28T11:00:00Z')]);
+  assert.deepEqual(second.results.map((r) => r.state), ['applied', 'applied']);
+  assert.deepEqual(readCap().items['4'].tri.par_candidat, { verdict: 'ecarte', at: '2026-11-28T11:00:00Z' });
+  assert.equal(readCap().items['1'].tri.verdict, 'garde'); // the other items are kept
+});
+
+test('an older request does not override a newer choice already in the registry', () => {
+  evaluateRow4();
+  run([ecarter('new', 4, '2026-11-28T11:00:00Z')]);
+  const { results } = run([remettre('old', 4, '2026-11-27T10:00:00Z')]);
+  assert.equal(results[0].state, 'applied');
+  assert.deepEqual(readCap().items['4'].tri.par_candidat, { verdict: 'ecarte', at: '2026-11-28T11:00:00Z' });
+});
+
+test('remettre / ecarter on a damaged registry are refused and the file is left as it is', () => {
+  evaluateRow4();
+  writeFileSync(capFile(), '{"schema": 1, "items": {"4": ');
+  const { results } = run([remettre('r', 4, '2026-11-27T10:00:00Z'), ecarter('e', 4, '2026-11-27T10:01:00Z')]);
+  assert.deepEqual(results.map((r) => r.state), ['rejected', 'rejected']);
+  assert.match(results[0].reason, /cannot read data\/cap-offres\.json/);
+  assert.equal(readFileSync(capFile(), 'utf8'), '{"schema": 1, "items": {"4": ');
+});
+
+test('remettre / ecarter never touch the tracker', () => {
+  evaluateRow4();
+  const before = readTracker();
+  run([ecarter('e', 4, '2026-11-27T10:00:00Z')]);
+  assert.equal(readTracker(), before);
+});
+
+test('remettre_url: a URL absent from the discard log is refused; a damaged request is refused by validation', () => {
+  const before = readFileSync(pipeFile(), 'utf8');
+  const { results } = run([
+    remettreUrl('a', 'https://jobs.inconnu.test/offre/1'),
+    remettreUrl('b', 'javascript:alert(1)'),
+    remettreUrl('c', 'http://jobs.kilo-exemple.test/offre/12'),
+    remettreUrl('d', `https://jobs.kilo-exemple.test/${'x'.repeat(500)}`),
+    remettreUrl('e', 'https://jobs.kilo-exemple.test/offre/12\nx'),
+    remettreUrl('f', 42),
+    remettreUrl('g', 'https://jobs.kilo-exemple.test/offre/12 | autre'),
+  ]);
+  assert.equal(results[0].reason, 'not in discard log');
+  assert.ok(results.slice(1).every((r) => r.state === 'rejected' && r.reason && r.reason !== 'not in discard log' && r.reason !== 'ref must be a positive integer'), JSON.stringify(results));
+  assert.equal(readFileSync(pipeFile(), 'utf8'), before);
+});
+
+test('remettre_url adds the line once, with company and role from scan-history; a second identical request is refused', () => {
+  const { results } = run([remettreUrl('a', KILO, { created_at: '2026-11-27T10:00:00Z' }), remettreUrl('b', KILO, { created_at: '2026-11-27T10:01:00Z' })]);
+  assert.equal(results[0].state, 'applied', results[0].reason);
+  assert.equal(results[1].state, 'rejected');
+  assert.equal(results[1].reason, 'already in pipeline');
+  const lines = readFileSync(pipeFile(), 'utf8').split('\n').filter((l) => l.includes('kilo-exemple'));
+  assert.deepEqual(lines, [`- [ ] ${KILO} | Kilo Exemple | Comptable`]);
+  assert.equal(run([remettreUrl('c', KILO)]).results[0].reason, 'already in pipeline'); // across passes too
+});
+
+test('remettre_url without a scan-history row gives a bare line, placed after the last Pending line', () => {
+  const url = 'https://careers.hotel-exemple.test/offres/77';
+  writeFileSync(pipeFile(), '# Pipeline\n\n## Pending\n\n- [ ] https://a.exemple.test/1\n- [!] https://b.exemple.test/2 — JD unavailable\n- [ ] https://c.exemple.test/3 | C | Role\n\n## Processed\n\n- [x] https://d.exemple.test/4 | D | Done\n');
+  const { results } = run([remettreUrl('a', url)]);
+  assert.equal(results[0].state, 'applied', results[0].reason);
+  assert.equal(readFileSync(pipeFile(), 'utf8'),
+    `# Pipeline\n\n## Pending\n\n- [ ] https://a.exemple.test/1\n- [!] https://b.exemple.test/2 — JD unavailable\n- [ ] https://c.exemple.test/3 | C | Role\n- [ ] ${url}\n\n## Processed\n\n- [x] https://d.exemple.test/4 | D | Done\n`);
+});
+
+test('remettre_url is refused for a URL that is Pending (- [ ] or - [!]) or already in the tracker', () => {
+  writeFileSync(pipeFile(), `# Pipeline\n\n## Pending\n\n- [!] ${KILO} — JD unavailable; paste text\n`);
+  assert.equal(run([remettreUrl('a', KILO)]).results[0].reason, 'already in pipeline');
+  writeFileSync(pipeFile(), '# Pipeline\n\n## Pending\n');
+  // row 4 links a report whose URL is the posting (with tracking parameters)
+  writeFileSync(join(root(), 'reports/090-kilo.md'), `# Evaluation: Kilo Exemple\n\n**Date:** 2026-11-25\n**URL:** ${KILO}?utm_source=x\n**Score:** 3.8/5\n`);
+  writeFileSync(join(root(), 'data/applications.md'), readTracker().replace(/(\| 4 \|[^\n]*?)\| ❌ \| — \|/, '$1| ❌ | [90](reports/090-kilo.md) |'));
+  assert.equal(run([remettreUrl('b', KILO)]).results[0].reason, 'already in pipeline');
+  assert.doesNotMatch(readFileSync(pipeFile(), 'utf8'), /kilo/);
+});
+
+test('remettre_url cleans company and role scraped from scan-history: one line, no pipe, no control character', () => {
+  const sh = join(root(), 'data/scan-history.tsv');
+  writeFileSync(sh, `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n${KILO}\t2026-11-25\tkilo\tCompta | Paie\u0007\tKilo | Exemple\tskipped\n`);
+  run([remettreUrl('a', KILO)]);
+  assert.ok(readFileSync(pipeFile(), 'utf8').split('\n').includes(`- [ ] ${KILO} | Kilo Exemple | Compta Paie`));
+});
+
+test('--dry-run: remettre, ecarter and remettre_url give would_apply and write nothing', () => {
+  evaluateRow4();
+  const before = [capFile(), pipeFile()].map((f) => readFileSync(f, 'utf8'));
+  const { results } = run([remettre('r', 4, '2026-11-27T10:00:00Z'), remettreUrl('u', KILO)], ['--dry-run']);
+  assert.deepEqual(results.map((r) => r.state), ['would_apply', 'would_apply']);
+  assert.deepEqual([capFile(), pipeFile()].map((f) => readFileSync(f, 'utf8')), before);
+});
+
+test('a throwing cap or pipeline writer rejects only its own requests', async () => {
+  const { applyRequests } = await import('../apply-requests.mjs');
+  const saved = process.env.CAREER_OPS_ROOT;
+  process.env.CAREER_OPS_ROOT = root();
+  evaluateRow4();
+  try {
+    const out = await applyRequests([remettre('r', 4, '2026-11-27T10:00:00Z'), remettreUrl('u', KILO), contacte('c', 1)], {
+      writeCapOffres: () => { throw new Error('disk full'); }, writePipeline: () => { throw new Error('read-only'); },
+    });
+    const by = Object.fromEntries(out.map((a) => [a.result.id, a.result]));
+    assert.match(by.r.reason, /cannot write data\/cap-offres\.json: disk full/);
+    assert.match(by.u.reason, /cannot write data\/pipeline\.md: read-only/);
+    assert.equal(by.c.state, 'applied');
+  } finally { if (saved === undefined) delete process.env.CAREER_OPS_ROOT; else process.env.CAREER_OPS_ROOT = saved; }
+});
+
+test('remettre_url finds a localized Pending section (En attente / Traitees)', () => {
+  const url = 'https://careers.hotel-exemple.test/offres/77';
+  writeFileSync(pipeFile(), '# Pipeline\n\n## En attente\n\n- [ ] https://a.exemple.test/1\n\n## Traitées\n\n- [x] https://d.exemple.test/4\n');
+  assert.equal(run([remettreUrl('a', url)]).results[0].state, 'applied');
+  assert.equal(readFileSync(pipeFile(), 'utf8'),
+    `# Pipeline\n\n## En attente\n\n- [ ] https://a.exemple.test/1\n- [ ] ${url}\n\n## Traitées\n\n- [x] https://d.exemple.test/4\n`);
+});
+
+test('remettre_url with no pending section lands just before the processed one', () => {
+  const url = 'https://careers.hotel-exemple.test/offres/77';
+  writeFileSync(pipeFile(), '# Pipeline\n\n## Processed\n\n- [x] https://d.exemple.test/4\n');
+  assert.equal(run([remettreUrl('a', url)]).results[0].state, 'applied');
+  assert.equal(readFileSync(pipeFile(), 'utf8'), `# Pipeline\n\n- [ ] ${url}\n\n## Processed\n\n- [x] https://d.exemple.test/4\n`);
+});
+
+test('remettre_url keeps CRLF and places the line in the Pending section', () => {
+  const url = 'https://careers.hotel-exemple.test/offres/77';
+  writeFileSync(pipeFile(), '# Pipeline\r\n\r\n## Pending\r\n\r\n- [ ] https://a.exemple.test/1\r\n\r\n## Processed\r\n\r\n- [x] https://d.exemple.test/4\r\n');
+  assert.equal(run([remettreUrl('a', url)]).results[0].state, 'applied');
+  assert.equal(readFileSync(pipeFile(), 'utf8'),
+    `# Pipeline\r\n\r\n## Pending\r\n\r\n- [ ] https://a.exemple.test/1\r\n- [ ] ${url}\r\n\r\n## Processed\r\n\r\n- [x] https://d.exemple.test/4\r\n`);
+});
+
+test('preparer is rejected for a row the morning sort set aside or left to check, accepted again once the candidate keeps it', () => {
+  evaluateRow4();
+  const setTri = (verdict, par = null) => writeFileSync(join(root(), 'data/cap-offres.json'), JSON.stringify({ schema: 1, items: {
+    4: { tri: { verdict, par_candidat: par ? { verdict: par, at: '2026-12-02T08:00:00Z' } : null } },
+  } }));
+  setTri('a_verifier');
+  const a = run([preparer('p1', 4)]).results[0];
+  assert.equal(a.state, 'rejected');
+  assert.equal(a.reason, "offre à vérifier : garde-la d'abord");
+  setTri('ecarte');
+  assert.equal(run([preparer('p2', 4)]).results[0].reason, "offre écartée : remets-la d'abord");
+  assert.equal(existsSync(prepFile()) && readPrep().items['4'] !== undefined, false);
+  setTri('ecarte', 'garde');
+  assert.equal(run([preparer('p3', 4)]).results[0].state, 'applied');
+});

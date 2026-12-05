@@ -15,6 +15,8 @@ import { summarizeReport } from './report-summary.mjs';
 import { validateDossier, validateContact, isLinkedInProfileUrl } from '../../agents/lib/dossiers.mjs';
 import { postedIndex, locationIndex, locationOf, pipelinePosted, postingAge, atsOf } from '../../agents/lib/posting-age.mjs';
 import { validateSheet } from '../../agents/check-strategy.mjs';
+import { effectiveVerdict } from '../../agents/lib/cap-offres.mjs';
+import { mergeDoublons, archive, triageDiscards } from './cap-view.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TZ = 'Europe/Paris';
@@ -184,6 +186,10 @@ const locationText = (v) => {
   const t = typeof v === 'string' ? oneLine(v) : '';
   return t ? clip(t, LOCATION_MAX) : null;
 };
+// « offre fermée » in a note, whatever the case or the accents.
+const OFFRE_FERMEE = /offre\s+fermee/;
+const offreFermee = (status, notes) => status === 'Discarded'
+  && OFFRE_FERMEE.test(String(notes ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase());
 const prepRequestedAt = (items, num) => {
   const r = Object.hasOwn(items, String(num)) ? items[String(num)] : null;
   return isObj(r) && typeof r.requested_at === 'string' ? r.requested_at : null;
@@ -287,6 +293,35 @@ function buildKit(profileYaml) {
   return out;
 }
 
+// apps[i].tri: the verdict that counts for an Evaluated row of data/cap-offres.json, or null. raison is the tri's own
+// reason, null once the candidate chose (par_candidat true); at is the date of the decision that counts.
+function triFor(item, status) {
+  if (status !== 'Evaluated' || !isObj(item) || !isObj(item.tri)) return null;
+  const verdict = effectiveVerdict(item);
+  if (!verdict) return null;
+  const par = isObj(item.tri.par_candidat) ? item.tri.par_candidat : null;
+  const str = (v) => (typeof v === 'string' ? v : null);
+  return { verdict, raison: par ? null : str(item.tri.raison), par_candidat: !!par, at: par ? str(par.at) : str(item.tri.at) };
+}
+
+const ROUTINE_HEURE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const ROUTINE_HEURE_DEFAULT = '07:00';
+const ECHECS_MAX = 10;
+const ECHEC_TEXT_MAX = 120;
+// snapshot.routine: the last routine run (data/routine-state.json, readRunStatus) and the hour it is expected at
+// (cap.routine_heure of the profile, HH:MM, else 07:00). Failures are bounded so snapshot/meta stays small.
+function routineFor(runStatus, profileYaml) {
+  const doc = profileDoc(profileYaml);
+  const h = doc && isObj(doc.cap) ? doc.cap.routine_heure : null;
+  const heure = typeof h === 'string' && ROUTINE_HEURE.test(h) ? h : ROUTINE_HEURE_DEFAULT;
+  if (!isObj(runStatus) || typeof runStatus.at !== 'string') return { at: null, echecs: [], heure };
+  const echecs = (Array.isArray(runStatus.echecs) ? runStatus.echecs : [])
+    .filter((e) => isObj(e) && typeof e.etape === 'string' && typeof e.cause === 'string')
+    .slice(0, ECHECS_MAX)
+    .map((e) => ({ etape: clip(oneLine(e.etape), ECHEC_TEXT_MAX), cause: clip(oneLine(e.cause), ECHEC_TEXT_MAX) }));
+  return { at: runStatus.at, echecs, heure };
+}
+
 function firstName(profileYaml) {
   let doc = null;
   try { doc = loadYaml(String(profileYaml ?? '')); } catch { doc = null; }
@@ -343,6 +378,9 @@ export function buildSnapshot(input) {
   const { normalizeCompany, domainsFromUrl } = match();
   const cvAssets = parseCvAssets(input.dashboardJson);
   const cvHashes = isObj(input.cvFileHashes) ? input.cvFileHashes : {};
+  const capItems = isObj(input.capOffres) ? input.capOffres : {};
+  const capItem = (num) => (Object.hasOwn(capItems, String(num)) && isObj(capItems[String(num)]) ? capItems[String(num)] : null);
+  const capTri = (num) => { const it = capItem(num); return it && isObj(it.tri) ? it.tri : null; };
 
   const apps = rows.filter((row) => CANONICAL.has(statusByNum.get(row.num))).map((row) => {
     const status = statusByNum.get(row.num);
@@ -377,18 +415,36 @@ export function buildSnapshot(input) {
       prep_requested_at: prepRequestedAt(prepRequests, row.num),
       ...cvFor(cvAssets[String(row.num)], cvHashes),
       dossier: dossierFor(input.dossiers, row.num, input.strategies, cvAssets[String(row.num)], cvHashes, status),
+      tri: triFor(capItem(row.num), status),
+      first_seen_at: typeof capItem(row.num)?.first_seen_at === 'string' ? capItem(row.num).first_seen_at : null,
+      commune: typeof capTri(row.num)?.commune === 'string' ? capTri(row.num).commune : null,
+      offre_fermee: offreFermee(status, row.notes),
+      notes: row.notes, // read by mergeDoublons only, never exported
     };
   });
+  // What the dashboard shows: duplicates folded into one card, then old closed or set-aside rows archived. The
+  // timeline, the companies and the proposals still see every row.
+  const shown = archive(mergeDoublons(apps, capItems), now).map(({ notes, ...a }) => a);
+  const shownByNum = new Map(shown.map((a) => [a.num, a]));
+  // An absorbed row answers to the card that kept it (an archived kept card takes its rows with it).
+  const keptNum = new Map();
+  for (const a of shown) for (const src of a.sources ?? []) keptNum.set(src.num, a.num);
+  // Postings set aside at triage, unless already in the tracker: an archived or absorbed row still counts, and so does
+  // a row whose status is not canonical (its own URL cell).
+  const ecarteesTriage = triageDiscards(input.discardLogContent, input.scanHistoryContent, input.pipelineContent,
+    [...apps, ...rows.map((r) => ({ url: r.url }))], now);
 
-  // Status proposals (data/proposals.json, validated by export): only for a tracked application whose status
-  // they would change.
-  const appByNum = new Map(apps.map((a) => [a.num, a]));
+  // Status proposals (data/proposals.json, validated by export): only for an application the dashboard shows, whose
+  // status they would change. A proposal for an absorbed row goes to the card kept; one for an archived row is dropped.
   const proposals = (Array.isArray(input.proposals) ? input.proposals : [])
-    .filter((p) => isObj(p) && appByNum.has(p.ref) && appByNum.get(p.ref).status !== p.to_status)
-    .map((p) => ({ id: p.id, ref: p.ref, company: appByNum.get(p.ref).company, from_status: appByNum.get(p.ref).status, to_status: p.to_status, evidence: p.evidence }));
+    .filter(isObj)
+    .map((p) => ({ p, app: shownByNum.get(keptNum.get(p.ref) ?? p.ref) }))
+    .filter(({ p, app }) => app && app.status !== p.to_status)
+    .map(({ p, app }) => ({ id: p.id, ref: app.num, company: app.company, from_status: app.status, to_status: p.to_status, evidence: p.evidence }));
   // The follow-up text to copy (data/relances.json, validated by export), when there is one.
   const relances = isObj(input.relances) ? input.relances : {};
-  const followups = due.map((f) => {
+  // Only for a row the dashboard shows as its own card (not absorbed, not archived).
+  const followups = due.filter((f) => shownByNum.has(f.num)).map((f) => {
     const r = Object.hasOwn(relances, String(f.num)) ? relances[String(f.num)] : null;
     return isObj(r) && typeof r.text === 'string' ? { ...f, text: r.text } : f;
   });
@@ -423,7 +479,7 @@ export function buildSnapshot(input) {
     generated_at: now.toISOString(),
     profile: { first_name: firstName(input.profileYaml) },
     kit: buildKit(input.profileYaml),
-    apps,
+    apps: shown,
     offers: parsePipeline(input.pipelineContent),
     stats: computeTrackerStats(input.trackerContent),
     timeline: days,
@@ -431,5 +487,7 @@ export function buildSnapshot(input) {
     reports,
     proposals,
     companies,
+    ecartees_triage: ecarteesTriage,
+    routine: routineFor(input.routineState, input.profileYaml),
   };
 }

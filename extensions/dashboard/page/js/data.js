@@ -1,13 +1,13 @@
 /*
  * CapData: the page's data layer over the artifact `db` namespace (runtime contract 0.2.99).
- * One listener per query (snapshot / requests / handled collections, settings/prefs doc),
+ * One listener per query (snapshot / requests / handled collections, settings/prefs and settings/visite docs),
  * generation-safe snapshot assembly, change requests, preferences, handled messages.
  * Everything read from the db is untrusted data: this file never builds markup.
  */
 (() => {
   'use strict';
 
-  const DEFAULT_PREFS = Object.freeze({ weekly_goal: 3, accent: 'corail', reduced_motion: false });
+  const DEFAULT_PREFS = Object.freeze({ weekly_goal: 3, accent: 'bleu', reduced_motion: false });
   const GOAL_MIN = 1, GOAL_MAX = 10; // the settings screen's range
   const STATUSES = ['Evaluated', 'Speculative', 'Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected', 'Discarded', 'SKIP'];
   const CONTROL = /[\u0000-\u001F\u007F]/;
@@ -34,9 +34,14 @@
   let failed = false; // terminal listener error / timeout with nothing to show
   let prefsCur = null; // last known prefs (listener or own write)
   let prefsSeen = false; // the prefs listener has delivered: `prefs` is the stored value, not a default
+  let visitCur = null; // the last visit recorded ({at}), or null
+  let visitSeen = false; // the visit listener has delivered (or failed): `visit` is the stored value
 
   const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
   const str = (v) => (typeof v === 'string' ? v : null);
+  // An ISO date-time (what saveVisit writes and the morning screen compares), else null.
+  const isoAt = (v) => (typeof v === 'string' && v.length <= 40 && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(v) && !Number.isNaN(Date.parse(v)) ? v : null);
+  const normVisit = (body) => (isObj(body) && isoAt(body.at) ? { at: body.at } : null);
 
   function normPrefs(body) {
     const out = { ...DEFAULT_PREFS };
@@ -52,7 +57,7 @@
   function assemble() {
     const meta = snapDocs && snapDocs.get('meta');
     if (!isObj(meta) || !Array.isArray(meta.parts) || meta.generation == null) return null;
-    const out = { apps: [], offers: [], reports: [], proposals: [] };
+    const out = { apps: [], offers: [], reports: [], proposals: [], ecartees_triage: [] };
     for (const path of meta.parts) {
       if (typeof path !== 'string') return null;
       const id = path.split('/')[1];
@@ -79,7 +84,7 @@
       }
       list.push({
         id, type: str(b.type), ref: Number.isInteger(b.ref) ? b.ref : null,
-        to_status: str(b.to_status), note: str(b.note), created_at: str(b.created_at),
+        to_status: str(b.to_status), note: str(b.note), url: str(b.url), created_at: str(b.created_at),
         state, reason: str(b.reason),
       });
     }
@@ -102,6 +107,9 @@
       // what the stored meta alone tells (Outlook can start from its companies when no snapshot is complete)
       meta: isObj(meta) ? { generated_at: str(meta.generated_at), companies: Array.isArray(meta.companies) ? meta.companies : [] } : null,
       prefs_loaded: prefsSeen || failed,
+      // the last visit (settings/visite), for the morning screen; visit_loaded once the stored value is known
+      visit: visitCur ? { ...visitCur } : null,
+      visit_loaded: visitSeen || failed,
       synced_at: kept ? str(kept.generated_at) : null,
       stale: failed && !!kept,
     };
@@ -150,6 +158,7 @@
     listen('requests', (n, e) => db.collection('requests').onSnapshot(n, e), (qs) => { reqDocs = bodies(qs); for (const id of reqDocs.keys()) ownReqs.delete(id); });
     listen('handled', (n, e) => db.collection('handled').onSnapshot(n, e), (qs) => { handledBodies = bodies(qs); });
     listen('prefs', (n, e) => db.doc('settings/prefs').onSnapshot(n, e), (s) => { prefsBody = s.exists ? s.data() : null; prefsCur = normPrefs(prefsBody); prefsSeen = true; });
+    listen('visit', (n, e) => db.doc('settings/visite').onSnapshot(n, e), (s) => { visitCur = normVisit(s.exists ? s.data() : null); visitSeen = true; });
   }
 
   function start(cb) {
@@ -339,6 +348,58 @@
     return best ? { at: best.at } : null;
   }
 
+  // ---- sort requests: « Remettre » / « Écarter » an evaluated offer (ref), « Remettre » a posting set aside at triage (url) ----
+  // One request at a time per target: a second call while one is being written waits for it; a call whose verdict is
+  // already the target's latest pending request writes nothing (two close clicks give one request, the latest wins).
+  const SORT_TYPES = ['remettre', 'ecarter'];
+  const URL_MAX = 500;
+  function latestSort(match) {
+    let best = null;
+    const seen = new Set();
+    const consider = (id, b) => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      if (!isObj(b) || b.state !== 'pending' || !match(b)) return;
+      const t = str(b.created_at) || '';
+      if (!best || t > best.at || (t === best.at && id > best.id)) best = { at: t, id, type: b.type };
+    };
+    for (const [id, b] of reqDocs) consider(id, b);
+    for (const [id, b] of ownReqs) consider(id, b);
+    return best;
+  }
+  function sortRequest(type, ref) {
+    try { checkRef(ref); } catch (e) { return Promise.reject(e); }
+    return getDb().then((d) => serial(`requests:sort:${ref}`, async () => {
+      const last = latestSort((b) => SORT_TYPES.includes(b.type) && b.ref === ref);
+      if (last && last.type === type) return;
+      await writeRequest(d, { type, ref, created_at: stamp(), state: 'pending' });
+    }));
+  }
+  const requestRemettre = (ref) => sortRequest('remettre', ref);
+  const requestEcarter = (ref) => sortRequest('ecarter', ref);
+  // The same checks as apply-requests' validate: https, at most 500 characters, no control character, space or |.
+  function requestRemettreUrl(url) {
+    try {
+      let ok = typeof url === 'string' && url.length <= URL_MAX && !CONTROL.test(url) && !/[\s|]/.test(url);
+      if (ok) { try { const u = new URL(url); ok = u.protocol === 'https:' && !!u.hostname; } catch { ok = false; } }
+      if (!ok) throw new Error('Adresse d\'offre invalide');
+    } catch (e) { return Promise.reject(e); }
+    return getDb().then((d) => serial(`requests:url:${url}`, async () => {
+      if (latestSort((b) => b.type === 'remettre_url' && b.url === url)) return;
+      await writeRequest(d, { type: 'remettre_url', url, created_at: stamp(), state: 'pending' });
+    }));
+  }
+
+  // The last visit, written when the candidate leaves the morning screen: settings/visite = {at}.
+  function saveVisit(at) {
+    if (!isoAt(at)) return Promise.reject(new Error('Date de visite invalide'));
+    return getDb().then((d) => serial('settings/visite', async () => {
+      await writeWithRetry(() => d.doc('settings/visite').set({ at }));
+      visitCur = { at };
+      emit();
+    }));
+  }
+
   function savePrefs(partial) {
     try {
       if (!isObj(partial)) throw new Error('Préférences invalides');
@@ -402,5 +463,6 @@
   }
 
   globalThis.CapData = { start, stop, getState: currentState, requestStatus, requestNote, requestWhy, requestRetouche,
-    requestValidate, requestUnvalidate, requestContacted, requestPrepare, requestRelance, pendingValidation, pendingOf, expectedStatus, savePrefs, markHandled, handledIds, encodeSeg, STATUSES };
+    requestValidate, requestUnvalidate, requestContacted, requestPrepare, requestRelance, requestRemettre, requestEcarter, requestRemettreUrl,
+    pendingValidation, pendingOf, expectedStatus, savePrefs, saveVisit, markHandled, handledIds, encodeSeg, STATUSES };
 })();

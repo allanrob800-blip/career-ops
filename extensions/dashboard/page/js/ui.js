@@ -237,12 +237,6 @@
     return `<div class="card empty glass"><svg class="empty-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5l3 2"/></svg>
       <p class="empty-title">${esc(title)}</p><p class="empty-text">${esc(text)}</p></div>`;
   }
-  // The one message an Outlook section shows instead of its data (text chosen by CapOutlook from the error code).
-  // `section` is 'mail' or 'calendar'; the button only exists when a click may grant access.
-  function outlookNote(sec, section) {
-    const btn = sec.canAuthorize ? `<button type="button" class="btn btn-acc" data-authorize="${esc(section)}"${sec.authorizing ? ' disabled' : ''}>Autoriser Outlook</button>` : '';
-    return `<div class="card glass outlook-note" role="status"><span class="note-ico">${ICON.chat}</span><p class="note-text">${esc(sec.reason)}</p>${btn}</div>`;
-  }
   // Returns true when the screen should render its content.
   function gate(root, state, empty) {
     let view, html;
@@ -283,7 +277,6 @@
     link: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v4.5A1.5 1.5 0 0 1 16.5 20h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/></svg>',
     doc: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h7l4 4v13H7z"/><path d="M14 3.5v4h4M9.5 12h6M9.5 15.5h6"/></svg>',
     send: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12 20 4l-4 16-4-6.5z"/><path d="M12 13.5 20 4"/></svg>',
-    chat: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H11l-4.5 3.5V16A2.5 2.5 0 0 1 4 13.5z"/></svg>',
     users: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="9" r="3.5"/><path d="M3 19.5c.6-3.2 3-5 6-5s5.4 1.8 6 5M15.5 5.6a3.5 3.5 0 0 1 0 6.8M17.5 14.8c1.8.6 3 2.2 3.5 4.7"/></svg>',
     clock: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5l3 2"/></svg>',
     target: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r=".6"/></svg>',
@@ -409,13 +402,111 @@
     return `<span class="badge ${cls} dossier-badge">${esc(label)}</span>`;
   }
 
-  const rowParts = { contactOf, cvMark, dossierOf, dossierBadge, pendingFor, pendingHtml, validationOf, expectedOf, cvPages, isObj, txt, parisDay };
+  // The sort (apps[i].tri, the effective verdict: the export already folds in the candidate's choice); null without one.
+  const verdictOf = (a) => (a && isObj(a.tri) && typeof a.tri.verdict === 'string' ? a.tri.verdict : null);
+  // A kept offer: Evaluated (pending requests counted) with the verdict « garde » or none.
+  const isKept = (a, st = expectedOf(a)) => st === 'Evaluated' && (verdictOf(a) === null || verdictOf(a) === 'garde');
+  const isValidated = (a) => { const d = dossierOf(a); return !!(d && validationOf(a.num, d).on); };
+  // « À décider », the same on Accueil (its figure) and Offres (its chip): kept, without a dossier validated for sending.
+  const isADecider = (a) => isKept(a) && !isValidated(a);
 
-  const intent = {}; // cross-screen requests: { openApp: 3 } for Offres (opens the sheet), { offerQuery: 'Acme' } for Offres
+  const rowParts = { contactOf, cvMark, dossierOf, dossierBadge, pendingFor, pendingHtml, validationOf, expectedOf, cvPages, isObj, txt, parisDay, verdictOf, isKept, isValidated, isADecider };
+
+  // ---- Suivi: an application sent (Speculative included, Rejected too: it shows only there), pending requests counted.
+  // The Suivi tab is shown once one row has one of these (app.js); Accueil's figures count their own sets.
+  const SUIVI_STATUSES = new Set(['Speculative', 'Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected']);
+  const inSuivi = (a) => isObj(a) && Number.isInteger(a.num) && SUIVI_STATUSES.has(expectedOf(a));
+
+  const statusChip = (s) => `<span class="status s-${tone(s)}">${esc(statusLabel(s))}</span>`;
+
+  // ---- status proposals (snapshot.proposals, untrusted): Accueil « À confirmer » and the Suivi cards ----
+  const PROPOSAL_ID = /^p-[0-9a-f]{16}$/;
+  const settledProposals = new Set(); // confirmed or ignored on this page, hidden before the handled/ listener delivers
+  // The well-formed proposals not handled yet, whose target is not already the expected status (unknown row: none).
+  function openProposals(snap) {
+    const handled = globalThis.CapData ? CapData.handledIds() : new Set();
+    const seen = new Set();
+    return (snap && Array.isArray(snap.proposals) ? snap.proposals : []).filter((p) => {
+      if (!isObj(p) || typeof p.id !== 'string' || !PROPOSAL_ID.test(p.id) || seen.has(p.id)) return false;
+      if (!Number.isInteger(p.ref) || p.ref < 1 || !STATUSES.includes(p.to_status) || !isObj(p.evidence)) return false;
+      seen.add(p.id);
+      if (handled.has(p.id) || settledProposals.has(p.id)) return false;
+      const st = (globalThis.CapData && CapData.expectedStatus(p.ref)) || null;
+      return st != null && st !== p.to_status;
+    });
+  }
+  // One proposal row: [company], the move (from → to), the e-mail it comes from, « Confirmer » and « Ignorer ».
+  // `app` is its row of the snapshot (or undefined). The Suivi card leaves the company out (its title says it) and the
+  // ids (Accueil's rows keep theirs: the same proposal may be on both screens).
+  function proposalHtml(p, app, { company = true, ids = true } = {}) {
+    const name = app && (txt(p.company) === '?' || !txt(p.company)) ? companyLabel(app) : txt(p.company) || 'Entreprise non précisée';
+    const from = STATUSES.includes(p.from_status) ? p.from_status : app && app.status;
+    const ev = p.evidence;
+    const date = isoDay(ev.date) ? fmtDay(ev.date) : fmtStamp(ev.date);
+    const meta = [txt(ev.from), date === '—' ? '' : date].filter(Boolean).map(esc).join(' · ');
+    const move = `<span class="prop-move">${from ? statusChip(from) : ''}<span class="prop-arrow">→</span>${statusChip(p.to_status)}</span>`;
+    return `<li class="prop" data-proposal="${esc(p.id)}">
+        <p class="prop-head">${company ? `<strong class="prop-co">${esc(name)}</strong>` : '<span class="prop-co">Statut proposé</span>'}${move}</p>
+        <div class="prop-proof">${meta ? `<p class="prop-meta">${meta}</p>` : ''}${txt(ev.subject) ? `<p class="prop-subj">${esc(txt(ev.subject))}</p>` : ''}${txt(ev.excerpt) ? `<p class="prop-excerpt">${esc(txt(ev.excerpt))}</p>` : ''}</div>
+        <div class="req-row prop-actions"><button type="button" class="btn btn-acc"${ids ? ` id="confirm-${esc(p.id)}"` : ''} data-confirm>Confirmer</button>
+          <button type="button" class="btn btn-soft"${ids ? ` id="ignore-${esc(p.id)}"` : ''} data-ignore>Ignorer</button></div>
+        <p class="req-err" role="alert" hidden></p></li>`;
+  }
+  // « Confirmer »: a status request, then the proposal is marked handled. « Ignorer »: only marked handled.
+  // Resolves true once the proposal is done (the caller removes its row), false when nothing was written (the row stays,
+  // its buttons enabled again, with the reason) or a click is already in flight.
+  async function settleProposal(li, p, confirm) {
+    if (!p || li.dataset.busy) return false;
+    li.dataset.busy = '1';
+    const buttons = li.querySelectorAll('button');
+    const err = li.querySelector('.req-err');
+    buttons.forEach((b) => { b.disabled = true; });
+    if (err) err.hidden = true;
+    try {
+      if (confirm) {
+        await CapData.requestStatus(p.ref, p.to_status);
+        settledProposals.add(p.id); // the request is written: the proposal is done even if marking it fails below
+      }
+      await CapData.markHandled(p.id);
+      settledProposals.add(p.id);
+    } catch (e) {
+      if (!settledProposals.has(p.id)) {
+        delete li.dataset.busy;
+        buttons.forEach((b) => { b.disabled = false; });
+        if (err) { err.textContent = (e && e.message) || 'La demande n\'a pas pu être enregistrée.'; err.hidden = false; }
+        return false;
+      }
+    }
+    return true;
+  }
+  const proposals = { open: openProposals, html: proposalHtml, settle: settleProposal };
+
+  // ---- Outlook interviews (CapOutlook state): the events from `today` to `days` days later, soonest first, as
+  // {e, t (start ms), day}. Accueil « Entretiens à venir » and the Suivi cards; [] while the calendar is not readable.
+  function eventStart(e) {
+    if (e && Number.isFinite(e.startMs)) return e.startMs; // CapOutlook resolves the {dateTime, timeZone} pair
+    const t = Date.parse(e && e.start && typeof e.start.dateTime === 'string' ? e.start.dateTime : '');
+    return Number.isNaN(t) ? null : t;
+  }
+  function upcomingEvents(o, from, days) {
+    const cal = o && (o.calendar || o);
+    if (!cal || cal.status !== 'ok' || !Array.isArray(o.events)) return [];
+    const last = addDays(from, days);
+    return o.events.map((e) => ({ e, t: eventStart(e) }))
+      .filter((x) => isObj(x.e) && x.t !== null)
+      .map((x) => ({ ...x, day: isoDay(x.e.day) || parisDay.format(new Date(x.t)) }))
+      .filter((x) => x.day >= from && x.day <= last)
+      .sort((a, b) => a.t - b.t);
+  }
+
+  // cross-screen requests: { openApp: 3 } for Offres (opens the sheet), { offerQuery: 'Acme' } for Offres, { offerChip:
+  // 'decider' } for Offres (that chip), { offerGroup: 'verifier' } for Offres (that group, unfolded),
+  // { suiviFilter: 'envoyees' | 'reponses' | 'refus' } for Suivi (Refus: that filter; the others: every card)
+  const intent = {};
 
   globalThis.CapUI = {
-    esc, safeHref, blobHref, hostOf, fold, companyLabel, toast, dialog, closeDialog, trapTab, gate, rebuild, reduced, emptyBlock, outlookNote, incompleteNote, INCOMPLETE,
-    STATUSES, statusLabel, tone, SENT, CLOSED,
+    esc, safeHref, blobHref, hostOf, fold, companyLabel, toast, dialog, closeDialog, trapTab, gate, rebuild, reduced, emptyBlock, incompleteNote, INCOMPLETE,
+    STATUSES, statusLabel, statusChip, tone, SENT, CLOSED, SUIVI_STATUSES, inSuivi, proposals, upcomingEvents,
     today, parisHour, isoDay, addDays, daysBetween, fmtDay, fmtLong, fmtStamp, fmtNum, plural,
     ICON, cleanBullet, ageBadge, rowParts, intent, downloads, canDownload, downloadAsset, pdfName, copyText, COPY_FAILED, plainText, isLinkedInProfileUrl, isLinkedInSearchUrl,
   };

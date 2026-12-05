@@ -1,4 +1,4 @@
-// Accueil, Offres and Messages on the fixture snapshot (and an empty db), plus the application sheet (Espace CV, CV viewer)
+// Accueil, Offres and Suivi on the fixture snapshot (and an empty db), plus the application sheet (Espace CV, CV viewer)
 // opened through CapApp.openApp. The open palette, the search buttons and the home Outlook failure rows are in layout and touch targets.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,7 +11,7 @@ import { fixtureDocs, EMAILS, EVENTS, NOW } from './fixtures.mjs';
 
 const SHOTS = join(tmpdir(), 'cap-shots');
 const SCREENS = ['accueil', 'offres'];
-const OUTLOOK = ['messages']; // needs a delivered Outlook section before it is measured
+const OUTLOOK = ['suivi']; // needs a delivered Outlook section before it is measured
 const ALL = [...SCREENS, ...OUTLOOK];
 const EVERY = ALL;
 
@@ -38,20 +38,22 @@ async function go(p, name, view = name) {
   await p.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 }
 
-test('Accueil (À faire): a greeting, then only the non-empty sections in order; no ring, KPI or mini-week', async () => {
+test('Accueil: no greeting; « Aujourd\'hui » holds only the non-empty lists in order; no ring or mini-week', async () => {
   const p = await open({ hash: 'accueil' });
   try {
     await go(p, 'accueil');
     await p.page.waitForFunction(() => document.querySelector('#interviews'));
-    assert.equal((await p.page.locator('#h-accueil').innerText()).trim(), 'À faire');
-    assert.match(await p.page.locator('.home-greet').innerText(), /^Bonjour Camille/);
+    assert.equal((await p.page.locator('#h-accueil').innerText()).trim(), 'Accueil');
+    assert.equal(await p.page.locator('.home-greet, #greeting').count(), 0);
+    assert.doesNotMatch(await p.page.locator(body('accueil')).innerText(), /Bonjour Camille|Bon après-midi|Bonsoir/); // « Bonjour, » opens a follow-up text
     // fixture: Acme is a ready dossier to read; Borealis, Echo and Foxtrot are due follow-ups; three events in the next 14 days
-    assert.deepEqual(await p.page.locator('.home > section').evaluateAll((l) => l.map((e) => e.id)), ['to-review', 'followups', 'to-handle', 'interviews']);
-    assert.deepEqual(await p.page.locator('.home > section h2').allInnerTexts(), ['À relire', 'Relances', 'Réponses à traiter', 'Entretiens à venir']);
+    assert.equal(await p.page.locator('#today-title').innerText(), 'Aujourd\'hui');
+    assert.deepEqual(await p.page.locator('#today > section').evaluateAll((l) => l.map((e) => e.id)), ['to-review', 'followups', 'interviews']);
+    assert.deepEqual(await p.page.locator('#today > section h3').allInnerTexts(), ['À relire', 'Relances', 'Entretiens à venir']);
     assert.match(await p.page.locator('#followups').innerText(), /Borealis/);
     assert.match(await p.page.locator('#sync-note').innerText(), /Synchronisé/);
-    assert.equal(await p.page.locator('#goal-ring, #goal-count, .kpi, .kpis, .mini-week, .hero, .quick, .agenda').count(), 0);
-    assert.doesNotMatch(await p.page.locator(body('accueil')).innerText(), /objectif|Taux de réponse|Candidatures envoyées|7 prochains jours/i);
+    assert.equal(await p.page.locator('#goal-ring, #goal-count, .mini-week, .hero, .quick, .agenda').count(), 0);
+    assert.doesNotMatch(await p.page.locator(body('accueil')).innerText(), /objectif|Taux de réponse|7 prochains jours/i);
     assert.equal(await p.page.evaluate(() => typeof globalThis.CapCharts), 'undefined');
     assert.equal(await p.page.locator('script[src*="charts"]').count(), 0);
     assert.deepEqual(p.errors, []);
@@ -116,68 +118,49 @@ test('Accueil: a row opens the offer\'s sheet', async () => {
   } finally { await p.close(); }
 });
 
-test('Accueil: nothing to do gives the greeting and « Rien à faire pour l\'instant »', async () => {
+test('Accueil: nothing to do today gives no « Aujourd\'hui » block, no greeting and no « Rien à faire »', async () => {
   const docs = structuredClone(DOCS);
   docs['snapshot/meta'].followups_due = [];
   patchApp(docs, 1, { dossier: { ...dossierOf(1), state: 'a_refaire' } });
   const p = await open({ docs, mcp: { events: [{ moreResults: false }], emails: [{ moreResults: false }] } });
   try {
     await go(p, 'accueil');
-    await p.page.waitForFunction(() => document.querySelector('#screen-accueil .home-calm'));
-    assert.match(await p.page.locator('.home-greet').innerText(), /^Bonjour Camille/);
-    assert.match(await p.page.locator('.home-calm').innerText(), /Rien à faire pour l'instant/);
-    assert.equal(await p.page.locator('.home > section').count(), 0);
+    await p.page.waitForFunction(() => document.querySelector('#screen-accueil #figures'));
+    await p.page.waitForTimeout(100);
+    assert.equal(await p.page.locator('#today, #today-title, .home-greet, .home-calm').count(), 0);
+    assert.doesNotMatch(await p.page.locator(body('accueil')).innerText(), /Aujourd'hui|Rien à faire|Bonjour/);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
 
-test('Accueil « Réponses à traiter »: « N message(s) à traiter » links to Messages, between À confirmer and Entretiens; nothing for 0 or unavailable mail', async () => {
-  const msgs = (p) => p.page.locator('#to-handle');
-  // fixture: two unhandled messages, plus a proposal to confirm
-  const two = await open({ docs: withProposals([proposal(P_COBALT, 3, 'Cobalt SAS', 'Applied', 'Interview')]) });
+// « Réponses à traiter » left with « Marquer comme traité »: nothing could lower its count. New e-mails are on the Suivi
+// cards and the morning screen; the handled/ store is still read there (outlook tests).
+test('Accueil: no « Réponses à traiter » line, even with unhandled e-mails; À confirmer sits between Relances and Entretiens', async () => {
+  // fixture: two unhandled job e-mails (Acme, and one of no company), plus a proposal to confirm
+  const p = await open({ docs: withProposals([proposal(P_COBALT, 3, 'Cobalt SAS', 'Applied', 'Interview')]) });
   try {
-    await go(two, 'accueil');
-    await two.page.waitForFunction(() => document.querySelector('#to-handle') && document.querySelector('#interviews'));
-    assert.match((await msgs(two).innerText()).replace(/\s+/g, ' '), /2 messages à traiter/);
-    assert.equal(await msgs(two).locator('a[href="#messages"]').count(), 1);
-    assert.deepEqual(await two.page.locator('.home > section').evaluateAll((l) => l.map((e) => e.id)), ['to-review', 'followups', 'to-confirm', 'to-handle', 'interviews']);
-    assert.deepEqual(two.errors, []);
-  } finally { await two.close(); }
-  // one handled before the page opened: singular
-  const one = await open({ docs: { ...DOCS, 'handled/AAMk-inconnu-1': { message_id: 'AAMk-inconnu-1', at: '2026-11-26T10:00:00Z' } } });
-  try {
-    await go(one, 'accueil');
-    await one.page.waitForFunction(() => document.querySelector('#to-handle'));
-    assert.match((await msgs(one).innerText()).replace(/\s+/g, ' '), /1 message à traiter/);
-    assert.doesNotMatch(await msgs(one).innerText(), /messages/);
-  } finally { await one.close(); }
-  // none left, or no mail at all: no line
-  const none = await open({ mcp: { emails: [{ moreResults: false }] } });
-  try {
-    await go(none, 'accueil');
-    await none.page.waitForFunction(() => document.querySelector('#interviews'));
-    assert.equal(await msgs(none).count(), 0);
-  } finally { await none.close(); }
-  const off = await open({ mcp: { byTool: { outlook_email_search: { mode: 'error', code: 'approval_required' } } } });
-  try {
-    await go(off, 'accueil');
-    await off.page.waitForFunction(() => document.querySelector('#interviews'));
-    assert.equal(await msgs(off).count(), 0);
-    assert.deepEqual(off.errors, []);
-  } finally { await off.close(); }
+    await go(p, 'accueil');
+    await p.page.waitForFunction(() => document.querySelector('#interviews'));
+    await p.page.waitForFunction(() => CapOutlook.getState().messages.filter((m) => !m.handled).length === 2); // the mail is delivered
+    await p.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    assert.deepEqual(await p.page.locator('#today > section').evaluateAll((l) => l.map((e) => e.id)), ['to-review', 'followups', 'to-confirm', 'interviews']);
+    assert.equal(await p.page.locator('#to-handle, [data-count=messages]').count(), 0);
+    assert.doesNotMatch(await p.page.locator(body('accueil')).innerText(), /à traiter|Réponses à traiter/);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
 });
 
-test('Accueil: an empty base with messages to handle shows that line, not « Rien à faire pour l\'instant »', async () => {
+test('Accueil: unhandled e-mails alone give no « Aujourd\'hui » block and no « Rien à faire pour l\'instant »', async () => {
   const docs = structuredClone(DOCS);
   docs['snapshot/meta'].followups_due = [];
   patchApp(docs, 1, { dossier: { ...dossierOf(1), state: 'a_refaire' } });
   const p = await open({ docs, mcp: { events: [{ moreResults: false }] } });
   try {
     await go(p, 'accueil');
-    await p.page.waitForFunction(() => document.querySelector('#to-handle'));
-    assert.match((await p.page.locator('#to-handle').innerText()).replace(/\s+/g, ' '), /2 messages à traiter/);
-    assert.equal(await p.page.locator('.home-calm').count(), 0);
-    assert.doesNotMatch(await p.page.locator(body('accueil')).innerText(), /Rien à faire/);
+    await p.page.waitForFunction(() => document.querySelector('#screen-accueil #figures') && CapOutlook.getState().messages.length === 2);
+    await p.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    assert.equal(await p.page.locator('#today, #to-handle, .home-calm').count(), 0);
+    assert.doesNotMatch(await p.page.locator(body('accueil')).innerText(), /Rien à faire|à traiter/);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
@@ -214,6 +197,227 @@ test('Accueil « Entretiens à venir »: the next 14 days only, soonest first, h
   } finally { await p.close(); }
 });
 
+// ---- Task 11: Accueil as a dashboard (freshness and banner, four figures, replies bar, today, best offers) ----
+// The fixture's routine ran at 07:12 Paris on the fixture day (06:12Z) with one failure (Indeed, limite de débit);
+// the page's clock is NOW, 10:00 Paris.
+const withRoutine = (routine, docs = structuredClone(DOCS)) => {
+  if (routine === undefined) delete docs['snapshot/meta'].routine; else docs['snapshot/meta'].routine = routine;
+  return docs;
+};
+// Extra fictitious rows, added to the first apps part.
+const addApps = (docs, rows) => {
+  const k = Object.keys(docs).find((x) => x.startsWith('snapshot/apps-'));
+  docs[k].items.push(...rows.map((r) => ({ company: `Société ${r.num}`, role: 'Chargée d\'affaires', url: null, score: null, date: '2026-11-20', report_num: null, applied_on: null, tri: null, dossier: null, ...r })));
+  return docs;
+};
+const homeOrder = (p) => p.page.locator('.home > *').evaluateAll((l) => l.map((e) => e.id).filter(Boolean));
+const figs = (p) => p.page.locator('#figures [data-fig]').evaluateAll((l) => l.map((a) => [a.dataset.fig, a.querySelector('.fig-n').textContent.trim(), a.querySelector('.fig-l').textContent.trim()]));
+
+test('Accueil: « Mis à jour aujourd\'hui à 7 h 12 », then the orange banner (role=status) with the failure\'s exact text, at the top', async () => {
+  const p = await open();
+  try {
+    await go(p, 'accueil');
+    await p.page.locator('#routine-banner').waitFor();
+    assert.equal((await p.page.locator('#fresh').innerText()).trim(), 'Mis à jour aujourd\'hui à 7 h 12');
+    const banner = p.page.locator('#routine-banner');
+    assert.equal(await banner.getAttribute('role'), 'status');
+    assert.deepEqual((await banner.locator('p').allInnerTexts()).map((t) => t.trim()), ['La routine de ce matin a échoué : Indeed, limite de débit']);
+    const order = await homeOrder(p);
+    assert.deepEqual(order.slice(0, 2), ['fresh', 'routine-banner']);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Accueil banner: a routine from yesterday at 10:00 → « n\'a pas tourné »; today without failure → no banner; never before heure + 2 h', async () => {
+  const banner = (p) => p.page.locator('#routine-banner');
+  // yesterday's run, 10:00 Paris today (past 07:00 + 2 h)
+  const late = await open({ docs: withRoutine({ at: '2026-11-26T06:12:00.000Z', echecs: [], heure: '07:00' }) });
+  try {
+    await go(late, 'accueil');
+    await banner(late).waitFor();
+    assert.equal((await late.page.locator('#fresh').innerText()).trim(), 'Mis à jour hier à 7 h 12');
+    assert.equal(await banner(late).getAttribute('role'), 'status');
+    assert.deepEqual((await banner(late).locator('p').allInnerTexts()).map((t) => t.trim()), ['La routine de ce matin n\'a pas tourné']);
+    assert.deepEqual(late.errors, []);
+  } finally { await late.close(); }
+  // today's run, no failure
+  const ok = await open({ docs: withRoutine({ at: '2026-11-27T06:12:00.000Z', echecs: [], heure: '07:00' }) });
+  try {
+    await go(ok, 'accueil');
+    await ok.page.locator('#fresh').waitFor();
+    assert.equal((await ok.page.locator('#fresh').innerText()).trim(), 'Mis à jour aujourd\'hui à 7 h 12');
+    assert.equal(await banner(ok).count(), 0);
+  } finally { await ok.close(); }
+  // yesterday's run, but the routine is due at 09:30: no banner before 11:30; an older run reads « le 24 nov. à … »
+  const early = await open({ docs: withRoutine({ at: '2026-11-24T17:05:00.000Z', echecs: [], heure: '09:30' }) });
+  try {
+    await go(early, 'accueil');
+    await early.page.locator('#fresh').waitFor();
+    assert.equal((await early.page.locator('#fresh').innerText()).trim(), 'Mis à jour le 24 nov. à 18 h 05');
+    assert.equal(await banner(early).count(), 0);
+  } finally { await early.close(); }
+  // the same at 08:30 with the default hour: still before 09:00
+  const morning = await open({ docs: withRoutine({ at: '2026-11-26T06:12:00.000Z', echecs: [], heure: '07:00' }), now: '2026-11-27T08:30:00+01:00' });
+  try {
+    await go(morning, 'accueil');
+    await morning.page.locator('#fresh').waitFor();
+    assert.equal(await banner(morning).count(), 0);
+  } finally { await morning.close(); }
+});
+
+test('Accueil banner: one line per failure, values as text; no routine in the snapshot (older export) → no freshness line and no banner', async () => {
+  const hostile = '<img src=x onerror=alert(1)>';
+  const two = await open({ docs: withRoutine({ at: '2026-11-27T06:12:00.000Z', echecs: [{ etape: 'Indeed', cause: 'limite de débit' }, { etape: hostile, cause: 'délai dépassé' }], heure: '07:00' }) });
+  try {
+    await go(two, 'accueil');
+    await two.page.locator('#routine-banner').waitFor();
+    assert.deepEqual((await two.page.locator('#routine-banner p').allInnerTexts()).map((t) => t.trim()), [
+      'La routine de ce matin a échoué : Indeed, limite de débit',
+      `La routine de ce matin a échoué : ${hostile}, délai dépassé`,
+    ]);
+    assert.equal(await two.page.locator('#routine-banner img').count(), 0);
+    await two.page.waitForTimeout(100);
+    assert.deepEqual(two.dialogs, []);
+    assert.deepEqual(two.errors, []);
+  } finally { await two.close(); }
+  for (const routine of [undefined, { at: null, echecs: [], heure: '07:00' }]) {
+    const p = await open({ docs: withRoutine(routine) });
+    try {
+      await go(p, 'accueil');
+      await p.page.locator('#figures').waitFor();
+      assert.equal(await p.page.locator('#fresh, #routine-banner').count(), 0);
+      assert.doesNotMatch(await p.page.locator(body('accueil')).innerText(), /Mis à jour|routine/);
+      assert.deepEqual(p.errors, []);
+    } finally { await p.close(); }
+  }
+});
+
+// Fixture rows: 1 Evaluated kept (4.2, ready dossier not validated), 2 Applied, 3 Applied → to check, 4 Applied → Offer,
+// 5 Responded, 6 Interview, 7 Rejected, 8 SKIP → Evaluated without a verdict (2.1); plus 9 set aside, 10 Speculative,
+// 11 kept with a validated dossier (4.6), 12 Hired, 13 kept (3.0).
+function dashboardDocs() {
+  const docs = structuredClone(DOCS);
+  patchApp(docs, 3, { status: 'Evaluated', applied_on: null, tri: { verdict: 'a_verifier', raison: 'Secteur de terrain à préciser', par_candidat: false, at: '2026-11-26T06:10:00.000Z' } });
+  patchApp(docs, 4, { status: 'Offer' });
+  patchApp(docs, 8, { status: 'Evaluated', tri: null });
+  addApps(docs, [
+    { num: 9, status: 'Evaluated', score: 3.4, tri: { verdict: 'ecarte', raison: 'Hors zone', par_candidat: false, at: '2026-11-26T06:10:00.000Z' } },
+    { num: 10, status: 'Speculative', score: 3.6 },
+    { num: 11, status: 'Evaluated', company: 'Horizon Conseil', role: 'Ingénieure commerciale', commune: 'Bourg-Exemple', score: 4.6, tri: { verdict: 'garde', raison: null, par_candidat: false, at: '2026-11-26T06:10:00.000Z' }, dossier: { ...dossierOf(1), validated_at: '2026-11-26T09:00:00Z' } },
+    { num: 12, status: 'Hired', score: 4.1 },
+    { num: 13, status: 'Evaluated', company: 'Isard Industrie', role: 'Technico-commerciale', commune: 'Ville-Témoin', score: 3.0, tri: { verdict: 'garde', raison: null, par_candidat: true, at: '2026-11-26T06:10:00.000Z' } },
+  ]);
+  return docs;
+}
+
+test('Accueil figures: À décider, Envoyées, Réponses, Refus count exactly the fixture rows; the replies bar splits what was sent, with its legend', async () => {
+  const p = await open({ docs: dashboardDocs() });
+  try {
+    await go(p, 'accueil');
+    await p.page.locator('#figures').waitFor();
+    // À décider: 1, 8 (no verdict) and 13; not 11 (validated), 3 (to check) nor 9 (set aside)
+    // Envoyées: 2, 4, 5, 6, 10, 12 (not 7, Rejected) · Réponses: 4, 5, 6 · Refus: 7
+    assert.deepEqual(await figs(p), [['decider', '3', 'à décider'], ['envoyees', '6', 'envoyées'], ['reponses', '3', 'réponses'], ['refus', '1', 'refus']]);
+    assert.equal(await p.page.locator('#figures [data-fig=decider]').getAttribute('href'), '#offres');
+    for (const k of ['envoyees', 'reponses', 'refus']) assert.equal(await p.page.locator(`#figures [data-fig=${k}]`).getAttribute('href'), '#suivi');
+    // bar: no reply 2, 10 · ongoing 5, 6 · refusal 7 · offer 4, 12
+    assert.equal(await p.page.locator('#replies-bar-title').innerText(), 'Réponses à tes candidatures'); // no total: it would contradict Envoyées (6)
+    const seg = await p.page.locator('#replies-bar .rbar-seg').evaluateAll((l) => l.map((s) => [s.dataset.part, s.style.flexGrow]));
+    assert.deepEqual(seg, [['attente', '2'], ['cours', '2'], ['refus', '1'], ['offre', '2']]);
+    assert.deepEqual((await p.page.locator('#replies-bar .rbar-legend li').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()), ['Sans réponse 2', 'En cours 2', 'Refus 1', 'Offre 2']);
+    // today: « À vérifier (1) » leads to Offres; best offers: 11, 1, 13 (not 8, fourth)
+    assert.equal(await p.page.locator('#to-check').getByRole('link', { name: 'À vérifier (1)', exact: true }).count(), 1);
+    assert.equal(await p.page.locator('#to-check a').getAttribute('href'), '#offres');
+    assert.equal(await p.page.locator('#top-offers-title').innerText(), 'Les plus intéressantes');
+    assert.deepEqual(await p.page.locator('#top-offers [data-open]').evaluateAll((l) => l.map((b) => b.dataset.open)), ['11', '1', '13']);
+    assert.match((await p.page.locator('#top-offers [data-open="11"]').innerText()).replace(/\s+/g, ' '), /Horizon Conseil.*Ingénieure commerciale · Bourg-Exemple.*4,6/);
+    assert.deepEqual(await homeOrder(p), ['fresh', 'routine-banner', 'figures', 'replies-bar', 'today', 'top-offers', 'sync-note']);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Accueil figures: À décider opens Offres on « À décider »; Réponses opens Suivi with its filter asked for; a best offer opens its sheet', async () => {
+  const p = await open({ docs: dashboardDocs() });
+  try {
+    await go(p, 'accueil');
+    await p.page.locator('#figures [data-fig=decider]').click();
+    await p.page.waitForFunction(() => location.hash === '#offres' && document.querySelector('#screen-offres .fchip'));
+    assert.equal(await p.page.locator('.fchip[data-chip=decider]').getAttribute('aria-pressed'), 'true'); // not the default « Prêtes »
+    await go(p, 'accueil');
+    await p.page.locator('#figures [data-fig=reponses]').click();
+    // Suivi's render reads the request once and deletes it: wait for that end state, never the transient value.
+    await p.page.waitForFunction(() => location.hash === '#suivi' && !('suiviFilter' in CapUI.intent)
+      && document.querySelector('#screen-suivi .screen-body')?.dataset.view === 'suivi');
+    assert.equal(await p.page.locator('#screen-suivi [data-filter=tout]').getAttribute('aria-pressed'), 'true');
+    await go(p, 'accueil');
+    await p.page.locator('#top-offers [data-open="11"]').click();
+    await p.page.locator('#app-detail').waitFor();
+    assert.match(await p.page.locator('.dlg-title').innerText(), /Horizon Conseil/);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Accueil: nothing sent → neither the bar nor the sent figures; once one is sent, Envoyées, Réponses and Refus show even at 0', async () => {
+  const none = structuredClone(DOCS);
+  for (const n of [2, 3, 4, 5, 6, 7]) patchApp(none, n, { status: 'Evaluated', applied_on: null, tri: { verdict: 'garde', raison: null, par_candidat: false, at: '2026-11-26T06:10:00.000Z' } });
+  const p = await open({ docs: none });
+  try {
+    await go(p, 'accueil');
+    await p.page.locator('#figures').waitFor();
+    assert.deepEqual((await figs(p)).map(([k]) => k), ['decider']);
+    assert.equal(await p.page.locator('#replies-bar, [data-fig=envoyees], [data-fig=reponses], [data-fig=refus]').count(), 0);
+    assert.doesNotMatch(await p.page.locator(body('accueil')).innerText(), /candidatures|envoyées/);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  const one = structuredClone(none);
+  patchApp(one, 2, { status: 'Applied', applied_on: '2026-11-10', tri: null });
+  const q = await open({ docs: one });
+  try {
+    await go(q, 'accueil');
+    await q.page.locator('#replies-bar').waitFor();
+    assert.deepEqual((await figs(q)).slice(1), [['envoyees', '1', 'envoyée'], ['reponses', '0', 'réponse'], ['refus', '0', 'refus']]);
+    assert.equal(await q.page.locator('#replies-bar-title').innerText(), 'Réponses à ta candidature');
+    assert.deepEqual((await q.page.locator('#replies-bar .rbar-legend li').allInnerTexts()).map((t) => t.replace(/\s+/g, ' ').trim()), ['Sans réponse 1']);
+    assert.equal(await q.page.locator('#replies-bar .rbar-seg').count(), 1);
+  } finally { await q.close(); }
+  // nothing to decide either: no figures block at all
+  const empty = structuredClone(none);
+  for (const n of [1, 2, 3, 4, 5, 6, 7]) patchApp(empty, n, { tri: { verdict: 'ecarte', raison: 'Hors zone', par_candidat: false, at: '2026-11-26T06:10:00.000Z' } });
+  const r = await open({ docs: empty });
+  try {
+    await go(r, 'accueil');
+    await r.page.locator('#sync-note').waitFor();
+    assert.equal(await r.page.locator('#figures').count(), 0);
+  } finally { await r.close(); }
+});
+
+test('Accueil: no empty block has a title in the DOM (full fixture and a base with nothing to show)', async () => {
+  const titled = () => [...document.querySelectorAll('.home :is(h2, h3)')].map((h) => {
+    const box = h.closest('section') || h.parentElement;
+    return { t: h.textContent.trim(), items: box.querySelectorAll('li, .rbar-seg').length };
+  });
+  const full = await open({ docs: dashboardDocs() });
+  try {
+    await go(full, 'accueil');
+    await full.page.waitForFunction(() => document.querySelector('#interviews'));
+    const t = await full.page.evaluate(titled);
+    assert.ok(t.length >= 6, JSON.stringify(t));
+    assert.deepEqual(t.filter((x) => !x.items), []);
+  } finally { await full.close(); }
+  const docs = withRoutine(undefined);
+  docs['snapshot/meta'].followups_due = [];
+  for (const n of [1, 2, 3, 4, 5, 6, 7, 8]) patchApp(docs, n, { status: 'Evaluated', applied_on: null, dossier: null, tri: { verdict: 'ecarte', raison: 'Hors zone', par_candidat: false, at: '2026-11-26T06:10:00.000Z' } });
+  const bare = await open({ docs, mcp: { events: [{ moreResults: false }], emails: [{ moreResults: false }] } });
+  try {
+    await go(bare, 'accueil');
+    await bare.page.locator('#sync-note').waitFor();
+    await bare.page.waitForTimeout(150);
+    assert.deepEqual(await bare.page.evaluate(titled), []);
+    assert.equal(await bare.page.locator('#figures, #replies-bar, #today, #top-offers, #fresh, #routine-banner, .home-calm, .home-greet').count(), 0);
+    assert.deepEqual(bare.errors, []);
+  } finally { await bare.close(); }
+});
+
 test('hostile company name renders as text everywhere, no img, no dialog', async () => {
   const p = await open();
   try {
@@ -246,24 +450,25 @@ test('Offres: chips with counts, default chip is Prêtes, then À décider when 
   const p = await open();
   try {
     await go(p, 'offres');
-    assert.deepEqual(await chipTexts(p), ['À décider 0', 'Prêtes 1', 'Envoyées 5', 'Closes 2', 'À évaluer 3']);
+    // Acme (kept, ready dossier not validated) is both « à décider » and « prête »; no « Closes » chip any more
+    assert.deepEqual(await chipTexts(p), ['À décider 1', 'Prêtes 1', 'Envoyées 5', 'À évaluer 3']);
     assert.equal(await chip(p, 'Prêtes').getAttribute('aria-pressed'), 'true');
     assert.deepEqual(await p.page.locator('.offer:visible .offer-co').allInnerTexts(), ['Acme']);
     await chip(p, 'Envoyées').click();
     assert.equal(await p.page.locator('.offer:visible').count(), 5);
     assert.ok(await p.page.locator('.offer:visible', { hasText: 'Foxtrot' }).isVisible()); // Interview, even with a dossier
-    await chip(p, 'Closes').click();
-    assert.equal(await p.page.locator('.offer:visible').count(), 2);
-    assert.ok(await p.page.locator('.offer:visible', { hasText: 'Gamma Corp' }).isVisible()); // Rejected
-    assert.ok(await p.page.locator('.offer:visible', { hasText: 'Hacker' }).isVisible()); // SKIP
+    // Rejected (Gamma Corp) lives in Suivi only; SKIP (the hostile name, « Hacker ») sits in Écartées
+    assert.equal(await p.page.locator('#screen-offres').getByText('Gamma Corp').count(), 0);
+    assert.equal(await p.page.locator('.offers .offer[data-num="8"]').count(), 0);
+    assert.equal(await p.page.locator('#grp-ecartees .grp-row[data-num="8"]').count(), 1);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
-  // no ready dossier: Evaluated rows go to À décider, which becomes the default; an empty À évaluer chip is hidden
+  // no ready dossier: Evaluated rows go to À décider, which becomes the default; an empty chip (Prêtes, À évaluer) is hidden
   const docs = withApps({ 1: { dossier: null } }, []);
   const q = await open({ docs });
   try {
     await go(q, 'offres');
-    assert.deepEqual(await chipTexts(q), ['À décider 1', 'Prêtes 0', 'Envoyées 5', 'Closes 2']);
+    assert.deepEqual(await chipTexts(q), ['À décider 1', 'Envoyées 5']);
     assert.equal(await chip(q, 'À décider').getAttribute('aria-pressed'), 'true');
     assert.deepEqual(await q.page.locator('.offer:visible .offer-co').allInnerTexts(), ['Acme']);
     // a dossier to check or to redo is « Prêtes » too
@@ -394,6 +599,266 @@ test('Offres: CapApp.openApp opens the sheet of a row on another chip', async ()
   } finally { await p.close(); }
 });
 
+// ---- Offres (Task 12): the kept offers by chip, then « À vérifier » and « Écartées », folded ----
+// Base fixture plus: 9 set aside by the sort, 10 and 15 to check, 11 closed (offre fermée), 12 set aside by the
+// candidate, 13 refused by the candidate, 14 Rejected (Suivi only).
+const SORT_AT = '2026-11-26T06:10:00.000Z';
+function sortDocs() {
+  return addApps(structuredClone(DOCS), [
+    { num: 9, status: 'Evaluated', company: 'Juliet Exemple', score: 3.9, tri: { verdict: 'ecarte', raison: 'Hors zone : Ville-Lointaine, 105 km', par_candidat: false, at: SORT_AT } },
+    { num: 10, status: 'Evaluated', company: 'Lima Exemple', score: 3.7, commune: 'Bourg-Exemple', tri: { verdict: 'a_verifier', raison: 'Lieu à situer : Bourg-Exemple', par_candidat: false, at: SORT_AT } },
+    { num: 11, status: 'Discarded', company: 'Mike Exemple', score: 3.2, offre_fermee: true },
+    { num: 12, status: 'Evaluated', company: 'November Exemple', score: 4.1, tri: { verdict: 'ecarte', raison: null, par_candidat: true, at: SORT_AT } },
+    { num: 13, status: 'Discarded', company: 'Oscar Exemple', score: 3.0, offre_fermee: false },
+    { num: 14, status: 'Rejected', company: 'Papa Exemple', score: 3.3 },
+    { num: 15, status: 'Evaluated', company: 'Quebec Exemple', score: 3.5, tri: { verdict: 'a_verifier', raison: 'Poste de terrain : secteur à préciser', par_candidat: false, at: SORT_AT } },
+  ]);
+}
+const grpRow = (p, grp, sel) => p.page.locator(`#grp-${grp} .grp-row${sel}`);
+const allChipNums = async (p) => {
+  const out = new Set();
+  for (const k of await p.page.locator('.fchip').evaluateAll((bs) => bs.map((b) => b.dataset.chip))) {
+    await p.page.locator(`.fchip[data-chip=${k}]`).click();
+    for (const n of await p.page.locator('.offers .offer[data-num]').evaluateAll((l) => l.map((e) => e.dataset.num))) out.add(Number(n));
+  }
+  return [...out].sort((a, b) => a - b);
+};
+
+test('Offres: set-aside, to-check, closed and Rejected rows are not in the list; the two groups start folded, as real disclosure buttons', async () => {
+  const p = await open({ docs: sortDocs() });
+  try {
+    await go(p, 'offres');
+    assert.deepEqual(await allChipNums(p), [1, 2, 3, 4, 5, 6]); // kept and sent rows only
+    assert.equal(await p.page.locator('#screen-offres').getByText('Papa Exemple').count(), 0); // Rejected: Suivi only
+    // no Liste / Carte control in delivery 1
+    assert.equal(await p.page.locator('#screen-offres').getByRole('button', { name: 'Carte', exact: true }).count(), 0);
+    for (const [grp, label] of [['verifier', 'À vérifier (2)'], ['ecartees', 'Écartées (7)']]) {
+      const btn = p.page.locator(`#grp-${grp}-btn`);
+      assert.equal((await btn.innerText()).replace(/\s+/g, ' ').trim(), label);
+      assert.equal(await btn.evaluate((b) => b.tagName), 'BUTTON');
+      assert.equal(await btn.getAttribute('aria-expanded'), 'false');
+      assert.equal(await btn.getAttribute('aria-controls'), `grp-${grp}`);
+      assert.ok(await p.page.locator(`#grp-${grp}`).isHidden());
+      assert.ok((await btn.boundingBox()).height >= 44);
+    }
+    // keyboard: Enter opens, Space closes
+    await p.page.locator('#grp-verifier-btn').focus();
+    await p.page.keyboard.press('Enter');
+    assert.equal(await p.page.locator('#grp-verifier-btn').getAttribute('aria-expanded'), 'true');
+    assert.ok(await p.page.locator('#grp-verifier').isVisible());
+    await p.page.keyboard.press('Space');
+    assert.equal(await p.page.locator('#grp-verifier-btn').getAttribute('aria-expanded'), 'false');
+    assert.ok(await p.page.locator('#grp-verifier').isHidden());
+    // Écartées: reasons on one line (full text in title), Remettre except on closed rows
+    await p.page.locator('#grp-ecartees-btn').click();
+    assert.ok(await p.page.locator('#grp-ecartees').isVisible());
+    const reason = (sel) => grpRow(p, 'ecartees', sel).locator('.grp-why');
+    assert.equal(await reason('[data-num="9"]').innerText(), 'Hors zone : Ville-Lointaine, 105 km');
+    assert.equal(await reason('[data-num="9"]').getAttribute('title'), 'Hors zone : Ville-Lointaine, 105 km');
+    assert.equal(await reason('[data-num="9"]').evaluate((e) => getComputedStyle(e).whiteSpace), 'nowrap');
+    assert.equal(await reason('[data-num="12"]').innerText(), 'Écartée par toi');
+    assert.equal(await reason('[data-num="11"]').innerText(), 'Offre fermée');
+    assert.equal(await reason('[data-num="13"]').innerText(), 'Refusée par toi');
+    assert.equal(await reason('[data-num="8"]').innerText(), 'Refusée par toi'); // SKIP
+    assert.equal(await reason('[data-url="https://jobs.kilo-exemple.test/offre/12"]').innerText(), 'Hors famille : comptabilité');
+    for (const n of [9, 12]) assert.equal(await grpRow(p, 'ecartees', `[data-num="${n}"]`).getByRole('button', { name: 'Remettre' }).count(), 1, `#${n}`);
+    for (const n of [8, 11, 13]) assert.equal(await grpRow(p, 'ecartees', `[data-num="${n}"]`).locator('button.grp-act').count(), 0, `#${n} closed`);
+    assert.equal(await grpRow(p, 'ecartees', '[data-url]').getByRole('button', { name: 'Remettre' }).count(), 2);
+    // the hostile SKIP name stays text
+    assert.equal(await p.page.locator('#screen-offres img').count(), 0);
+    assert.match(await grpRow(p, 'ecartees', '[data-num="8"]').innerText(), /<img src=x onerror=alert\(1\)>/);
+    // a row of an evaluated offer opens its sheet
+    await grpRow(p, 'ecartees', '[data-num="9"]').locator('.row-open').click();
+    await p.page.locator('#app-detail').waitFor();
+    assert.match(await p.page.locator('#app-detail .dlg-title').innerText(), /Juliet Exemple/);
+    await p.page.keyboard.press('Escape');
+    await p.page.waitForTimeout(50);
+    assert.deepEqual(p.dialogs, []);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Offres « À vérifier »: Garder → one remettre request and « Demandé »; Écarter → ecarter; a pending request reads « Demandé » on load', async () => {
+  const p = await open({ docs: sortDocs() });
+  try {
+    await go(p, 'offres');
+    await p.page.locator('#grp-verifier-btn').click();
+    const row10 = grpRow(p, 'verifier', '[data-num="10"]');
+    assert.equal(await row10.locator('.grp-why').innerText(), 'Lieu à situer : Bourg-Exemple');
+    await row10.getByRole('button', { name: 'Garder' }).dblclick();
+    await row10.locator('.grp-done', { hasText: 'Demandé' }).waitFor();
+    assert.equal(await row10.locator('button.grp-act').count(), 0);
+    await p.page.waitForTimeout(100);
+    const sortReqs = async () => (await requests(p)).filter((r) => ['remettre', 'ecarter', 'remettre_url'].includes(r.type)).map((r) => [r.type, r.ref ?? r.url, r.state]);
+    assert.deepEqual(await sortReqs(), [['remettre', 10, 'pending']]);
+    const row15 = grpRow(p, 'verifier', '[data-num="15"]');
+    await row15.getByRole('button', { name: 'Écarter' }).click();
+    await row15.locator('.grp-done', { hasText: 'Demandé' }).waitFor();
+    assert.deepEqual(await sortReqs(), [['remettre', 10, 'pending'], ['ecarter', 15, 'pending']]);
+    // the group stays open after the rebuild the new requests cause
+    assert.equal(await p.page.locator('#grp-verifier-btn').getAttribute('aria-expanded'), 'true');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  const docs = { ...sortDocs(), 'requests/r1': { type: 'remettre', ref: 9, created_at: '2026-11-27T08:00:00.000Z', state: 'pending' },
+    'requests/r2': { type: 'remettre_url', url: 'https://careers.hotel-exemple.test/offres/77', created_at: '2026-11-27T08:00:00.000Z', state: 'pending' } };
+  const q = await open({ docs });
+  try {
+    await go(q, 'offres');
+    await q.page.locator('#grp-ecartees-btn').click();
+    for (const sel of ['[data-num="9"]', '[data-url="https://careers.hotel-exemple.test/offres/77"]']) {
+      assert.equal(await grpRow(q, 'ecartees', sel).locator('.grp-done').innerText(), 'Demandé', sel);
+      assert.equal(await grpRow(q, 'ecartees', sel).locator('button.grp-act').count(), 0, sel);
+    }
+    assert.deepEqual(q.errors, []);
+  } finally { await q.close(); }
+});
+
+test('Offres « Écartées »: Remettre sends remettre for an evaluated offer, remettre_url for one of the triage; then « Demandé »', async () => {
+  const p = await open({ docs: sortDocs() });
+  try {
+    await go(p, 'offres');
+    await p.page.locator('#grp-ecartees-btn').click();
+    const kilo = grpRow(p, 'ecartees', '[data-url="https://jobs.kilo-exemple.test/offre/12"]');
+    assert.match(await kilo.innerText(), /Kilo Exemple/);
+    assert.match(await kilo.innerText(), /Comptable/);
+    await kilo.getByRole('button', { name: 'Remettre' }).click();
+    await kilo.locator('.grp-done', { hasText: 'Demandé' }).waitFor();
+    const row9 = grpRow(p, 'ecartees', '[data-num="9"]');
+    await row9.getByRole('button', { name: 'Remettre' }).click();
+    await row9.locator('.grp-done', { hasText: 'Demandé' }).waitFor();
+    const reqs = (await requests(p)).filter((r) => r.type.startsWith('remettre'));
+    assert.deepEqual(reqs.map((r) => [r.type, r.ref ?? r.url]).sort(), [['remettre', 9], ['remettre_url', 'https://jobs.kilo-exemple.test/offre/12']]);
+    // a later rebuild keeps « Demandé » (the url one included)
+    await p.page.evaluate(() => CapData.requestNote(2, 'une note'));
+    await p.page.waitForTimeout(100);
+    assert.equal(await kilo.locator('.grp-done').innerText(), 'Demandé');
+    assert.equal(await row9.locator('.grp-done').innerText(), 'Demandé');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Offres: a merged card reads « vue sur 2 sites »; same-site sources read « vue 2 fois »; one source, nothing', async () => {
+  const docs = withApps({
+    1: { sources: [{ num: 1, url: 'https://jobs.acme.fr/offres/pm' }, { num: 21, url: 'https://www.emploi-exemple.test/annonce/9' }] },
+    2: { sources: [{ num: 2, url: 'https://jobs.borealis.test/a' }, { num: 22, url: 'https://jobs.borealis.test/b' }] },
+  });
+  const p = await open({ docs });
+  try {
+    await go(p, 'offres');
+    await chip(p, 'Prêtes').click();
+    const meta = await p.page.locator('.offer[data-num="1"] .offer-meta').innerText();
+    assert.match(meta, /vue sur 2 sites/);
+    await chip(p, 'Envoyées').click();
+    assert.match(await p.page.locator('.offer[data-num="2"] .offer-meta').innerText(), /vue 2 fois/);
+    assert.doesNotMatch(await p.page.locator('.offer[data-num="3"] .offer-meta').innerText(), /vue (sur|\d)/);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Offres: no empty chip and no empty group; À décider counts like Accueil; only groups when nothing is kept', async () => {
+  // dashboardDocs: À décider 1, 8, 13 (Accueil says 3); Prêtes 1, 11; Envoyées 2, 4, 5, 6, 10, 12; one to check, one set aside
+  const p = await open({ docs: dashboardDocs() });
+  try {
+    await go(p, 'offres');
+    assert.deepEqual(await chipTexts(p), ['À décider 3', 'Prêtes 2', 'Envoyées 6', 'À évaluer 3']);
+    assert.equal(await p.page.locator('.fchip-n', { hasText: /^0$/ }).count(), 0);
+    assert.equal(await p.page.locator('#grp-verifier-btn').innerText(), 'À vérifier (1)');
+    assert.match(await p.page.locator('#grp-ecartees-btn').innerText(), /^Écartées \(3\)/); // 9 and the two of the triage
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  // nothing to check, nothing set aside, nothing to evaluate: neither group, no « À évaluer »
+  const none = withApps({ 8: { status: 'Applied' } }, []);
+  for (const k of Object.keys(none)) if (k.startsWith('snapshot/ecartees_triage-')) none[k].items = [];
+  const q = await open({ docs: none });
+  try {
+    await go(q, 'offres');
+    assert.deepEqual(await q.page.locator('.fchip').evaluateAll((l) => l.map((b) => b.dataset.chip)), ['decider', 'pretes', 'envoyees']);
+    assert.equal(await q.page.locator('#grp-verifier, #grp-ecartees, #grp-verifier-btn, #grp-ecartees-btn').count(), 0);
+    assert.doesNotMatch(await q.page.locator(body('offres')).innerText(), /À vérifier|Écartées/);
+    assert.deepEqual(q.errors, []);
+  } finally { await q.close(); }
+  // every evaluated row set aside, nothing sent, nothing to evaluate: no chip, no toolbar; the groups only
+  const only = withApps(Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, { status: 'Evaluated', tri: { verdict: 'ecarte', raison: 'Autre métier : support', par_candidat: false, at: SORT_AT } }])), []);
+  const r = await open({ docs: only });
+  try {
+    await go(r, 'offres');
+    assert.equal(await r.page.locator('.fchip, .toolbar, .offers').count(), 0);
+    assert.match(await r.page.locator('#grp-ecartees-btn').innerText(), /^Écartées \(10\)/);
+    assert.equal(await r.page.locator(`${body('offres')} .empty`).count(), 0);
+    assert.deepEqual(r.errors, []);
+  } finally { await r.close(); }
+});
+
+test('Offres: the palette\'s offer query (and Accueil\'s « À vérifier ») opens the group that holds the row', async () => {
+  const p = await open({ docs: sortDocs(), device: { width: 390, height: 844 } });
+  try {
+    await go(p, 'offres');
+    await p.page.evaluate(() => { CapUI.intent.offerQuery = 'Kilo Exemple'; CapApp.show('offres'); });
+    await p.page.waitForFunction(() => document.querySelector('#grp-ecartees-btn')?.getAttribute('aria-expanded') === 'true');
+    const kilo = grpRow(p, 'ecartees', '[data-url="https://jobs.kilo-exemple.test/offre/12"]');
+    assert.ok(await kilo.isVisible());
+    assert.ok(await kilo.evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }), 'scrolled into view');
+    assert.equal(await p.page.locator('#offer-filter').inputValue(), 'Kilo Exemple');
+    assert.equal(await p.page.evaluate(() => CapUI.intent.offerQuery), undefined);
+    // Accueil's « À vérifier (n) » link
+    await go(p, 'accueil');
+    await p.page.locator('#to-check a').click();
+    await p.page.waitForFunction(() => location.hash === '#offres' && document.querySelector('#grp-verifier-btn')?.getAttribute('aria-expanded') === 'true');
+    assert.ok(await p.page.locator('#grp-verifier').isVisible());
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Sheet « Lieu de travail »: right after the head, commune « ville seulement », an encoded Google Maps link; hostile commune as text; none without a commune', async () => {
+  const hostile = 'Saint-Éloi & <img src=x onerror=alert(1)> "Nord"';
+  const p = await open({ docs: withApps({ 1: { commune: 'Bourg-Exemple' }, 3: { commune: hostile }, 2: { commune: null } }) });
+  try {
+    let dlg = await openSheetRaw(p, 1);
+    assert.deepEqual(await dlg.locator('.detail-main > .fiche-block:not([hidden])').evaluateAll((l) => l.map((b) => b.dataset.block)).then((b) => b.slice(0, 2)), ['head', 'lieu']);
+    const lieu = dlg.locator('[data-block=lieu]');
+    assert.equal(await lieu.locator('summary').innerText(), 'Lieu de travail');
+    assert.equal(await lieu.evaluate((d) => d.open), true);
+    assert.equal(await lieu.locator('.lieu-commune').innerText(), 'Bourg-Exemple');
+    assert.match(await lieu.innerText(), /ville seulement/);
+    assert.doesNotMatch(await lieu.innerText(), /\bkm\b/); // no distance in delivery 1
+    const maps = lieu.getByRole('link', { name: 'Voir dans Google Maps' });
+    assert.equal(await maps.getAttribute('href'), 'https://www.google.com/maps/search/?api=1&query=Bourg-Exemple');
+    assert.equal(await maps.getAttribute('target'), '_blank');
+    assert.match(await maps.getAttribute('rel'), /noopener/);
+    await p.page.keyboard.press('Escape');
+    dlg = await openSheetRaw(p, 3);
+    const l3 = dlg.locator('[data-block=lieu]');
+    assert.equal(await l3.locator('.lieu-commune').innerText(), hostile);
+    assert.equal(await dlg.locator('img').count(), 0);
+    assert.equal(await l3.getByRole('link', { name: 'Voir dans Google Maps' }).getAttribute('href'),
+      `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(hostile)}`);
+    await p.page.keyboard.press('Escape');
+    dlg = await openSheetRaw(p, 2);
+    assert.equal(await dlg.locator('[data-block=lieu]').count(), 0);
+    assert.doesNotMatch(await dlg.innerText(), /Lieu de travail|Google Maps/);
+    await p.page.waitForTimeout(100);
+    assert.deepEqual(p.dialogs, []);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+for (const width of [360, 430]) {
+  test(`Offres groups at ${width}px: no horizontal overflow, every control at least 44px tall, groups open`, async () => {
+    const p = await open({ docs: sortDocs(), device: { width, height: 900 }, reducedMotion: true });
+    try {
+      await go(p, 'offres');
+      await p.page.locator('#grp-verifier-btn').click();
+      await p.page.locator('#grp-ecartees-btn').click();
+      const r = await p.page.evaluate(overflowScan);
+      assert.ok(r.sw <= r.W, `scrollWidth ${r.sw} > ${r.W}`);
+      assert.deepEqual(r.bad, []);
+      assert.deepEqual(await p.page.evaluate(tooSmall, body('offres')), []);
+      assert.equal(await p.page.evaluate(() => document.getAnimations().length), 0);
+      assert.deepEqual(p.errors, []);
+    } finally { await p.close(); }
+  });
+}
+
 test('Application sheet: status request -> pending doc + pending badge in the sheet', async () => {
   const p = await open();
   try {
@@ -427,16 +892,20 @@ test('Application sheet: status request -> pending doc + pending badge in the sh
   } finally { await p.close(); }
 });
 
-test('empty database: every screen shows its French empty state, no console error', async () => {
+test('empty database: every screen shows its French empty state (#suivi, nothing sent, shows Accueil\'s), no console error', async () => {
   const p = await open({ docs: {} });
   try {
-    const expect = { accueil: /synchronisation/, offres: /Aucune offre/, messages: /synchronisation/ };
-    for (const s of ALL) {
+    const expect = { accueil: /synchronisation/, offres: /Aucune offre/ };
+    for (const s of SCREENS) {
       await go(p, s, 'gate-empty');
       const e = p.page.locator(`${body(s)} .empty`);
       assert.ok(await e.isVisible(), s);
       assert.match(await e.innerText(), expect[s]);
     }
+    await p.page.evaluate(() => { location.hash = 'suivi'; });
+    await p.page.waitForFunction(() => location.hash === '#accueil' && !document.getElementById('screen-accueil').hidden);
+    assert.ok(await p.page.locator(`${body('accueil')} .empty`).isVisible());
+    assert.equal(await p.page.locator('#screen-suivi').isVisible(), false);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
@@ -494,8 +963,9 @@ const overflowScan = () => {
     const name = `${el.tagName.toLowerCase()}.${[...el.classList].join('.')}#${el.id}`;
     if (r.right > W + 1 || r.left < -1) bad.push(`${name} [${Math.round(r.left)}, ${Math.round(r.right)}]`);
     // content wider than its own box (global min-width:0 lets nowrap children shrink below their text)
-    // (.scroll containers scroll on purpose; visually-hidden boxes, e.g. .sr-only or the phone table header, are 1px wide)
-    else if (!el.closest('.scroll, .sr-only, .backdrop') && !clipped(el) && el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0) bad.push(`${name} content ${el.scrollWidth} > box ${el.clientWidth}`);
+    // (.scroll containers scroll on purpose; visually-hidden boxes, e.g. .sr-only or the phone table header, are 1px wide;
+    // a one-line text cut with an ellipsis, e.g. an Offres reason, is cut on purpose)
+    else if (!el.closest('.scroll, .sr-only, .backdrop') && !clipped(el) && getComputedStyle(el).textOverflow !== 'ellipsis' && el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0) bad.push(`${name} content ${el.scrollWidth} > box ${el.clientWidth}`);
   }
   return { sw: document.documentElement.scrollWidth, W, bad: bad.slice(0, 6) };
 };
@@ -559,7 +1029,7 @@ test('touch targets: buttons, links, summaries and fields in screens are >= 44px
   } finally { await p.close(); }
 });
 
-// The home shows only the calendar's failure (one quiet line with its reason, no link); a mail failure is Messages' to tell.
+// The home shows only the calendar's failure (one quiet line with its reason, no link); a mail failure is Suivi's to tell.
 for (const [label, mcp, count] of [
   ['one reason for both sections (error)', { mode: 'error', code: 'needs_reauth' }, 1],
   ['two different reasons', { mode: 'error', code: 'needs_reauth', byTool: { outlook_calendar_search: { code: 'approval_required' } } }, 1],
@@ -851,7 +1321,7 @@ test('Sheet: decision (validate, retouche, refusal) then documents (strategy, vi
     await p.page.keyboard.press('Escape');
     dlg = await openSheet(p, 1);
     const sec = dlg.locator('.cv-space');
-    assert.deepEqual(await dlg.locator('[data-block]:not([hidden]) > summary').allInnerTexts(), ['Offre', 'Décision', 'Documents', 'Kit de copier-coller', 'Recruteur', 'Suivi']);
+    assert.deepEqual(await dlg.locator('[data-block]:not([hidden]) > summary').allInnerTexts(), ['Offre', 'Lieu de travail', 'Décision', 'Documents', 'Kit de copier-coller', 'Recruteur', 'Suivi']);
     await sec.locator('[data-dl=cv]').waitFor();
     assert.deepEqual(await p.page.evaluate(sectionOrder), ['valider', 'retouche', 'refuser', 'strategie', 'voir-cv', 'voir-lettre', 'dl-cv', 'dl-lettre', 'copier', 'pourquoi']);
     // the strategy card: title, angle, proof with its source, kept keywords, dropped keywords with the reason, gaps
@@ -1133,7 +1603,7 @@ test('Accueil « À envoyer »: validated dossiers by validation date, « lettre
   try {
     await go(p, 'accueil');
     const sec = p.page.locator('#to-send');
-    assert.equal((await sec.locator('h2').innerText()).trim(), 'À envoyer');
+    assert.equal((await sec.locator('h3').innerText()).trim(), 'À envoyer');
     const rows = sec.locator('[data-send]');
     assert.deepEqual(await rows.evaluateAll((l) => l.map((r) => r.dataset.send)), ['3', '1']);
     assert.match(await rows.nth(0).innerText(), /Cobalt SAS/);
@@ -1163,7 +1633,7 @@ test('Accueil « À confirmer »: proposals with evidence; Confirmer asks for th
   try {
     await go(p, 'accueil');
     const sec = p.page.locator('#to-confirm');
-    assert.equal((await sec.locator('h2').innerText()).trim(), 'À confirmer');
+    assert.equal((await sec.locator('h3').innerText()).trim(), 'À confirmer');
     assert.deepEqual(await sec.locator('[data-proposal]').evaluateAll((l) => l.map((r) => r.dataset.proposal)), [P_COBALT, P_ECHO]);
     const cobalt = sec.locator(`[data-proposal="${P_COBALT}"]`);
     const t = (await cobalt.innerText()).replace(/\s+/g, ' ');
@@ -1362,6 +1832,22 @@ test('Accueil « À relire »: a dossier with a pending retouche (snapshot or pa
     assert.deepEqual(await rows.evaluateAll((l) => l.map((r) => r.dataset.review)), ['6', '1'], 'Cobalt (3) has a retouche pending');
     await p.page.evaluate(() => CapData.requestRetouche(6, 'Mettre la roadmap en avant'));
     await p.page.waitForFunction(() => [...document.querySelectorAll('#to-review [data-review]')].map((r) => r.dataset.review).join() === '1');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Accueil « À relire » / « À envoyer »: a dossier whose offer is set aside or to check is not listed', async () => {
+  const docs = structuredClone(DOCS);
+  const tri = (verdict, raison) => ({ verdict, raison, par_candidat: false, at: '2026-11-26T06:10:00.000Z' });
+  patchApp(docs, 3, { status: 'Evaluated', applied_on: null, tri: tri('ecarte', 'Hors zone : Ville-Lointaine, 105 km'), dossier: { ...dossierOf(1), prepared_at: '2026-11-18T07:50:00Z' } });
+  patchApp(docs, 6, { status: 'Evaluated', applied_on: null, tri: tri('a_verifier', 'Lieu à situer : Bourg-Exemple'), dossier: { ...dossierOf(1), prepared_at: '2026-11-19T07:50:00Z' } });
+  patchApp(docs, 5, { status: 'Evaluated', applied_on: null, tri: tri('ecarte', 'Autre métier : support'), dossier: { ...dossierOf(1), prepared_at: '2026-11-10T07:50:00Z', validated_at: '2026-11-20T09:00:00Z' } });
+  const p = await open({ docs });
+  try {
+    await go(p, 'accueil');
+    await p.page.locator('#to-review').waitFor();
+    assert.deepEqual(await p.page.locator('#to-review [data-review]').evaluateAll((l) => l.map((r) => r.dataset.review)), ['1']);
+    assert.equal(await p.page.locator('#to-send').count(), 0, 'a validated dossier of a set-aside offer is not to send');
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
@@ -1623,15 +2109,15 @@ const withContact = (num, patch = {}, docs = DOCS) => {
 const blockOrder = (p) => p.page.locator('#app-detail [data-block]').evaluateAll((els) => els.map((e) => e.dataset.block));
 const LETTER = 'Bonjour 😀 à tous.\n\nDeuxième paragraphe.\n\nCordialement';
 
-test('Sheet: blocks in the order head, decision, documents, kit, contact, suivi; no decision and no documents without a dossier; no contact block without a contact', async () => {
+test('Sheet: blocks in the order head, lieu, decision, documents, kit, contact, suivi; no decision and no documents without a dossier; no contact block without a contact', async () => {
   const p = await openCv({ docs: withContact(1, {}, withDossier(1)) });
   try {
     await openSheet(p, 1);
-    assert.deepEqual(await blockOrder(p), ['head', 'decision', 'documents', 'kit', 'contact', 'suivi']);
-    assert.ok(await p.page.locator('#app-detail details.fiche-block').count() >= 6);
+    assert.deepEqual(await blockOrder(p), ['head', 'lieu', 'decision', 'documents', 'kit', 'contact', 'suivi']); // fixture communes: 1 and 3
+    assert.ok(await p.page.locator('#app-detail details.fiche-block').count() >= 7);
     await p.page.keyboard.press('Escape');
     await openSheet(p, 3);
-    assert.deepEqual(await blockOrder(p), ['head', 'kit', 'suivi'], 'no contact: no contact block');
+    assert.deepEqual(await blockOrder(p), ['head', 'lieu', 'kit', 'suivi'], 'no contact: no contact block');
     assert.equal(await p.page.locator('#app-detail #validate-btn, #app-detail #form-retouche, #app-detail #refuse-btn, #app-detail .letter-text').count(), 0);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
@@ -2334,6 +2820,703 @@ test('Accueil: the follow-up text to copy is plain text, like the sheet', async 
     await row.locator('.followup-copy').click();
     await p.page.waitForFunction(() => window.__copied.length === 1);
     assert.deepEqual(await p.page.evaluate(() => window.__copied), [plain]);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+// ---- Task 10: the morning screen (« écran du matin »), the three tabs, the old links ----
+const YESTERDAY_EVENING = '2026-11-26T17:05:00.000Z'; // 18:05 in Paris, the day before NOW
+const NOW_ISO = new Date(NOW).toISOString();
+// The fixture with a given last visit (null: no settings/visite at all) and app patches.
+function morningDocs(visit, patches = {}) {
+  const docs = structuredClone(DOCS);
+  if (visit === null) delete docs['settings/visite']; else docs['settings/visite'] = { at: visit };
+  for (const [num, patch] of Object.entries(patches)) patchApp(docs, Number(num), patch);
+  return docs;
+}
+const garde = (at) => ({ verdict: 'garde', raison: null, par_candidat: false, at });
+const matin = (p) => p.page.locator('#matin');
+async function waitMatin(p) {
+  await matin(p).waitFor();
+  await p.page.waitForFunction(() => document.querySelector('#matin')?.dataset.view === 'matin');
+}
+
+test('morning screen: a visit yesterday and one new kept offer → the screen, its title, the offer with « Nouvelle »; the tab content is hidden', async () => {
+  const docs = morningDocs(YESTERDAY_EVENING, { 1: { first_seen_at: '2026-11-27T06:10:00.000Z', tri: garde('2026-11-27T06:12:00.000Z') } });
+  const p = await open({ docs, hash: 'accueil' });
+  try {
+    await waitMatin(p);
+    assert.match(await p.page.locator('#h-matin').innerText(), /^Bonjour/);
+    assert.match(await p.page.locator('#matin .m-since').innerText(), /^Depuis ta visite d'hier, 18 h 05/);
+    const offers = p.page.locator('#matin [data-m-offer]');
+    assert.equal(await offers.count(), 1);
+    assert.match(await offers.first().innerText(), /Acme/);
+    assert.match(await offers.first().innerText(), /Nouvelle/);
+    assert.equal(await p.page.locator('#screen-accueil').isVisible(), false);
+    assert.equal(await p.page.locator('#nav [data-route="accueil"]').getAttribute('aria-current'), 'page');
+    assert.ok(await p.page.locator('#matin button', { hasText: 'Voir mon tableau de bord' }).isVisible());
+    assert.ok(await p.page.locator('#matin button', { hasText: 'Revoir' }).isVisible());
+    // opening the screen records nothing: a page closed now shows it again next time
+    assert.equal(await p.page.evaluate(() => window.__fake.db.docs['settings/visite'].at), YESTERDAY_EVENING);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('morning screen: a new Evaluated offer with no tri yet counts as a new offer; a non-Evaluated one does not', async () => {
+  const docs = morningDocs(YESTERDAY_EVENING, {
+    1: { status: 'Evaluated', first_seen_at: '2026-11-27T06:10:00.000Z', tri: null },
+    3: { status: 'Applied', first_seen_at: '2026-11-27T06:11:00.000Z', tri: null },
+  });
+  const p = await open({ docs, hash: 'accueil' });
+  try {
+    await waitMatin(p);
+    assert.deepEqual(await p.page.locator('#matin [data-m-offer]').evaluateAll((l) => l.map((e) => e.dataset.mOffer)), ['1']);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('morning screen: the visit time is written like Accueil, « 8 h 05 » (no leading zero)', async () => {
+  const docs = morningDocs('2026-11-26T07:05:00.000Z', { 1: { first_seen_at: '2026-11-27T06:10:00.000Z', tri: garde('2026-11-27T06:12:00.000Z') } });
+  const p = await open({ docs, hash: 'accueil' });
+  try {
+    await waitMatin(p);
+    assert.match(await p.page.locator('#matin .m-since').innerText(), /^Depuis ta visite d'hier, 8 h 05$/);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('morning screen: a visit already today → Accueil opens directly', async () => {
+  const docs = morningDocs('2026-11-27T06:30:00.000Z', { 1: { first_seen_at: '2026-11-27T06:10:00.000Z', tri: garde('2026-11-27T06:12:00.000Z') } });
+  const p = await open({ docs });
+  try {
+    await go(p, 'accueil');
+    await p.page.waitForTimeout(150);
+    assert.equal(await matin(p).isVisible(), false);
+    assert.ok(await p.page.locator('#screen-accueil').isVisible());
+    assert.equal(await p.page.evaluate(() => CapMatin.shouldShow(CapApp.state(), Date.now())), false);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('morning screen: nothing new since yesterday\'s visit → Accueil opens directly', async () => {
+  const p = await open({ docs: morningDocs('2026-11-26T20:00:00.000Z'), mcp: { mode: 'null' } });
+  try {
+    await go(p, 'accueil');
+    await p.page.waitForTimeout(150);
+    assert.equal(await matin(p).isVisible(), false);
+    // hidden because nothing is new, not because the data was missing
+    assert.equal(await p.page.evaluate(() => CapApp.state().visit_loaded && CapApp.state().status), 'ok');
+    assert.equal(await p.page.evaluate(() => CapMatin.shouldShow(CapApp.state(), Date.now())), false);
+  } finally { await p.close(); }
+});
+
+test('morning screen without any recorded visit: only the last 24 hours (30 old offers, 1 new → one listed)', async () => {
+  const docs = morningDocs(null);
+  const part = Object.keys(docs).find((k) => k.startsWith('snapshot/apps-'));
+  const acme = docs[part].items.find((a) => a.num === 1);
+  for (let i = 0; i < 30; i++) {
+    docs[part].items.push({ ...structuredClone(acme), num: 100 + i, company: `Ancienne ${i}`, score: 4.9, dossier: null, first_seen_at: '2026-11-20T06:00:00.000Z', tri: garde('2026-11-20T06:05:00.000Z') });
+  }
+  docs[part].items.push({ ...structuredClone(acme), num: 200, company: 'Récente SAS', score: 3.1, dossier: null, first_seen_at: '2026-11-27T05:00:00.000Z', tri: garde('2026-11-27T05:05:00.000Z') });
+  const p = await open({ docs, mcp: { mode: 'null' } });
+  try {
+    await waitMatin(p);
+    const offers = p.page.locator('#matin [data-m-offer]');
+    assert.equal(await offers.count(), 1);
+    assert.match(await offers.first().innerText(), /Récente SAS/);
+    assert.doesNotMatch(await matin(p).innerText(), /Ancienne|et \d+ autres/);
+    assert.match(await p.page.locator('#matin .m-since').innerText(), /24 dernières heures/);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('morning screen: « Voir mon tableau de bord » writes settings/visite and shows Accueil; « Revoir » writes nothing', async () => {
+  const docs = morningDocs(YESTERDAY_EVENING, { 1: { first_seen_at: '2026-11-27T06:10:00.000Z', tri: garde('2026-11-27T06:12:00.000Z') } });
+  const p = await open({ docs });
+  try {
+    await waitMatin(p);
+    await p.page.locator('#matin button', { hasText: 'Revoir' }).click();
+    await p.page.waitForTimeout(100);
+    assert.equal(await p.page.evaluate(() => window.__fake.db.docs['settings/visite'].at), YESTERDAY_EVENING);
+    assert.ok(await matin(p).isVisible());
+    await p.page.locator('#matin button', { hasText: 'Voir mon tableau de bord' }).click();
+    await p.page.waitForFunction((at) => window.__fake.db.docs['settings/visite']?.at === at, NOW_ISO);
+    await p.page.locator('#screen-accueil').waitFor();
+    assert.equal(await matin(p).isVisible(), false);
+    assert.equal(await p.page.evaluate(() => CapApp.currentRoute()), 'accueil');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('morning screen: Escape and a tab both leave it and record the visit (never a trap)', async () => {
+  const docs = morningDocs(YESTERDAY_EVENING, { 1: { first_seen_at: '2026-11-27T06:10:00.000Z', tri: garde('2026-11-27T06:12:00.000Z') } });
+  const p = await open({ docs });
+  try {
+    await waitMatin(p);
+    await p.page.keyboard.press('Escape');
+    await p.page.waitForFunction((at) => window.__fake.db.docs['settings/visite']?.at === at, NOW_ISO);
+    assert.equal(await matin(p).isVisible(), false);
+    assert.ok(await p.page.locator('#screen-accueil').isVisible());
+  } finally { await p.close(); }
+  const q = await open({ docs });
+  try {
+    await waitMatin(q);
+    await q.page.locator('#nav [data-route="offres"]').click();
+    await q.page.waitForFunction((at) => window.__fake.db.docs['settings/visite']?.at === at, NOW_ISO);
+    await q.page.locator('#screen-offres').waitFor();
+    assert.equal(await matin(q).isVisible(), false);
+    assert.equal(await q.page.evaluate(() => location.hash), '#offres');
+    assert.deepEqual(q.errors, []);
+  } finally { await q.close(); }
+});
+
+test('morning screen under reduced motion: shown at once, no CSS animation running, even after « Revoir »', async () => {
+  const docs = morningDocs(YESTERDAY_EVENING, { 1: { first_seen_at: '2026-11-27T06:10:00.000Z', tri: garde('2026-11-27T06:12:00.000Z') } });
+  const p = await open({ docs, reducedMotion: false });
+  try {
+    await p.page.emulateMedia({ reducedMotion: 'reduce' });
+    await waitMatin(p);
+    assert.equal(await p.page.evaluate(() => document.getAnimations().length), 0);
+    await p.page.locator('#matin button', { hasText: 'Revoir' }).click();
+    await p.page.waitForTimeout(50);
+    assert.equal(await p.page.evaluate(() => document.getAnimations().length), 0);
+    assert.ok(await p.page.locator('#matin [data-m-offer]').first().isVisible());
+  } finally { await p.close(); }
+  const q = await open({ docs, reducedMotion: true });
+  try {
+    await waitMatin(q);
+    assert.equal(await q.page.evaluate(() => document.getAnimations().length), 0);
+  } finally { await q.close(); }
+});
+
+test('morning screen with motion: offers rise one by one (90 ms apart), set-aside ones slide left; nothing left running afterwards', async () => {
+  const docs = morningDocs(YESTERDAY_EVENING, {
+    1: { first_seen_at: '2026-11-27T06:10:00.000Z', tri: garde('2026-11-27T06:12:00.000Z') },
+  });
+  const part = Object.keys(docs).find((k) => k.startsWith('snapshot/apps-'));
+  const acme = docs[part].items.find((a) => a.num === 1);
+  docs[part].items.push({ ...structuredClone(acme), num: 300, company: 'Seconde SARL', score: 3.6, dossier: null, first_seen_at: '2026-11-27T06:20:00.000Z', tri: garde('2026-11-27T06:21:00.000Z') });
+  docs[part].items.push({ ...structuredClone(acme), num: 301, company: 'Lointaine SA', score: 3.0, dossier: null, first_seen_at: '2026-11-27T06:20:00.000Z', tri: { verdict: 'ecarte', raison: 'Hors zone : Ville-Lointaine, 105 km', par_candidat: false, at: '2026-11-27T06:21:00.000Z' } });
+  const p = await open({ docs, reducedMotion: false, mcp: { mode: 'null' } });
+  try {
+    await waitMatin(p);
+    const anims = await p.page.evaluate(() => document.getAnimations().map((a) => ({ name: a.animationName, delay: a.effect.getTiming().delay, el: a.effect.target.closest('[data-m-offer], [data-m-out]')?.dataset ? Object.keys(a.effect.target.closest('[data-m-offer], [data-m-out]').dataset)[0] : null })));
+    const offers = anims.filter((a) => a.el === 'mOffer').map((a) => a.delay).sort((a, b) => a - b);
+    assert.equal(offers.length, 2);
+    assert.equal(offers[1] - offers[0], 90);
+    assert.ok(anims.some((a) => a.el === 'mOut'), 'the set-aside offer slides');
+    assert.match(await p.page.locator('#matin [data-m-out]').innerText(), /Lointaine SA[\s\S]*Hors zone : Ville-Lointaine, 105 km/);
+    await p.page.waitForFunction(() => document.getAnimations().length === 0, null, { timeout: 5000 });
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('morning screen: groups in order, none empty, hostile values as text, « et n autres » past 8 offers', async () => {
+  const docs = morningDocs(YESTERDAY_EVENING);
+  const part = Object.keys(docs).find((k) => k.startsWith('snapshot/apps-'));
+  const acme = docs[part].items.find((a) => a.num === 1);
+  for (let i = 0; i < 10; i++) {
+    docs[part].items.push({ ...structuredClone(acme), num: 400 + i, company: i === 0 ? '<img src=x onerror=alert(1)>' : `Neuve ${i}`, score: 3 + i / 10, dossier: null, first_seen_at: '2026-11-27T06:00:00.000Z', tri: garde('2026-11-27T06:01:00.000Z') });
+  }
+  docs[part].items.push({ ...structuredClone(acme), num: 500, company: 'Douteuse', dossier: null, first_seen_at: '2026-11-27T06:00:00.000Z', tri: { verdict: 'a_verifier', raison: 'Lieu à situer : Bourg-<b>Exemple</b>', par_candidat: false, at: '2026-11-27T06:01:00.000Z' } });
+  const p = await open({ docs, mcp: { mode: 'null' } });
+  try {
+    await waitMatin(p);
+    assert.deepEqual(await p.page.locator('#matin .m-group h2').allInnerTexts(), ['Nouvelles offres, par note', 'À vérifier']);
+    // every group in the DOM has items; no title without its list
+    assert.deepEqual(await p.page.evaluate(() => [...document.querySelectorAll('#matin .m-group')].map((g) => g.querySelectorAll('li').length > 0)), [true, true]);
+    assert.equal(await p.page.locator('#matin [data-m-offer]').count(), 8);
+    assert.match(await p.page.locator('#matin .m-more').innerText(), /^et 2 autres$/);
+    // sorted by score: 4.0 (Neuve 9) first
+    assert.match(await p.page.locator('#matin [data-m-offer]').first().innerText(), /Neuve 9/);
+    assert.match(await p.page.locator('#matin [data-m-check]').innerText(), /Lieu à situer : Bourg-<b>Exemple<\/b>/);
+    assert.equal(await p.page.locator('#matin img, #matin b').count(), 0);
+    assert.deepEqual(p.dialogs, []);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('morning screen: replies (a new status proposal) and set-aside offers of the triage after the visit', async () => {
+  const docs = withProposals([proposal(P_COBALT, 3, 'Cobalt SAS', 'Applied', 'Interview', { date: '2026-11-27T07:15:00Z', subject: 'Invitation à un entretien' })], morningDocs('2026-11-26T05:00:00.000Z'));
+  const p = await open({ docs, mcp: { mode: 'null' } });
+  try {
+    await waitMatin(p);
+    const titles = await p.page.locator('#matin .m-group h2').allInnerTexts();
+    assert.deepEqual(titles, ['Réponses reçues', 'Écartées']);
+    assert.match(await p.page.locator('#matin [data-m-reply]').innerText(), /Cobalt SAS[\s\S]*Invitation à un entretien/);
+    // the triage line of 2026-11-26T06:31Z is after the visit; Kilo (2026-11-25) is not
+    const out = await p.page.locator('#matin [data-m-out]').allInnerTexts();
+    assert.equal(out.length, 1);
+    assert.match(out[0], /careers\.hotel-exemple\.test[\s\S]*Hors zone : Ville-Lointaine, 105 km/);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('tabs: Accueil, Offres, Suivi; #messages leads to Suivi, #candidatures to Offres; Suivi hidden while nothing is sent, and #suivi then shows Accueil', async () => {
+  const p = await open();
+  try {
+    await go(p, 'accueil');
+    assert.deepEqual(await p.page.evaluate(() => CapApp.ROUTES), ['accueil', 'offres', 'suivi']);
+    assert.deepEqual((await p.page.locator('#nav .nav-item:visible').allInnerTexts()).map((s) => s.trim()), ['Accueil', 'Offres', 'Suivi']);
+    for (const [hash, want] of [['messages', 'suivi'], ['candidatures', 'offres'], ['suivi', 'suivi'], ['nimportequoi', 'accueil']]) {
+      await p.page.evaluate((h) => { location.hash = h; }, hash);
+      await p.page.waitForFunction((n) => !document.getElementById(`screen-${n}`).hidden, want);
+      assert.equal(await p.page.evaluate(() => CapApp.currentRoute()), want, `#${hash}`);
+      assert.deepEqual(await p.page.evaluate(() => [...document.querySelectorAll('[data-screen]')].filter((e) => !e.hidden).map((e) => e.dataset.screen)), [want]);
+      if (hash === 'messages') { // the old Messages link shows Suivi's cards (Messages is gone)
+        await p.page.waitForFunction(() => document.querySelectorAll('#screen-suivi .sv-card').length > 0);
+        assert.equal(await p.page.locator('#screen-suivi .bubble, #screen-suivi [data-group]').count(), 0);
+      }
+    }
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  const docs = structuredClone(DOCS);
+  for (const n of [2, 3, 4, 5, 6, 7]) patchApp(docs, n, { status: 'Evaluated', applied_on: null });
+  const q = await open({ docs });
+  try {
+    await go(q, 'accueil');
+    assert.deepEqual((await q.page.locator('#nav .nav-item:visible').allInnerTexts()).map((s) => s.trim()), ['Accueil', 'Offres']);
+    await q.page.evaluate(() => { location.hash = 'suivi'; });
+    await q.page.waitForFunction(() => location.hash === '#accueil' && !document.getElementById('screen-accueil').hidden);
+    assert.equal(await q.page.evaluate(() => document.getElementById('screen-suivi').hidden), true);
+    assert.deepEqual(q.errors, []);
+  } finally { await q.close(); }
+});
+
+test('style: system font, no Google Fonts, light grey page and white cards', async () => {
+  const p = await open();
+  try {
+    await go(p, 'accueil');
+    assert.equal(await p.page.locator('link[href*="fonts.googleapis"], link[href*="fonts.gstatic"]').count(), 0);
+    const st = await p.page.evaluate(() => ({ font: getComputedStyle(document.body).fontFamily, bg: getComputedStyle(document.body).backgroundColor, h1: getComputedStyle(document.querySelector('#h-accueil')).fontSize, w: getComputedStyle(document.querySelector('#h-accueil')).fontWeight }));
+    assert.match(st.font, /^-apple-system/);
+    assert.doesNotMatch(st.font, /Manrope|Fraunces/);
+    assert.equal(st.bg, 'rgb(242, 242, 247)');
+    assert.equal(st.h1, '34px');
+    assert.equal(st.w, '800');
+  } finally { await p.close(); }
+});
+
+// ---- Task 10, fix round 1 ----
+test('morning screen: set-aside offers stop at 8 with « et n autres »; at rest they are dimmed and slid left, the reason AA', async () => {
+  const docs = morningDocs(YESTERDAY_EVENING);
+  const part = Object.keys(docs).find((k) => k.startsWith('snapshot/apps-'));
+  const acme = docs[part].items.find((a) => a.num === 1);
+  for (let i = 0; i < 11; i++) {
+    docs[part].items.push({ ...structuredClone(acme), num: 600 + i, company: `Lointaine ${i}`, dossier: null, first_seen_at: '2026-11-27T06:00:00.000Z', tri: { verdict: 'ecarte', raison: 'Hors zone : Ville-Lointaine, 105 km', par_candidat: false, at: '2026-11-27T06:01:00.000Z' } });
+  }
+  const p = await open({ docs, mcp: { mode: 'null' }, reducedMotion: true });
+  try {
+    await waitMatin(p);
+    assert.deepEqual(await p.page.locator('#matin .m-group h2').allInnerTexts(), ['Écartées']);
+    assert.equal(await p.page.locator('#matin [data-m-out]').count(), 8);
+    assert.match(await p.page.locator('#matin .m-ecartees .m-more').innerText(), /^et 3 autres$/);
+    // reduced motion: the final, dimmed state at once, with no opacity on the text
+    const rest = await p.page.evaluate(() => {
+      const li = document.querySelector('#matin [data-m-out]');
+      const why = li.querySelector('.m-why');
+      const cv = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+      const rgb = (c) => { cv.clearRect(0, 0, 1, 1); cv.fillStyle = getComputedStyle(document.body).backgroundColor; cv.fillRect(0, 0, 1, 1); cv.fillStyle = c; cv.fillRect(0, 0, 1, 1); return [...cv.getImageData(0, 0, 1, 1).data].slice(0, 3).map((v) => v / 255); };
+      const lum = (c) => { const [r, g, b] = rgb(c).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+      const x = lum(getComputedStyle(why).color), y = lum(getComputedStyle(li).backgroundColor);
+      return { transform: getComputedStyle(li).transform, opacity: getComputedStyle(li).opacity, whyOpacity: getComputedStyle(why).opacity, cr: (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05) };
+    });
+    assert.notEqual(rest.transform, 'none');
+    assert.equal(rest.opacity, '1');
+    assert.equal(rest.whyOpacity, '1');
+    assert.ok(rest.cr >= 4.5, `reason contrast ${rest.cr.toFixed(2)}`);
+    assert.equal(await p.page.evaluate(() => document.getAnimations().length), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('morning screen with motion: a set-aside offer ends dimmed and slid left, like its resting state', async () => {
+  const docs = morningDocs(YESTERDAY_EVENING);
+  const part = Object.keys(docs).find((k) => k.startsWith('snapshot/apps-'));
+  const acme = docs[part].items.find((a) => a.num === 1);
+  docs[part].items.push({ ...structuredClone(acme), num: 700, company: 'Lointaine SA', dossier: null, first_seen_at: '2026-11-27T06:00:00.000Z', tri: { verdict: 'ecarte', raison: 'Hors zone', par_candidat: false, at: '2026-11-27T06:01:00.000Z' } });
+  const p = await open({ docs, mcp: { mode: 'null' }, reducedMotion: false });
+  try {
+    await waitMatin(p);
+    const frames = await p.page.evaluate(() => {
+      const a = document.getAnimations().find((x) => x.animationName === 'm-away');
+      return a ? a.effect.getKeyframes().map((k) => ({ opacity: k.opacity, transform: k.transform })) : null;
+    });
+    assert.ok(frames, 'm-away runs');
+    assert.equal(frames[0].opacity, '0');
+    assert.match(frames.at(-1).transform, /translateX\(-8px\) scale\(0?\.97\)/);
+    await p.page.waitForFunction(() => document.getAnimations().length === 0, null, { timeout: 5000 });
+    assert.notEqual(await p.page.evaluate(() => getComputedStyle(document.querySelector('#matin [data-m-out]')).transform), 'none');
+  } finally { await p.close(); }
+});
+
+test('morning screen: when a live update empties every group, Accueil is shown and the visit is not recorded', async () => {
+  const docs = withProposals([proposal(P_COBALT, 3, 'Cobalt SAS', 'Applied', 'Interview', { date: '2026-11-27T07:15:00Z', subject: 'Invitation à un entretien' })], morningDocs(YESTERDAY_EVENING));
+  const p = await open({ docs, mcp: { mode: 'null' } });
+  try {
+    await waitMatin(p);
+    assert.equal(await p.page.locator('#matin [data-m-reply]').count(), 1);
+    // the proposal is handled elsewhere (another device): the only group empties
+    await p.page.evaluate((id) => CapData.markHandled(id), P_COBALT);
+    await p.page.locator('#screen-accueil').waitFor();
+    assert.equal(await matin(p).isVisible(), false);
+    assert.equal(await p.page.evaluate(() => CapApp.currentRoute()), 'accueil');
+    await p.page.waitForTimeout(100);
+    assert.equal(await p.page.evaluate(() => window.__fake.db.docs['settings/visite'].at), YESTERDAY_EVENING);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+// ---- Suivi: one card per sent application, the most recent sending first ----
+const SV = '#screen-suivi .screen-body';
+const svCard = (p, num) => p.page.locator(`${SV} .sv-card[data-num="${num}"]`);
+const svNums = (p) => p.page.locator(`${SV} .sv-card:not([hidden])`).evaluateAll((l) => l.map((c) => Number(c.dataset.num)));
+const svText = (loc) => loc.innerText().then((t) => t.replace(/\s+/g, ' ').trim());
+const svChips = (p) => p.page.locator(`${SV} [data-filter]`).evaluateAll((l) => l.map((b) => [b.dataset.filter, b.innerText.replace(/\s+/g, ' ').trim(), b.getAttribute('aria-pressed')]));
+// Acme (1) sent on 20 Nov.: its e-mails (acme.fr) and its event (« Point avec Acme ») land on its card
+const sentAcme = (docs = structuredClone(DOCS)) => patchApp(docs, 1, { status: 'Applied', applied_on: '2026-11-20' });
+const acmeMail = (id, at, subject, extra = {}) => ({ id, subject, sender: 'rh@acme.fr', senderName: 'Service RH', receivedDateTime: at, summary: 'Bonjour.', webLink: `https://outlook.office365.com/owa/?ItemID=${id}`, ...extra });
+const ACME_MAILS = [
+  acmeMail('acme-a', '2026-11-24T08:00:00Z', 'Accusé de réception'),
+  acmeMail('acme-c', '2026-11-26T09:12:00Z', 'Invitation à un échange'),
+  acmeMail('acme-b', '2026-11-25T15:00:00Z', 'Votre candidature', { senderName: '', sender: 'talent@acme.fr' }),
+  { moreResults: false },
+];
+
+test('Suivi: one card per sent application (Speculative to Rejected, Hired too), the most recent sending first; company, role, status, « envoyée le … · il y a n jours »', async () => {
+  const docs = sentAcme();
+  addApps(docs, [
+    { num: 10, status: 'Speculative', company: 'Juliet Exemple', applied_on: '2026-11-26' },
+    { num: 12, status: 'Hired', company: 'Kilo Exemple', applied_on: '2026-09-01' },
+    { num: 13, status: 'Discarded', company: 'Lima Exemple', applied_on: '2026-11-01' },
+    { num: 14, status: 'Offer', company: 'Mike Exemple', applied_on: null },
+  ]);
+  const p = await open({ docs });
+  try {
+    await go(p, 'suivi');
+    // by applied_on, newest first; a row without a date after the dated ones; Evaluated (none here), SKIP (8) and Discarded (13) out
+    assert.deepEqual(await svNums(p), [10, 4, 3, 6, 1, 2, 5, 7, 12, 14]);
+    const cobalt = await svText(svCard(p, 3));
+    for (const s of ['Cobalt SAS', 'Engineering Manager', 'Envoyée', 'envoyée le 24 nov. · il y a 3 jours']) assert.ok(cobalt.includes(s), s);
+    assert.match(await svText(svCard(p, 10)), /Spontanée.*envoyée le 26 nov\. · il y a 1 jour/);
+    assert.match(await svText(svCard(p, 7)), /Refusée/);
+    assert.doesNotMatch(await svText(svCard(p, 14)), /envoyée le/); // no date, no line
+    assert.equal(await p.page.locator(`${SV} button`, { hasText: 'Marquer comme traité' }).count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi « Dernières nouvelles »: the 2 latest e-mails of the company, newest first, sender, subject, date and an Outlook link', async () => {
+  const p = await open({ docs: sentAcme(), mcp: { emails: ACME_MAILS } });
+  try {
+    await go(p, 'suivi');
+    const card = svCard(p, 1);
+    await card.locator('.sv-mail').first().waitFor();
+    assert.equal(await card.locator('.sv-news .sv-h').innerText(), 'Dernières nouvelles');
+    const mails = await card.locator('.sv-mail').evaluateAll((l) => l.map((m) => m.innerText.replace(/\s+/g, ' ').trim()));
+    assert.equal(mails.length, 2);
+    assert.match(mails[0], /Service RH.*26 nov\. à 10:12.*Invitation à un échange/);
+    assert.match(mails[1], /talent@acme\.fr.*25 nov\. à 16:00.*Votre candidature/);
+    assert.deepEqual(await card.locator('.sv-mail a').evaluateAll((l) => l.map((a) => [a.getAttribute('href'), a.target, a.rel])), [
+      ['https://outlook.office365.com/owa/?ItemID=acme-c', '_blank', 'noopener noreferrer'],
+      ['https://outlook.office365.com/owa/?ItemID=acme-b', '_blank', 'noopener noreferrer'],
+    ]);
+    // another company's card has no e-mail line, and no empty « Dernières nouvelles »
+    assert.equal(await svCard(p, 3).locator('.sv-news').count(), 0);
+    assert.equal(await p.page.locator(`${SV} [data-handle], ${SV} .bubble`).count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi « Prochaine relance »: a due follow-up shows its date, its text with « Copier » and « J\'ai relancé »; a double click writes one relance request', async () => {
+  const p = await open({ init: clipboardStub });
+  try {
+    await go(p, 'suivi');
+    const bor = svCard(p, 2);
+    assert.match(await svText(bor.locator('.sv-follow')), /Prochaine relance 17 nov\. · en retard/);
+    assert.equal(await bor.locator('.followup-text').evaluate((e) => e.textContent), BOREALIS_TEXT);
+    await bor.locator('[data-copy]').click();
+    await p.page.waitForFunction(() => window.__copied.length === 1);
+    assert.deepEqual(await p.page.evaluate(() => window.__copied), [BOREALIS_TEXT]);
+    // Echo Systems is due without a text: the button, no copy; Cobalt is not due yet: its date only
+    assert.equal(await svCard(p, 5).locator('[data-relance]').count(), 1);
+    assert.equal(await svCard(p, 5).locator('[data-copy]').count(), 0);
+    assert.match(await svText(svCard(p, 3).locator('.sv-follow')), /Prochaine relance 1 déc\. · à venir/);
+    assert.equal(await svCard(p, 3).locator('[data-relance], [data-copy]').count(), 0);
+    // Gamma Corp (Rejected) has no follow-up line at all
+    assert.equal(await svCard(p, 7).locator('.sv-follow').count(), 0);
+    await bor.locator('[data-relance]').dblclick();
+    await p.page.waitForFunction(() => /Relance enregistrée/.test(document.querySelector('#screen-suivi .sv-card[data-num="2"] .sv-follow')?.textContent || ''));
+    await p.page.waitForTimeout(150);
+    const asked = (await requests(p)).filter((r) => r.type === 'relance');
+    assert.deepEqual(asked.map((r) => [r.ref, r.state]), [[2, 'pending']]);
+    assert.equal(await svCard(p, 2).locator('[data-relance]').count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi « J\'ai relancé »: a request that cannot be written enables the button again and says why', async () => {
+  const p = await open();
+  try {
+    await go(p, 'suivi');
+    await p.page.evaluate(() => { CapData.requestRelance = () => Promise.reject(new Error('Base de données indisponible')); });
+    const bor = svCard(p, 2);
+    await bor.locator('[data-relance]').click();
+    await bor.locator('.sv-follow .req-err').waitFor();
+    assert.equal((await bor.locator('.sv-follow .req-err').innerText()).trim(), 'Base de données indisponible');
+    assert.equal(await bor.locator('[data-relance]').isEnabled(), true);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi filters: En attente, Entretien, Refus with their counts, each hidden when empty; a filter shows only its cards', async () => {
+  const p = await open();
+  try {
+    await go(p, 'suivi');
+    // fixture: Applied 2, 3, 4 and Responded 5 wait; Interview 6; Rejected 7
+    assert.deepEqual(await svChips(p), [['tout', 'Toutes 6', 'true'], ['attente', 'En attente 4', 'false'], ['entretien', 'Entretien 1', 'false'], ['refus', 'Refus 1', 'false']]);
+    await p.page.locator(`${SV} [data-filter=refus]`).click();
+    assert.deepEqual(await svNums(p), [7]);
+    assert.equal(await p.page.locator(`${SV} [data-filter=refus]`).getAttribute('aria-pressed'), 'true');
+    await p.page.locator(`${SV} [data-filter=attente]`).click();
+    assert.deepEqual(await svNums(p), [4, 3, 2, 5]);
+    await p.page.locator(`${SV} [data-filter=tout]`).click();
+    assert.equal((await svNums(p)).length, 6);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  // no Rejected row: no Refus filter; nothing but waiting rows: no filter at all (it would show the same list)
+  const q = await open({ docs: patchApp(structuredClone(DOCS), 7, { status: 'Applied' }) });
+  try {
+    await go(q, 'suivi');
+    assert.deepEqual((await svChips(q)).map((c) => c[0]), ['tout', 'attente', 'entretien']);
+  } finally { await q.close(); }
+  const docs = structuredClone(DOCS);
+  for (const n of [6, 7]) patchApp(docs, n, { status: 'Applied' });
+  const r = await open({ docs });
+  try {
+    await go(r, 'suivi');
+    assert.equal(await r.page.locator(`${SV} [data-filter]`).count(), 0);
+    assert.equal((await svNums(r)).length, 6);
+  } finally { await r.close(); }
+});
+
+test('Suivi filters from Accueil: the Refus figure opens Suivi on Refus; Envoyées and Réponses on every card; the request is read once', async () => {
+  const p = await open();
+  try {
+    await go(p, 'accueil');
+    await p.page.locator('#figures [data-fig=refus]').click();
+    await p.page.waitForFunction(() => location.hash === '#suivi' && document.querySelector('#screen-suivi .sv-card'));
+    await p.page.waitForFunction(() => document.querySelector('#screen-suivi [data-filter=refus]')?.getAttribute('aria-pressed') === 'true');
+    assert.deepEqual(await svNums(p), [7]);
+    assert.equal(await p.page.evaluate(() => 'suiviFilter' in CapUI.intent), false);
+    for (const fig of ['reponses', 'envoyees']) {
+      await go(p, 'accueil');
+      await p.page.locator(`#figures [data-fig=${fig}]`).click();
+      await p.page.waitForFunction(() => location.hash === '#suivi' && !('suiviFilter' in CapUI.intent)); // read once by Suivi's render
+      assert.equal(await p.page.locator(`${SV} [data-filter=tout]`).getAttribute('aria-pressed'), 'true', fig);
+      assert.equal((await svNums(p)).length, 6, fig);
+    }
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi with Outlook failing: the cards show, without « Dernières nouvelles » and without an error inside a card; the page says why once', async () => {
+  for (const [mcp, outlook, reason] of [
+    [{ mode: 'error', code: 'needs_reauth' }, 'error', /Reconnectez Microsoft 365/],
+    [{ mode: 'null' }, 'unavailable', /Outlook n'est pas accessible depuis cet appareil/],
+  ]) {
+    const p = await open({ docs: sentAcme(), mcp: { ...mcp, emails: ACME_MAILS } });
+    try {
+      await p.page.evaluate(() => { location.hash = 'suivi'; });
+      await p.page.waitForFunction((o) => document.querySelector('#screen-suivi .screen-body')?.dataset.outlook === o, outlook);
+      await p.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      assert.equal((await svNums(p)).length, 7);
+      assert.equal(await p.page.locator(`${SV} .sv-news, ${SV} .sv-mail`).count(), 0);
+      for (const t of await p.page.locator(`${SV} .sv-card`).allInnerTexts()) assert.doesNotMatch(t, /Outlook|Reconnectez|accessible/);
+      assert.equal(await p.page.locator(`${SV} [data-outlook-note]`).count(), 1);
+      assert.match(await p.page.locator(`${SV} [data-outlook-note]`).innerText(), reason);
+      assert.equal(await svCard(p, 1).locator('.sv-int').count(), 0); // the calendar fails too: no interview line
+      assert.deepEqual(p.errors, []);
+    } finally { await p.close(); }
+  }
+});
+
+test('Suivi: the recruiter (the dossier\'s contact) and the next interview from Outlook; each line absent when empty', async () => {
+  const p = await open({ docs: sentAcme() });
+  try {
+    await go(p, 'suivi');
+    await svCard(p, 6).locator('.sv-int').waitFor();
+    assert.equal(await svText(svCard(p, 1).locator('.sv-rec')), 'Recruteur Alex Exemple · Talent Acquisition');
+    assert.equal(await svText(svCard(p, 6).locator('.sv-int')), 'Entretien lundi 30 novembre · 14:00');
+    assert.equal(await svText(svCard(p, 1).locator('.sv-int')), 'Entretien vendredi 27 novembre · 16:30'); // 15:30 UTC, shown in Paris time
+    // the contact links follow the sheet's LinkedIn rule: the card shows text only
+    assert.equal(await svCard(p, 1).locator('.sv-rec a').count(), 0);
+    assert.equal(await svCard(p, 3).locator('.sv-rec, .sv-int').count(), 0);
+    // order inside a card: head, recruiter, news, follow-up, interview
+    const order = await svCard(p, 1).evaluate((c) => [...c.querySelectorAll('.sv-head, .sv-rec, .sv-news, .sv-follow, .sv-int')].map((e) => ['sv-head', 'sv-rec', 'sv-news', 'sv-follow', 'sv-int'].find((k) => e.classList.contains(k))));
+    assert.deepEqual(order, ['sv-head', 'sv-rec', 'sv-news', 'sv-int']);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi: a pending status proposal sits in its card; Confirmer writes the status then handled, and it leaves the card and Accueil; Ignorer only marks it', async () => {
+  const docs = withProposals([
+    proposal(P_COBALT, 3, 'Cobalt SAS', 'Applied', 'Interview', { from: 'rh@cobalt.example', date: '2026-11-24T09:00:00Z', subject: 'Invitation à un entretien', excerpt: 'Seriez-vous disponible mardi ?' }),
+    proposal(P_ECHO, 5, 'Echo Systems', 'Responded', 'Rejected'),
+  ]);
+  const p = await open({ docs, mcp: { emails: [{ moreResults: false }] } });
+  try {
+    await go(p, 'suivi');
+    const cobalt = svCard(p, 3);
+    const t = await svText(cobalt.locator('.sv-news'));
+    for (const s of ['Dernières nouvelles', 'Envoyée', 'Entretien', 'rh@cobalt.example', 'Invitation à un entretien', 'Seriez-vous disponible mardi ?']) assert.ok(t.includes(s), s);
+    assert.equal(await cobalt.locator(`[data-proposal="${P_COBALT}"] [data-confirm]`).count(), 1);
+    await cobalt.locator('[data-confirm]').click();
+    await p.page.waitForFunction((id) => window.__fake.db.docs[`handled/${id}`]?.message_id === id, P_COBALT);
+    const asked = (await requests(p)).filter((r) => r.ref === 3);
+    assert.deepEqual(asked.map((r) => [r.type, r.from_status, r.to_status]), [['status', 'Applied', 'Interview']]);
+    await p.page.waitForFunction((id) => !document.querySelector(`#screen-suivi [data-proposal="${id}"]`), P_COBALT);
+    assert.equal(await svCard(p, 3).locator('.sv-news').count(), 0); // nothing else to tell: the block goes
+    await svCard(p, 5).locator('[data-ignore]').click();
+    await p.page.waitForFunction((id) => window.__fake.db.docs[`handled/${id}`]?.message_id === id, P_ECHO);
+    assert.equal((await requests(p)).filter((r) => r.ref === 5).length, 0);
+    await go(p, 'accueil');
+    assert.equal(await p.page.locator('#to-confirm').count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi: a tap on a card (or its head) opens the sheet; the e-mail link and the card\'s buttons do not', async () => {
+  const p = await open({ docs: sentAcme(), init: clipboardStub });
+  try {
+    await go(p, 'suivi');
+    await svCard(p, 3).locator('.sv-sent').click();
+    await p.page.locator('#app-detail').waitFor();
+    assert.match(await p.page.locator('.dlg-title').innerText(), /Cobalt SAS/);
+    assert.equal(await p.page.evaluate(() => CapApp.currentRoute()), 'suivi');
+    await p.page.keyboard.press('Escape');
+    await p.page.locator('#app-detail').waitFor({ state: 'detached' });
+    await svCard(p, 2).locator('.sv-head').focus();
+    await p.page.keyboard.press('Enter');
+    await p.page.locator('#app-detail').waitFor();
+    assert.match(await p.page.locator('.dlg-title').innerText(), /Borealis/);
+    await p.page.keyboard.press('Escape');
+    await p.page.locator('#app-detail').waitFor({ state: 'detached' });
+    await svCard(p, 2).locator('[data-copy]').click();
+    await svCard(p, 1).locator('.sv-mail a').first().evaluate((a) => a.addEventListener('click', (e) => e.preventDefault()));
+    await svCard(p, 1).locator('.sv-mail a').first().click();
+    await p.page.waitForTimeout(100);
+    assert.equal(await p.page.locator('#app-detail').count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi: hostile e-mail, contact and event values render as text; a javascript: or http: link is never a link', async () => {
+  const emails = [
+    acmeMail('h-1', '2026-11-26T09:12:00Z', `${HOSTILE} candidature`, { senderName: HOSTILE, webLink: 'javascript:alert(5)' }),
+    acmeMail('h-2" data-x="1', '2026-11-26T08:00:00Z', 'Entretien', { webLink: 'http://outlook.office365.com/owa/?ItemID=h-2' }),
+    { moreResults: false },
+  ];
+  const events = [{ id: 'e-h', subject: `Entretien Acme ${HOSTILE}`, start: { dateTime: '2026-11-30T11:00:00', timeZone: HOSTILE }, end: null, location: { displayName: HOSTILE }, webLink: 'javascript:alert(9)' }];
+  const docs = sentAcme();
+  patchApp(docs, 1, { dossier: { ...dossierOf(1), contact: { name: HOSTILE, title: HOSTILE, profile_url: 'javascript:alert(1)' } } });
+  const p = await open({ docs, mcp: { emails, events } });
+  try {
+    await go(p, 'suivi');
+    const card = svCard(p, 1);
+    await card.locator('.sv-mail').nth(1).waitFor();
+    assert.equal(await p.page.locator(`${SV} img, ${SV} script, ${SV} [data-x]`).count(), 0);
+    assert.equal(await card.locator('a').count(), 0);
+    const t = await card.innerText();
+    assert.ok(t.split(HOSTILE).length >= 5, t);
+    await p.page.waitForTimeout(100);
+    assert.deepEqual(p.dialogs, []);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi with nothing sent: the tab is hidden and the palette does not offer Suivi', async () => {
+  const docs = structuredClone(DOCS);
+  for (const n of [2, 3, 4, 5, 6, 7]) patchApp(docs, n, { status: 'Evaluated', applied_on: null });
+  const p = await open({ docs });
+  try {
+    await go(p, 'accueil');
+    assert.equal(await p.page.locator('#nav [data-route=suivi]').isVisible(), false);
+    await p.page.keyboard.press('Control+K');
+    await p.page.locator('#palette').waitFor();
+    const opts = () => p.page.locator('#pal-list [role=option]').evaluateAll((l) => l.map((e) => e.textContent.replace(/\s+/g, ' ').trim()));
+    assert.deepEqual((await opts()).map((t) => t.replace(/ Page$/, '')), ['Accueil', 'Offres']);
+    await p.page.locator('#pal-input').fill('suivi');
+    assert.equal((await opts()).filter((o) => /^Suivi/.test(o)).length, 0);
+    await p.page.keyboard.press('Escape');
+    // one sent (a pending « J'ai envoyé » counts): the tab and the palette entry come back
+    await p.page.evaluate(() => CapData.requestStatus(3, 'Applied'));
+    await p.page.waitForFunction(() => !document.querySelector('#nav [data-route=suivi]').closest('li').hidden);
+    await p.page.keyboard.press('Control+K');
+    await p.page.locator('#palette').waitFor();
+    assert.deepEqual((await opts()).map((t) => t.replace(/ Page$/, '')), ['Accueil', 'Offres', 'Suivi']);
+    await p.page.keyboard.press('Escape');
+    await go(p, 'suivi');
+    assert.deepEqual(await svNums(p), [3]);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('#suivi with nothing sent shows Accueil and the address becomes #accueil (no history entry, no hashchange); with one sent it stays', async () => {
+  const docs = structuredClone(DOCS);
+  for (const n of [2, 3, 4, 5, 6, 7]) patchApp(docs, n, { status: 'Evaluated', applied_on: null });
+  const p = await open({ docs });
+  try {
+    await go(p, 'accueil');
+    await p.page.evaluate(() => { window.__hc = 0; addEventListener('hashchange', () => { window.__hc++; }); });
+    for (const hash of ['suivi', 'messages']) {
+      const before = await p.page.evaluate(() => history.length);
+      await p.page.evaluate((h) => { location.hash = h; }, hash);
+      await p.page.waitForFunction(() => location.hash === '#accueil');
+      await p.page.waitForTimeout(50);
+      assert.equal(await p.page.evaluate(() => CapApp.currentRoute()), 'accueil', hash);
+      assert.equal(await p.page.locator('#screen-accueil').isVisible(), true, hash);
+      assert.equal(await p.page.locator('#screen-suivi').isVisible(), false, hash);
+      assert.equal(await p.page.evaluate(() => history.length), before + 1, hash); // the typed entry only: the redirect adds none
+    }
+    assert.equal(await p.page.evaluate(() => window.__hc), 2); // one per typed hash: the redirect fires none
+    // CapApp.show('suivi') lands on Accueil too
+    await p.page.evaluate(() => CapApp.show('suivi'));
+    await p.page.waitForFunction(() => location.hash === '#accueil');
+    assert.equal(await p.page.locator('#screen-suivi').isVisible(), false);
+    // once an application is sent, #suivi works again
+    await p.page.evaluate(() => CapData.requestStatus(3, 'Applied'));
+    await p.page.waitForFunction(() => !document.querySelector('#nav [data-route=suivi]').closest('li').hidden);
+    await go(p, 'suivi');
+    assert.equal(await p.page.evaluate(() => location.hash), '#suivi');
+    assert.deepEqual(await svNums(p), [3]);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  // a deep link to #suivi with nothing sent opens on Accueil; one sent application keeps it on Suivi
+  for (const [d, hash, screen] of [[docs, '#accueil', 'accueil'], [sentAcme(structuredClone(docs)), '#suivi', 'suivi']]) {
+    const q = await open({ docs: d, hash: 'suivi' });
+    try {
+      await q.page.waitForFunction((s) => document.querySelector(`#screen-${s} .screen-body`)?.dataset.view === s && !document.querySelector(`#screen-${s}`).hidden, screen);
+      await q.page.waitForTimeout(100);
+      assert.equal(await q.page.evaluate(() => location.hash), hash);
+      assert.equal(await q.page.locator(`#screen-${screen}`).isVisible(), true, screen);
+      assert.equal(await q.page.locator(`#screen-${screen === 'suivi' ? 'accueil' : 'suivi'}`).isVisible(), false, screen);
+      assert.deepEqual(q.errors, []);
+    } finally { await q.close(); }
+  }
+});
+
+test('#suivi while the data is still loading: no redirect until the data says nothing is sent', async () => {
+  const docs = structuredClone(DOCS);
+  for (const n of [2, 3, 4, 5, 6, 7]) patchApp(docs, n, { status: 'Evaluated', applied_on: null });
+  const p = await open({ docs, hash: 'suivi', manualStart: true });
+  try {
+    await p.page.waitForTimeout(100);
+    assert.equal(await p.page.evaluate(() => location.hash), '#suivi');
+    assert.equal(await p.page.evaluate(() => CapApp.currentRoute()), 'suivi');
+    await p.page.evaluate(() => CapApp.connect());
+    await p.page.waitForFunction(() => location.hash === '#accueil');
+    assert.equal(await p.page.evaluate(() => CapApp.currentRoute()), 'accueil');
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });

@@ -1,15 +1,15 @@
 /*
  * CapPalette: the ⌘K / Ctrl+K search. Local only: it reads the snapshot already in memory (CapApp.state()),
- * never the db or the network. Companies, roles, offers and the three screens; accent- and case-insensitive.
+ * never the db or the network. Companies, roles, offers and the screens whose tab is shown; accent- and case-insensitive.
  * ARIA combobox (the field) + listbox (the results) with aria-activedescendant; ↑ ↓ Entrée Échap; Tab stays inside;
  * the focus goes back where it was on close. Every name comes from the db: markup only through CapUI.esc.
  */
 (() => {
   'use strict';
   const SCREENS = [
-    ['accueil', 'À faire', 'M3 11.5 12 4l9 7.5M5.5 10v9.5h13V10'],
+    ['accueil', 'Accueil', 'M3 11.5 12 4l9 7.5M5.5 10v9.5h13V10'],
     ['offres', 'Offres', null, 'target'],
-    ['messages', 'Messages', null, 'chat'],
+    ['suivi', 'Suivi', 'M4 18l5-6 4 3 7-9M15 6h5v5'],
   ];
   const KIND = { screen: 'Page', app: 'Candidature', offer: 'Offre' };
   const MAX = 12;
@@ -29,7 +29,9 @@
 
   // Everything the palette can find, in display order for an equal score.
   function corpus() {
-    const out = SCREENS.map(([route, label, path, ico]) => ({ kind: 'screen', route, label, sub: '', path, icon: ico }));
+    // only the tabs the navigation shows (Suivi is hidden while nothing is sent)
+    const shown = (route) => !globalThis.CapApp || typeof CapApp.tabShown !== 'function' || CapApp.tabShown(route);
+    const out = SCREENS.filter(([route]) => shown(route)).map(([route, label, path, ico]) => ({ kind: 'screen', route, label, sub: '', path, icon: ico }));
     const st = globalThis.CapApp && CapApp.state();
     const snap = st && st.snapshot;
     if (!snap) return out;

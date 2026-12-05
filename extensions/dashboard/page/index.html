@@ -4,14 +4,9 @@
 <meta charset="utf-8">
 <title>Cap</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Manrope:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
-<div class="backdrop" aria-hidden="true"></div>
-
 <div id="stage">
 <nav id="nav" aria-label="Navigation principale">
   <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">Cap</span></div>
@@ -19,20 +14,21 @@
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg><span>Rechercher</span><kbd class="kbd" data-shortcut>Ctrl K</kbd></button>
   <ul class="nav-list">
     <li><a class="nav-item" href="#accueil" data-route="accueil">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5M5.5 10v9.5h13V10"/></svg><span>À faire</span></a></li>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7.5" height="9" rx="2"/><rect x="13.5" y="3" width="7.5" height="5.5" rx="2"/><rect x="3" y="15" width="7.5" height="6" rx="2"/><rect x="13.5" y="11.5" width="7.5" height="9.5" rx="2"/></svg><span>Accueil</span></a></li>
     <li><a class="nav-item" href="#offres" data-route="offres">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r=".6"/></svg><span>Offres</span></a></li>
-    <li><a class="nav-item" href="#messages" data-route="messages">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H11l-4.5 3.5V16A2.5 2.5 0 0 1 4 13.5z"/></svg><span>Messages</span></a></li>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>Offres</span></a></li>
+    <li hidden><a class="nav-item" href="#suivi" data-route="suivi">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18l5-6 4 3 7-9"/><path d="M15 6h5v5"/></svg><span>Suivi</span></a></li>
   </ul>
 </nav>
 
 <main id="main">
   <button type="button" id="search-btn" class="icon-btn search-fab" aria-label="Rechercher" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K">
     <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg></button>
-  <section id="screen-accueil" data-screen="accueil" aria-labelledby="h-accueil" hidden><h1 id="h-accueil">À faire</h1><div class="screen-body"></div></section>
+  <section id="matin" class="matin" aria-labelledby="h-matin" hidden></section>
+  <section id="screen-accueil" data-screen="accueil" aria-labelledby="h-accueil" hidden><h1 id="h-accueil">Accueil</h1><div class="screen-body"></div></section>
   <section id="screen-offres" data-screen="offres" aria-labelledby="h-offres" hidden><h1 id="h-offres">Offres</h1><div class="screen-body"></div></section>
-  <section id="screen-messages" data-screen="messages" aria-labelledby="h-messages" hidden><h1 id="h-messages">Messages</h1><div class="screen-body"></div></section>
+  <section id="screen-suivi" data-screen="suivi" aria-labelledby="h-suivi" hidden><h1 id="h-suivi">Suivi</h1><div class="screen-body"></div></section>
 </main>
 </div>
 
@@ -44,7 +40,8 @@
 <script src="js/screens/offres.js"></script>
 <script src="js/screens/fiche.js"></script>
 <script src="js/outlook.js"></script>
-<script src="js/screens/messages.js"></script>
+<script src="js/screens/suivi.js"></script>
+<script src="js/screens/matin.js"></script>
 <script src="js/palette.js"></script>
 <script src="js/app.js"></script>
 </body>

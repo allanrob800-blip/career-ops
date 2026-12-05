@@ -82,3 +82,16 @@ test('aging: a bad --today exits 1', () => {
   const root = build();
   try { assert.equal(run(root, ['--today', 'demain']).code, 1); } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('aging: a row whose effective verdict is ecarte or a_verifier is not cited; a candidate garde brings it back', () => {
+  const root = build();
+  try {
+    const tri = (verdict, par) => ({ tri: { verdict, par_candidat: par ? { verdict: par, at: '2026-12-02T08:00:00Z' } : null } });
+    writeFileSync(join(root, 'data', 'cap-offres.json'), JSON.stringify({ schema: 1, items: {
+      1: tri('ecarte', null), 2: tri('a_verifier', null), 7: tri('ecarte', 'garde'),
+    } }));
+    const { out } = run(root);
+    assert.deepEqual(out.ready_over_3_days.map((r) => r.num), [7]);
+    assert.deepEqual(out.postings_over_21_days.map((r) => r.num), [7]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

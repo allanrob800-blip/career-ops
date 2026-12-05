@@ -1,5 +1,5 @@
-// Live, read-only Outlook (the e-mails and the next interview on the Suivi cards, « à traiter » and the interviews on
-// Accueil) against the fake `mcp`.
+// Live, read-only Outlook (the e-mails and the next interview on the Suivi cards, the interviews on Accueil) against the
+// fake `mcp`.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, launchBrowser, openPage } from './harness.mjs';
@@ -309,13 +309,16 @@ test('approval refused: the button stays, one call per click, nothing rendered',
   } finally { await p.close(); }
 });
 
-// « Marquer comme traité » left with Messages; the handled/ store is still read (Accueil's « à traiter »), never written here.
-test('handled messages: a message handled before the page opened is not « à traiter »; Suivi shows e-mails whatever their state and writes nothing', async () => {
+// « Marquer comme traité » left with Messages: the handled/ store is still read (CapOutlook's handled flag, the morning
+// screen), never written from Suivi; Accueil has no « à traiter » count any more.
+test('handled messages: a message handled before the page opened reads as handled; Suivi shows e-mails whatever their state and writes nothing', async () => {
   const docs = { ...DOCS, 'handled/AAMk-acme-1': { message_id: 'AAMk-acme-1', at: '2026-11-26T10:00:00Z' } };
   const p = await open({ docs });
   try {
     await go(p, 'accueil');
-    await p.page.waitForFunction(() => document.querySelector('[data-count=messages]')?.textContent.trim() === '1');
+    await p.page.waitForFunction(() => CapOutlook.getState().messages.length === 2);
+    assert.deepEqual(await p.page.evaluate(() => CapOutlook.getState().messages.map((m) => [m.id, m.handled])), [['AAMk-acme-1', true], ['AAMk-inconnu-1', false]]);
+    assert.equal(await p.page.locator('#to-handle, [data-count=messages]').count(), 0);
     await go(p, 'suivi');
     assert.deepEqual(await acmeMails(p), ['Suite à notre échange']);
     await acme(p).locator('.sv-head').click(); // opens the sheet: nothing is marked

@@ -22,7 +22,7 @@ export function haversineKm(a, b) {
   return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h)));
 }
 
-/** Lowercase, no accents, no "(35)" code, no Cedex token, no trailing arrondissement, single spaces; hyphens kept. */
+/** Lowercase, no accents, no "(99)" code, no Cedex token, no trailing arrondissement, single spaces; hyphens kept. */
 export function normCommune(name) {
   if (typeof name !== 'string') return '';
   return name

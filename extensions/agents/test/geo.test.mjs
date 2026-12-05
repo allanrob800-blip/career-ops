@@ -13,16 +13,16 @@ function withRoot(fn) {
   return Promise.resolve(fn(root)).finally(() => rmSync(root, { recursive: true, force: true }));
 }
 const cachePath = (root) => join(root, 'data', 'geocache.json');
-const feature = (score, lon = -1.55, lat = 47.2) => ({ features: [{ properties: { score, label: 'Saint-Éxemple' }, geometry: { coordinates: [lon, lat] } }] });
+const feature = (score, lon = -0.5, lat = 47.55) => ({ features: [{ properties: { score, label: 'Saint-Éxemple' }, geometry: { coordinates: [lon, lat] } }] });
 
 test('haversineKm: Villeville-like distance', () => {
-  const d = haversineKm({ lat: 48, lon: -1.7 }, { lat: 47.2, lon: -1.55 });
-  assert.ok(d > 89 && d < 90, String(d));
+  const d = haversineKm({ lat: 47.5, lon: -0.5 }, { lat: 48.445, lon: -0.5 });
+  assert.ok(d > 104.5 && d < 105.5, String(d));
   assert.equal(haversineKm({ lat: 1, lon: 1 }, { lat: 1, lon: 1 }), 0);
 });
 
 test('normCommune', () => {
-  assert.equal(normCommune('  Saint-Éxemple (35) '), 'saint-exemple');
+  assert.equal(normCommune('  Saint-Éxemple (99) '), 'saint-exemple');
   assert.equal(normCommune('Ville-Exemple 2e'), 'ville-exemple');
   assert.equal(normCommune('Villeville 1er'), 'villeville');
   assert.equal(normCommune('Villeville Cedex 03'), 'villeville');
@@ -37,12 +37,12 @@ test('geocodeCommune: api then cache, coordinates [lon, lat] inverted', () => wi
   const fetchJson = async (u) => { calls++; url = u; return feature(0.9); };
   const r1 = await geocodeCommune('Saint-Éxemple', { root, fetchJson });
   assert.equal(r1.source, 'api');
-  assert.deepEqual(r1.coords, { lat: 47.2, lon: -1.55, label: 'Saint-Éxemple' });
+  assert.deepEqual(r1.coords, { lat: 47.55, lon: -0.5, label: 'Saint-Éxemple' });
   assert.equal(url, 'https://data.geopf.fr/geocodage/search?q=Saint-%C3%89xemple&index=address&type=municipality&limit=1');
   const file = JSON.parse(readFileSync(cachePath(root), 'utf8'));
   assert.equal(file.schema, 1);
-  assert.equal(file.items['commune:saint-exemple'].lat, 47.2);
-  const r2 = await geocodeCommune('saint-exemple (35)', { root, fetchJson });
+  assert.equal(file.items['commune:saint-exemple'].lat, 47.55);
+  const r2 = await geocodeCommune('saint-exemple (99)', { root, fetchJson });
   assert.equal(r2.source, 'cache');
   assert.deepEqual(r2.coords, r1.coords);
   assert.equal(calls, 1);

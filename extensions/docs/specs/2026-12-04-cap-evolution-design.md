@@ -81,7 +81,7 @@ Une offre est **gardée** si les deux conditions sont vraies :
 - **famille** : le poste appartient à l'une des familles de postes listées dans le profil du candidat ;
 - **lieu** : le lieu de travail est à moins du rayon du profil autour de la ville de référence, **ou** le poste est un poste de terrain dont le secteur couvre la région acceptée par le profil.
 
-Elle est **écartée** si l'une des deux est clairement fausse, avec une raison courte (« Hors zone : Nantes, 105 km », « Autre métier : support technique »). Elle est **à vérifier** si une condition ne peut pas être tranchée (lieu inconnu, poste hybride entre deux familles, terrain sans secteur clair), avec la question en une ligne.
+Elle est **écartée** si l'une des deux est clairement fausse, avec une raison courte (« Hors zone : Ville-Lointaine, 105 km », « Autre métier : support technique »). Elle est **à vérifier** si une condition ne peut pas être tranchée (lieu inconnu, poste hybride entre deux familles, terrain sans secteur clair), avec la question en une ligne.
 
 La note ne cache jamais une offre : elle ne sert qu'à ordonner.
 
@@ -95,7 +95,7 @@ cap_tri:
     - nom: "Famille A"
       intitules: ["Intitulé 1", "Intitulé 2"]
   autres_metiers_exemples: ["support", "travaux"]
-  reference: { ville: "Villeville", lat: 48.0, lon: -1.0 }
+  reference: { ville: "Villeville", lat: 47.5, lon: -0.5 }
   rayon_km: 30
   terrain: { region: "Région X", accepte: true }
 ```

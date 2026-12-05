@@ -122,7 +122,7 @@ Le fichier existant gagne `last_run: { "at": ISO, "echecs": [{ "etape": "…", "
 **Interfaces :**
 - Produces :
   - `haversineKm(a: {lat, lon}, b: {lat, lon}) -> number`
-  - `normCommune(name: string) -> string` : minuscules, sans accents, espaces réduits, sans code entre parenthèses (`"Saint-Exemple (35)"` → `"saint-exemple"`), et sans préfixe « cedex » ou numéro d'arrondissement.
+  - `normCommune(name: string) -> string` : minuscules, sans accents, espaces réduits, sans code entre parenthèses (`"Saint-Exemple (99)"` → `"saint-exemple"`), et sans préfixe « cedex » ou numéro d'arrondissement.
   - `async geocodeCommune(name, { root, fetchJson, offline = false }) -> { coords: {lat, lon, label} | null, source: 'cache' | 'api' | 'erreur' | 'introuvable' }`
     - Cache `data/geocache.json` `{schema: 1, items: {"commune:<norm>": {lat, lon, label, at}}}`, lu puis écrit atomiquement ; seul un succès est mis en cache.
     - URL : `https://data.geopf.fr/geocodage/search?q=<encodeURIComponent(name)>&index=address&type=municipality&limit=1`. Résultat accepté si `features[0].properties.score >= 0.6` ; coordonnées = `geometry.coordinates` `[lon, lat]`.
@@ -131,8 +131,8 @@ Le fichier existant gagne `last_run: { "at": ISO, "echecs": [{ "etape": "…", "
   - CLI `node extensions/agents/geo.mjs commune "<nom>"` → JSON du résultat.
 
 - [ ] **Step 1 : tests** (aucun accès réseau : `fetchJson` simulé)
-  - `haversineKm({lat: 48, lon: -1.7}, {lat: 47.2, lon: -1.55})` entre 89 et 90.
-  - `normCommune("  Saint-Éxemple (35) ")` → `"saint-exemple"`.
+  - `haversineKm({lat: 47.5, lon: -0.5}, {lat: 48.445, lon: -0.5})` entre 104,5 et 105,5.
+  - `normCommune("  Saint-Éxemple (99) ")` → `"saint-exemple"`.
   - Score 0.9 → `source: 'api'`, coordonnées inversées correctement, cache écrit ; second appel → `source: 'cache'` sans appel.
   - Score 0.4 ou `features: []` → `source: 'introuvable'`, rien en cache.
   - `fetchJson` qui lève → `source: 'erreur'`, rien en cache.

@@ -345,8 +345,10 @@ test('Accueil figures: À décider opens Offres on « À décider »; Réponses 
     assert.equal(await p.page.locator('.fchip[data-chip=decider]').getAttribute('aria-pressed'), 'true'); // not the default « Prêtes »
     await go(p, 'accueil');
     await p.page.locator('#figures [data-fig=reponses]').click();
-    await p.page.waitForFunction(() => location.hash === '#suivi');
-    assert.equal(await p.page.evaluate(() => CapUI.intent.suiviFilter), 'reponses');
+    // Suivi's render reads the request once and deletes it: wait for that end state, never the transient value.
+    await p.page.waitForFunction(() => location.hash === '#suivi' && !('suiviFilter' in CapUI.intent)
+      && document.querySelector('#screen-suivi .screen-body')?.dataset.view === 'suivi');
+    assert.equal(await p.page.locator('#screen-suivi [data-filter=tout]').getAttribute('aria-pressed'), 'true');
     await go(p, 'accueil');
     await p.page.locator('#top-offers [data-open="11"]').click();
     await p.page.locator('#app-detail').waitFor();

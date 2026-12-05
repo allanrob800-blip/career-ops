@@ -199,7 +199,7 @@
       const sub = [e.company, e.location].filter((v) => typeof v === 'string' && v).map(esc).join(' · ');
       return `<li class="todo-item" data-interview><span class="todo-ico">${CapUI.ICON.users}</span>
         <div class="todo-link todo-static"><span><strong>${esc(e.subject || 'Entretien')}</strong></span>
-          <span class="todo-sub">${esc(CapUI.fmtLong(day))} · <span class="nowrap">${esc(time)}</span>${e.zone ? ` ${esc(e.zone)}` : ''}</span>${sub ? `<span class="todo-sub">${sub}</span>` : ''}</div>
+          <span class="todo-sub">${esc(CapUI.fmtLong(day))} · <span class="nowrap">${esc(time)}</span></span>${sub ? `<span class="todo-sub">${sub}</span>` : ''}</div>
         ${href ? `<a class="btn btn-soft" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${CapUI.ICON.link}<span>Ouvrir dans Outlook</span></a>` : ''}</li>`;
     }).join('');
     return section('interviews', 'Entretiens à venir', rows);

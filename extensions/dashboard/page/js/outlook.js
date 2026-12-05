@@ -110,7 +110,9 @@
     const p = partsIn(tz, ms);
     return Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute, +p.second) - Math.floor(ms / 1000) * 1000;
   }
-  // -> {dateTime, timeZone, ms, day 'YYYY-MM-DD', time 'HH:MM'|null, zone label|null} or null when unreadable.
+  // -> {dateTime, timeZone, ms, day 'YYYY-MM-DD', time 'HH:MM'|null} or null when unreadable. A value with a time is
+  // shown in Paris time (day and time are the Paris wall clock of the instant), whatever its zone; a date alone keeps
+  // its day as written.
   function when(v) {
     const dateTime = typeof v === 'string' ? v : isObj(v) ? (typeof v.dateTime === 'string' ? v.dateTime : typeof v.date === 'string' ? v.date : null) : null;
     const timeZone = isObj(v) && typeof v.timeZone === 'string' && v.timeZone.trim() ? v.timeZone.trim().slice(0, 40) : null;
@@ -118,19 +120,18 @@
     if (!m) return null;
     const wall = Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
     if (Number.isNaN(wall) || +m[2] < 1 || +m[2] > 12 || +m[3] < 1 || +m[3] > 31 || +(m[4] || 0) > 23 || +(m[5] || 0) > 59) return null;
-    const hasTime = m[4] != null;
-    if (m[7]) { // an explicit offset is an instant: shown in Paris time
+    let ms;
+    if (m[7]) { // an explicit offset is an instant
       const o = /^z$/i.test(m[7]) ? 0 : (m[7][0] === '-' ? -1 : 1) * (+m[7].slice(1, 3) * 60 + +m[7].slice(-2)) * 60000;
-      const ms = wall - o;
-      const p = partsIn(PARIS, ms);
-      return { dateTime, timeZone, ms, day: `${p.year}-${p.month}-${p.day}`, time: hasTime ? `${p.hour}:${p.minute}` : null, zone: null };
+      ms = wall - o;
+    } else {
+      const zoneUsed = ianaZone(timeZone) || PARIS; // no usable zone: read as the candidate's own time
+      ms = wall - offsetAt(zoneUsed, wall);
+      ms = wall - offsetAt(zoneUsed, ms); // second pass settles daylight-saving edges
     }
-    const tz = ianaZone(timeZone);
-    const zoneUsed = tz || PARIS; // no usable zone: read as the candidate's own time
-    let ms = wall - offsetAt(zoneUsed, wall);
-    ms = wall - offsetAt(zoneUsed, ms); // second pass settles daylight-saving edges
-    const sameAsParis = !timeZone || (tz && offsetAt(tz, ms) === offsetAt(PARIS, ms));
-    return { dateTime, timeZone, ms, day: `${m[1]}-${m[2]}-${m[3]}`, time: hasTime ? `${m[4]}:${m[5]}` : null, zone: sameAsParis ? null : timeZone };
+    if (m[4] == null) return { dateTime, timeZone, ms, day: `${m[1]}-${m[2]}-${m[3]}`, time: null };
+    const p = partsIn(PARIS, ms);
+    return { dateTime, timeZone, ms, day: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}` };
   }
 
   // ---- state ----
@@ -291,7 +292,7 @@
         subject, start: { dateTime: start.dateTime, timeZone: start.timeZone }, end: end ? { dateTime: end.dateTime, timeZone: end.timeZone } : null,
         location: text(place, 300) || null, company: CapMatch.matchCompany(fields, companies),
         webLink: typeof o.webLink === 'string' && o.webLink.length <= 2048 ? o.webLink : null,
-        startMs: start.ms, day: start.day, time: o.isAllDay === true ? null : start.time, endTime: end && o.isAllDay !== true ? end.time : null, zone: start.zone,
+        startMs: start.ms, day: start.day, time: o.isAllDay === true ? null : start.time, endTime: end && o.isAllDay !== true ? end.time : null,
       });
     }
     return out.sort((a, b) => a.startMs - b.startMs);

@@ -15,6 +15,7 @@
   }
 
   function render() {
+    leaveClosedSuivi();
     const route = currentRoute();
     const morningOpen = morning.phase === 'open';
     $$('[data-screen]').forEach((el) => { el.hidden = morningOpen || el.dataset.screen !== route; });
@@ -190,13 +191,23 @@
     leaveMorning('accueil');
   });
 
-  // The Suivi tab: hidden while no application has been sent (CapUI.inSuivi, the set Suivi lists; its route stays
-  // valid). The palette offers only the tabs shown.
+  // The Suivi tab: hidden while no application has been sent (CapUI.inSuivi, the set Suivi lists; its route then shows
+  // Accueil, below). The palette offers only the tabs shown.
+  const anySent = (s) => !!(globalThis.CapUI && s && s.snapshot && Array.isArray(s.snapshot.apps) && s.snapshot.apps.some((a) => CapUI.inSuivi(a)));
   function syncTabs(s) {
     const link = $('#nav [data-route="suivi"]');
     if (!link) return;
-    const apps = s.snapshot && Array.isArray(s.snapshot.apps) ? s.snapshot.apps : [];
-    link.closest('li').hidden = !(globalThis.CapUI && apps.some((a) => CapUI.inSuivi(a)));
+    link.closest('li').hidden = !anySent(s);
+  }
+  // #suivi (typed, bookmarked, the legacy #messages, CapApp.show, leaving the morning screen) shows Accueil once the
+  // data has loaded with nothing sent: the address becomes #accueil in place (no history entry, no hashchange). It
+  // reads the current state, so #suivi works again as soon as an application is sent. A page opened on #suivi is a
+  // deep link: the morning screen is not decided for it. true when it redirected.
+  function leaveClosedSuivi() {
+    if (currentRoute() !== 'suivi' || !dataState || dataState.status === 'loading' || anySent(dataState)) return false;
+    history.replaceState(null, '', '#accueil');
+    if (morning.phase === 'wait') morning.phase = 'done';
+    return true;
   }
 
   function onState(s) {
@@ -204,6 +215,7 @@
     settle(s.prefs);
     applyPrefs(prefs());
     syncTabs(s);
+    if (leaveClosedSuivi()) render();
     decideMorning(s);
     if (s.status === 'unavailable' || (s.status !== 'loading' && s.prefs_loaded && s.visit_loaded)) finishBoot();
     try { syncOutlook(s); } catch (e) { console.error('Cap: Outlook sync failed', e); }

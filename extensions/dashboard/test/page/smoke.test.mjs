@@ -21,10 +21,10 @@ for (const [label, device] of [['iphone', 'iPhone 15 Pro Max'], ['desktop', { wi
   });
 }
 
-test('routing: hash selects one of the three tabs, aria-current set (Suivi routes even while its tab is hidden)', async () => {
+test('routing: hash selects a tab, aria-current set (#suivi shows Accueil while nothing is sent)', async () => {
   const p = await openPage(browser, { url: server.url, device: { width: 1440, height: 900 } });
   try {
-    for (const name of SCREENS) {
+    for (const name of SCREENS.filter((n) => n !== 'suivi')) {
       await p.page.evaluate((n) => { location.hash = n; }, name);
       await p.page.waitForFunction((n) => !document.getElementById(`screen-${n}`).hidden, name);
       const visible = await p.page.evaluate(() => [...document.querySelectorAll('[data-screen]')].filter((e) => !e.hidden).map((e) => e.dataset.screen));
@@ -32,18 +32,24 @@ test('routing: hash selects one of the three tabs, aria-current set (Suivi route
       assert.equal(await p.page.locator('#nav [aria-current="page"]').getAttribute('href'), `#${name}`);
     }
     assert.deepEqual(await p.page.evaluate(() => CapApp.ROUTES), SCREENS);
-    // an empty base has sent nothing: the Suivi tab is hidden
+    // an empty base has sent nothing: the Suivi tab is hidden, and #suivi shows Accueil at #accueil
     assert.deepEqual((await p.page.locator('#nav .nav-item:visible').allInnerTexts()).map((s) => s.trim()), ['Accueil', 'Offres']);
+    await p.page.evaluate(() => { location.hash = 'suivi'; });
+    await p.page.waitForFunction(() => location.hash === '#accueil' && !document.getElementById('screen-accueil').hidden);
+    assert.equal(await p.page.locator('#nav [aria-current="page"]').getAttribute('href'), '#accueil');
+    assert.equal(await p.page.evaluate(() => document.getElementById('screen-suivi').hidden), true);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
 
-test('legacy hashes: #candidatures leads to offres, #messages to suivi; #planning, #analytique, #reglages and unknown ones to accueil; no error', async () => {
+test('legacy hashes: #candidatures leads to offres, #messages to suivi (Accueil while nothing is sent); #planning, #analytique, #reglages and unknown ones to accueil; no error', async () => {
   const p = await openPage(browser, { url: server.url, device: { width: 1440, height: 900 } });
   try {
-    for (const [hash, want] of [['candidatures', 'offres'], ['messages', 'suivi'], ['planning', 'accueil'], ['analytique', 'accueil'], ['reglages', 'accueil'], ['nimportequoi', 'accueil']]) {
-      await p.page.evaluate((h) => { location.hash = h === 'messages' ? 'offres' : 'suivi'; }, hash);
-      await p.page.waitForFunction((h) => !document.getElementById(h === 'messages' ? 'screen-offres' : 'screen-suivi').hidden, hash);
+    // an empty base has sent nothing: #messages, like #suivi, shows Accueil
+    for (const [hash, want] of [['candidatures', 'offres'], ['messages', 'accueil'], ['planning', 'accueil'], ['analytique', 'accueil'], ['reglages', 'accueil'], ['nimportequoi', 'accueil']]) {
+      const from = want === 'offres' ? 'accueil' : 'offres';
+      await p.page.evaluate((h) => { location.hash = h; }, from);
+      await p.page.waitForFunction((f) => !document.getElementById(`screen-${f}`).hidden, from);
       await p.page.evaluate((h) => { location.hash = h; }, hash);
       await p.page.waitForFunction((n) => !document.getElementById(`screen-${n}`).hidden, want);
       const visible = await p.page.evaluate(() => [...document.querySelectorAll('[data-screen]')].filter((e) => !e.hidden).map((e) => e.dataset.screen));
@@ -53,7 +59,7 @@ test('legacy hashes: #candidatures leads to offres, #messages to suivi; #plannin
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
   // a page opened straight on an old link
-  for (const [hash, want] of [['candidatures', 'offres'], ['messages', 'suivi'], ['reglages', 'accueil']]) {
+  for (const [hash, want] of [['candidatures', 'offres'], ['messages', 'accueil'], ['reglages', 'accueil']]) {
     const q = await openPage(browser, { url: server.url, hash, device: { width: 1440, height: 900 } });
     try {
       await q.page.waitForFunction((n) => !document.getElementById(`screen-${n}`).hidden, want);

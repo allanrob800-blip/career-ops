@@ -890,16 +890,20 @@ test('Application sheet: status request -> pending doc + pending badge in the sh
   } finally { await p.close(); }
 });
 
-test('empty database: every screen shows its French empty state, no console error', async () => {
+test('empty database: every screen shows its French empty state (#suivi, nothing sent, shows Accueil\'s), no console error', async () => {
   const p = await open({ docs: {} });
   try {
-    const expect = { accueil: /synchronisation/, offres: /Aucune offre/, suivi: /synchronisation/ };
-    for (const s of ALL) {
+    const expect = { accueil: /synchronisation/, offres: /Aucune offre/ };
+    for (const s of SCREENS) {
       await go(p, s, 'gate-empty');
       const e = p.page.locator(`${body(s)} .empty`);
       assert.ok(await e.isVisible(), s);
       assert.match(await e.innerText(), expect[s]);
     }
+    await p.page.evaluate(() => { location.hash = 'suivi'; });
+    await p.page.waitForFunction(() => location.hash === '#accueil' && !document.getElementById('screen-accueil').hidden);
+    assert.ok(await p.page.locator(`${body('accueil')} .empty`).isVisible());
+    assert.equal(await p.page.locator('#screen-suivi').isVisible(), false);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
@@ -3007,7 +3011,7 @@ test('morning screen: replies (a new status proposal) and set-aside offers of th
   } finally { await p.close(); }
 });
 
-test('tabs: Accueil, Offres, Suivi; #messages leads to Suivi, #candidatures to Offres; Suivi hidden while nothing is sent', async () => {
+test('tabs: Accueil, Offres, Suivi; #messages leads to Suivi, #candidatures to Offres; Suivi hidden while nothing is sent, and #suivi then shows Accueil', async () => {
   const p = await open();
   try {
     await go(p, 'accueil');
@@ -3032,7 +3036,8 @@ test('tabs: Accueil, Offres, Suivi; #messages leads to Suivi, #candidatures to O
     await go(q, 'accueil');
     assert.deepEqual((await q.page.locator('#nav .nav-item:visible').allInnerTexts()).map((s) => s.trim()), ['Accueil', 'Offres']);
     await q.page.evaluate(() => { location.hash = 'suivi'; });
-    await q.page.waitForFunction(() => !document.getElementById('screen-suivi').hidden);
+    await q.page.waitForFunction(() => location.hash === '#accueil' && !document.getElementById('screen-accueil').hidden);
+    assert.equal(await q.page.evaluate(() => document.getElementById('screen-suivi').hidden), true);
     assert.deepEqual(q.errors, []);
   } finally { await q.close(); }
 });
@@ -3302,7 +3307,7 @@ test('Suivi: the recruiter (the dossier\'s contact) and the next interview from 
     await svCard(p, 6).locator('.sv-int').waitFor();
     assert.equal(await svText(svCard(p, 1).locator('.sv-rec')), 'Recruteur Alex Exemple · Talent Acquisition');
     assert.equal(await svText(svCard(p, 6).locator('.sv-int')), 'Entretien lundi 30 novembre · 14:00');
-    assert.equal(await svText(svCard(p, 1).locator('.sv-int')), 'Entretien vendredi 27 novembre · 15:30 UTC');
+    assert.equal(await svText(svCard(p, 1).locator('.sv-int')), 'Entretien vendredi 27 novembre · 16:30'); // 15:30 UTC, shown in Paris time
     // the contact links follow the sheet's LinkedIn rule: the card shows text only
     assert.equal(await svCard(p, 1).locator('.sv-rec a').count(), 0);
     assert.equal(await svCard(p, 3).locator('.sv-rec, .sv-int').count(), 0);
@@ -3412,6 +3417,65 @@ test('Suivi with nothing sent: the tab is hidden and the palette does not offer 
     await p.page.keyboard.press('Escape');
     await go(p, 'suivi');
     assert.deepEqual(await svNums(p), [3]);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('#suivi with nothing sent shows Accueil and the address becomes #accueil (no history entry, no hashchange); with one sent it stays', async () => {
+  const docs = structuredClone(DOCS);
+  for (const n of [2, 3, 4, 5, 6, 7]) patchApp(docs, n, { status: 'Evaluated', applied_on: null });
+  const p = await open({ docs });
+  try {
+    await go(p, 'accueil');
+    await p.page.evaluate(() => { window.__hc = 0; addEventListener('hashchange', () => { window.__hc++; }); });
+    for (const hash of ['suivi', 'messages']) {
+      const before = await p.page.evaluate(() => history.length);
+      await p.page.evaluate((h) => { location.hash = h; }, hash);
+      await p.page.waitForFunction(() => location.hash === '#accueil');
+      await p.page.waitForTimeout(50);
+      assert.equal(await p.page.evaluate(() => CapApp.currentRoute()), 'accueil', hash);
+      assert.equal(await p.page.locator('#screen-accueil').isVisible(), true, hash);
+      assert.equal(await p.page.locator('#screen-suivi').isVisible(), false, hash);
+      assert.equal(await p.page.evaluate(() => history.length), before + 1, hash); // the typed entry only: the redirect adds none
+    }
+    assert.equal(await p.page.evaluate(() => window.__hc), 2); // one per typed hash: the redirect fires none
+    // CapApp.show('suivi') lands on Accueil too
+    await p.page.evaluate(() => CapApp.show('suivi'));
+    await p.page.waitForFunction(() => location.hash === '#accueil');
+    assert.equal(await p.page.locator('#screen-suivi').isVisible(), false);
+    // once an application is sent, #suivi works again
+    await p.page.evaluate(() => CapData.requestStatus(3, 'Applied'));
+    await p.page.waitForFunction(() => !document.querySelector('#nav [data-route=suivi]').closest('li').hidden);
+    await go(p, 'suivi');
+    assert.equal(await p.page.evaluate(() => location.hash), '#suivi');
+    assert.deepEqual(await svNums(p), [3]);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  // a deep link to #suivi with nothing sent opens on Accueil; one sent application keeps it on Suivi
+  for (const [d, hash, screen] of [[docs, '#accueil', 'accueil'], [sentAcme(structuredClone(docs)), '#suivi', 'suivi']]) {
+    const q = await open({ docs: d, hash: 'suivi' });
+    try {
+      await q.page.waitForFunction((s) => document.querySelector(`#screen-${s} .screen-body`)?.dataset.view === s && !document.querySelector(`#screen-${s}`).hidden, screen);
+      await q.page.waitForTimeout(100);
+      assert.equal(await q.page.evaluate(() => location.hash), hash);
+      assert.equal(await q.page.locator(`#screen-${screen}`).isVisible(), true, screen);
+      assert.equal(await q.page.locator(`#screen-${screen === 'suivi' ? 'accueil' : 'suivi'}`).isVisible(), false, screen);
+      assert.deepEqual(q.errors, []);
+    } finally { await q.close(); }
+  }
+});
+
+test('#suivi while the data is still loading: no redirect until the data says nothing is sent', async () => {
+  const docs = structuredClone(DOCS);
+  for (const n of [2, 3, 4, 5, 6, 7]) patchApp(docs, n, { status: 'Evaluated', applied_on: null });
+  const p = await open({ docs, hash: 'suivi', manualStart: true });
+  try {
+    await p.page.waitForTimeout(100);
+    assert.equal(await p.page.evaluate(() => location.hash), '#suivi');
+    assert.equal(await p.page.evaluate(() => CapApp.currentRoute()), 'suivi');
+    await p.page.evaluate(() => CapApp.connect());
+    await p.page.waitForFunction(() => location.hash === '#accueil');
+    assert.equal(await p.page.evaluate(() => CapApp.currentRoute()), 'accueil');
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });

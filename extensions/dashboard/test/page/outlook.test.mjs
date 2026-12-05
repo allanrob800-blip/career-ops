@@ -62,7 +62,7 @@ for (const shape of ['array', 'blocks']) {
   });
 }
 
-test('hostile subject, sender, zone and links render as text: no element, no link, no dialog', async () => {
+test('hostile subject, sender and links render as text, a hostile zone is never printed: no element, no link, no dialog', async () => {
   const emails = [
     { id: 'x-1', subject: '<script>alert(1)</script> candidature', sender: '"><img src=x onerror=alert(2)>@acme.fr', senderName: '<img src=x onerror=alert(3)>', receivedDateTime: '2026-11-26T09:12:00Z', summary: '<b onmouseover=alert(4)>entretien</b>', webLink: 'javascript:alert(5)' },
     { id: 'x-3" data-x="1', subject: 'Recrutement', sender: 'rh@acme.fr', senderName: 'RH', receivedDateTime: '2026-11-26T10:00:00Z', summary: 'ok', webLink: 'https://outlook.office365.com/owa/?a="><img src=x>' },
@@ -80,7 +80,8 @@ test('hostile subject, sender, zone and links render as text: no element, no lin
     // the two latest (an undated one comes last, so x-2 is not shown)
     assert.deepEqual(await acmeMails(p), ['Recrutement', '<script>alert(1)</script> candidature']);
     assert.ok(await m.locator('text=<img src=x onerror=alert(3)>').first().isVisible());
-    assert.match(await m.locator('.sv-int').innerText(), /<img src=x onerror=alert\(7\)>/);
+    // an unreadable zone is read as Paris time, and no zone is printed
+    assert.equal((await m.locator('.sv-int').innerText()).replace(/\s+/g, ' ').trim(), 'Entretien vendredi 27 novembre · 11:00');
     assert.equal(await p.page.locator(`${body('suivi')} script, ${body('suivi')} img, ${body('suivi')} b`).count(), 0);
     assert.equal(await p.page.locator('a[href^="javascript"], a[href^="http:"]').count(), 0);
     assert.equal(await m.locator('.sv-mail', { hasText: 'candidature' }).locator('a').count(), 0);
@@ -386,12 +387,13 @@ test('a later snapshot with a new company domain adds one watch and re-registers
   } finally { await p.close(); }
 });
 
-test('empty database: Suivi shows its French empty state and Outlook is not started', async () => {
+test('empty database: #suivi shows Accueil\'s French empty state (nothing sent) and Outlook is not started', async () => {
   const p = await openPage(browser, { url: server.url, now: NOW, fake: { db: { docs: {} }, mcp: { mode: 'ok', emails: EMAILS, events: EVENTS } } });
   try {
     await p.page.evaluate(() => { location.hash = 'suivi'; });
-    await p.page.waitForFunction((sel) => document.querySelector(sel)?.dataset.view === 'gate-empty', body('suivi'));
-    assert.match(await p.page.locator(`${body('suivi')} .empty`).innerText(), /synchronisation/);
+    await p.page.waitForFunction((sel) => document.querySelector(sel)?.dataset.view === 'gate-empty' && location.hash === '#accueil', body('accueil'));
+    assert.match(await p.page.locator(`${body('accueil')} .empty`).innerText(), /synchronisation/);
+    assert.equal(await p.page.locator('#screen-suivi').isVisible(), false);
     assert.deepEqual(await mcpCalls(p), []);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
@@ -434,11 +436,12 @@ test('itemsOf: array, wrapped array and text blocks give the same items; trailer
   } finally { await p.close(); }
 });
 
-test('event times: a {dateTime, timeZone} pair keeps its wall clock and resolves to the right instant', async () => {
+test('event times: a {dateTime, timeZone} pair resolves to the right instant, shown in Paris time with no zone', async () => {
   const p = await open();
   try {
     const r = await p.page.evaluate(() => {
-      const w = (v) => { const x = CapOutlook.when(v); return x && [x.day, x.time, x.zone, new Date(x.ms).toISOString()]; };
+      const w = (v) => { const x = CapOutlook.when(v); return x && [x.day, x.time, new Date(x.ms).toISOString()]; };
+      const keys = (v) => Object.keys(CapOutlook.when(v)).sort();
       return {
         paris: w({ dateTime: '2026-11-30T14:00:00.0000000', timeZone: 'Europe/Paris' }),
         parisSummer: w({ dateTime: '2026-07-01T09:30:00', timeZone: 'Europe/Paris' }),
@@ -451,19 +454,21 @@ test('event times: a {dateTime, timeZone} pair keeps its wall clock and resolves
         noZone: w({ dateTime: '2026-11-30T14:00:00' }),
         dateOnly: w({ date: '2026-12-02' }),
         bad: [w(null), w('demain'), w({ dateTime: '2026-13-40T99:00:00', timeZone: 'UTC' }), w({ dateTime: 42 })],
+        keys: [keys({ dateTime: '2026-11-30T14:00:00', timeZone: 'UTC' }), keys({ date: '2026-12-02' })],
       };
     });
-    assert.deepEqual(r.paris, ['2026-11-30', '14:00', null, '2026-11-30T13:00:00.000Z']);
-    assert.deepEqual(r.parisSummer, ['2026-07-01', '09:30', null, '2026-07-01T07:30:00.000Z']);
-    assert.deepEqual(r.windows, ['2026-11-30', '14:00', null, '2026-11-30T13:00:00.000Z']);
-    assert.deepEqual(r.berlin, ['2026-11-30', '14:00', null, '2026-11-30T13:00:00.000Z']); // same clock as Paris: no label
-    assert.deepEqual(r.utc, ['2026-11-30', '14:00', 'UTC', '2026-11-30T14:00:00.000Z']);
-    assert.deepEqual(r.newYork, ['2026-11-30', '20:00', 'America/New_York', '2026-12-01T01:00:00.000Z']);
-    assert.deepEqual(r.offset, ['2026-12-01', '00:30', null, '2026-11-30T23:30:00.000Z']); // an instant: shown in Paris time
-    assert.deepEqual(r.offset2, ['2026-11-30', '13:00', null, '2026-11-30T12:00:00.000Z']);
-    assert.deepEqual(r.noZone, ['2026-11-30', '14:00', null, '2026-11-30T13:00:00.000Z']);
-    assert.deepEqual(r.dateOnly.slice(0, 3), ['2026-12-02', null, null]);
+    assert.deepEqual(r.paris, ['2026-11-30', '14:00', '2026-11-30T13:00:00.000Z']);
+    assert.deepEqual(r.parisSummer, ['2026-07-01', '09:30', '2026-07-01T07:30:00.000Z']);
+    assert.deepEqual(r.windows, ['2026-11-30', '14:00', '2026-11-30T13:00:00.000Z']);
+    assert.deepEqual(r.berlin, ['2026-11-30', '14:00', '2026-11-30T13:00:00.000Z']);
+    assert.deepEqual(r.utc, ['2026-11-30', '15:00', '2026-11-30T14:00:00.000Z']); // 14:00 UTC is 15:00 in Paris
+    assert.deepEqual(r.newYork, ['2026-12-01', '02:00', '2026-12-01T01:00:00.000Z']); // the Paris day changes: listed on 1 December
+    assert.deepEqual(r.offset, ['2026-12-01', '00:30', '2026-11-30T23:30:00.000Z']);
+    assert.deepEqual(r.offset2, ['2026-11-30', '13:00', '2026-11-30T12:00:00.000Z']);
+    assert.deepEqual(r.noZone, ['2026-11-30', '14:00', '2026-11-30T13:00:00.000Z']);
+    assert.deepEqual(r.dateOnly.slice(0, 2), ['2026-12-02', null]);
     assert.deepEqual(r.bad, [null, null, null, null]);
+    for (const k of r.keys) assert.deepEqual(k, ['dateTime', 'day', 'ms', 'time', 'timeZone']); // no zone label
   } finally { await p.close(); }
 });
 
@@ -488,10 +493,15 @@ test('a sync cut short before any complete generation: every screen says so, Out
     assert.match(await screenText(p, 'accueil'), /Chargement/);
     await p.page.clock.runFor(9000);
     const notice = /Synchronisation incomplète — les données seront rétablies à la prochaine session/;
-    for (const s of ['accueil', 'offres', 'suivi']) {
+    for (const s of ['accueil', 'offres']) {
       await p.page.clock.runFor(100);
       assert.match(await screenText(p, s), notice, s);
     }
+    // no snapshot, so nothing known as sent: #suivi shows Accueil and its notice
+    await p.page.evaluate(() => { location.hash = 'suivi'; });
+    await p.page.clock.runFor(100);
+    assert.equal(await p.page.evaluate(() => location.hash), '#accueil');
+    assert.match(await screenText(p, 'accueil'), notice, 'suivi');
     await p.page.clock.runFor(100);
     assert.equal(await p.page.evaluate(() => CapOutlook.getState().mail.status), 'ok'); // matched through the meta's companies
     assert.deepEqual(await p.page.evaluate(() => CapOutlook.getState().messages.map((m) => [m.id, m.company])), [['AAMk-acme-1', 'Acme'], ['AAMk-inconnu-1', null]]);

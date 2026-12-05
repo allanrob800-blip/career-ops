@@ -81,7 +81,7 @@
           text: f && typeof f.text === 'string' ? CapUI.plainText(f.text) : '',
           due: !!f, done: !!CapData.pendingOf(a.num, 'relance'), busy: sending.has(a.num),
         } : null,
-        interview: ev ? `${CapUI.fmtLong(ev.day)} · ${ev.e.time ? `${ev.e.time}${ev.e.zone ? ` ${ev.e.zone}` : ''}` : 'toute la journée'}` : '',
+        interview: ev ? `${CapUI.fmtLong(ev.day)} · ${ev.e.time || 'toute la journée'}` : '',
         filter: (FILTERS.find(([, , set]) => set.has(st)) || [null])[0],
       };
     });

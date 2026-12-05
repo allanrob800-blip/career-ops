@@ -58,9 +58,10 @@ export async function runTri(root, { nums = [], backfill = false, offline = fals
         if (g.source === 'erreur') out.geocodage_echec = true;
       }
       const d = decide(t, coords, rules);
+      // A verdict keeps its date while it holds, so archive() can age it out of « Écartées » (set-tri resets at).
+      if (t.verdict !== d.verdict || t.raison !== d.raison || !t.at) t.at = now;
       t.verdict = d.verdict;
       t.raison = d.raison;
-      t.at = now;
     }
     const v = effectiveVerdict(item);
     out[v ?? 'sans_tri'].push(row.num);

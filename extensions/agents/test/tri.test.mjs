@@ -177,3 +177,28 @@ test('runTri memoizes a failing geocode per commune and caches nothing', async (
     assert.equal(readFileSync(cache, 'utf8'), before);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('CLI: a second run keeps tri.at when verdict and reason are unchanged; a change moves it', () => {
+  const OLD = '2026-09-01T06:00:00.000Z';
+  const root = setup({ items: {
+    2: { tri: tri({ famille: 'Famille A', commune: 'Ville-Lointaine', terrain_region: 'non', verdict: 'ecarte', raison: 'Hors zone : Ville-Lointaine, 105 km', at: OLD }) },
+    1: { tri: tri({ famille: 'Famille A', commune: 'Bourg-Exemple', terrain_region: 'non' }) },
+  } });
+  try {
+    assert.equal(run(root).code, 0);
+    const first = reg(root);
+    assert.equal(first.items['2'].tri.at, OLD, 'unchanged verdict and reason keep the old date');
+    const at1 = first.items['1'].tri.at;
+    assert.ok(at1, 'a first verdict is dated');
+    assert.equal(run(root).code, 0);
+    const second = reg(root);
+    assert.equal(second.items['2'].tri.at, OLD);
+    assert.equal(second.items['1'].tri.at, at1, 'a second run with nothing changed keeps the first date');
+    second.items['2'].tri.commune = 'Bourg-Exemple';
+    writeFileSync(join(root, 'data', 'cap-offres.json'), JSON.stringify(second));
+    assert.equal(run(root).code, 0);
+    const t = reg(root).items['2'].tri;
+    assert.equal(t.verdict, 'garde');
+    assert.notEqual(t.at, OLD, 'a new verdict restarts the clock');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

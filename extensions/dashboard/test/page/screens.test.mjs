@@ -468,24 +468,25 @@ test('Offres: chips with counts, default chip is Prêtes, then À décider when 
   const p = await open();
   try {
     await go(p, 'offres');
-    assert.deepEqual(await chipTexts(p), ['À décider 0', 'Prêtes 1', 'Envoyées 5', 'Closes 2', 'À évaluer 3']);
+    // Acme (kept, ready dossier not validated) is both « à décider » and « prête »; no « Closes » chip any more
+    assert.deepEqual(await chipTexts(p), ['À décider 1', 'Prêtes 1', 'Envoyées 5', 'À évaluer 3']);
     assert.equal(await chip(p, 'Prêtes').getAttribute('aria-pressed'), 'true');
     assert.deepEqual(await p.page.locator('.offer:visible .offer-co').allInnerTexts(), ['Acme']);
     await chip(p, 'Envoyées').click();
     assert.equal(await p.page.locator('.offer:visible').count(), 5);
     assert.ok(await p.page.locator('.offer:visible', { hasText: 'Foxtrot' }).isVisible()); // Interview, even with a dossier
-    await chip(p, 'Closes').click();
-    assert.equal(await p.page.locator('.offer:visible').count(), 2);
-    assert.ok(await p.page.locator('.offer:visible', { hasText: 'Gamma Corp' }).isVisible()); // Rejected
-    assert.ok(await p.page.locator('.offer:visible', { hasText: 'Hacker' }).isVisible()); // SKIP
+    // Rejected (Gamma Corp) lives in Suivi only; SKIP (the hostile name, « Hacker ») sits in Écartées
+    assert.equal(await p.page.locator('#screen-offres').getByText('Gamma Corp').count(), 0);
+    assert.equal(await p.page.locator('.offers .offer[data-num="8"]').count(), 0);
+    assert.equal(await p.page.locator('#grp-ecartees .grp-row[data-num="8"]').count(), 1);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
-  // no ready dossier: Evaluated rows go to À décider, which becomes the default; an empty À évaluer chip is hidden
+  // no ready dossier: Evaluated rows go to À décider, which becomes the default; an empty chip (Prêtes, À évaluer) is hidden
   const docs = withApps({ 1: { dossier: null } }, []);
   const q = await open({ docs });
   try {
     await go(q, 'offres');
-    assert.deepEqual(await chipTexts(q), ['À décider 1', 'Prêtes 0', 'Envoyées 5', 'Closes 2']);
+    assert.deepEqual(await chipTexts(q), ['À décider 1', 'Envoyées 5']);
     assert.equal(await chip(q, 'À décider').getAttribute('aria-pressed'), 'true');
     assert.deepEqual(await q.page.locator('.offer:visible .offer-co').allInnerTexts(), ['Acme']);
     // a dossier to check or to redo is « Prêtes » too
@@ -616,6 +617,266 @@ test('Offres: CapApp.openApp opens the sheet of a row on another chip', async ()
   } finally { await p.close(); }
 });
 
+// ---- Offres (Task 12): the kept offers by chip, then « À vérifier » and « Écartées », folded ----
+// Base fixture plus: 9 set aside by the sort, 10 and 15 to check, 11 closed (offre fermée), 12 set aside by the
+// candidate, 13 refused by the candidate, 14 Rejected (Suivi only).
+const SORT_AT = '2026-11-26T06:10:00.000Z';
+function sortDocs() {
+  return addApps(structuredClone(DOCS), [
+    { num: 9, status: 'Evaluated', company: 'Juliet Exemple', score: 3.9, tri: { verdict: 'ecarte', raison: 'Hors zone : Ville-Lointaine, 105 km', par_candidat: false, at: SORT_AT } },
+    { num: 10, status: 'Evaluated', company: 'Lima Exemple', score: 3.7, commune: 'Bourg-Exemple', tri: { verdict: 'a_verifier', raison: 'Lieu à situer : Bourg-Exemple', par_candidat: false, at: SORT_AT } },
+    { num: 11, status: 'Discarded', company: 'Mike Exemple', score: 3.2, offre_fermee: true },
+    { num: 12, status: 'Evaluated', company: 'November Exemple', score: 4.1, tri: { verdict: 'ecarte', raison: null, par_candidat: true, at: SORT_AT } },
+    { num: 13, status: 'Discarded', company: 'Oscar Exemple', score: 3.0, offre_fermee: false },
+    { num: 14, status: 'Rejected', company: 'Papa Exemple', score: 3.3 },
+    { num: 15, status: 'Evaluated', company: 'Quebec Exemple', score: 3.5, tri: { verdict: 'a_verifier', raison: 'Poste de terrain : secteur à préciser', par_candidat: false, at: SORT_AT } },
+  ]);
+}
+const grpRow = (p, grp, sel) => p.page.locator(`#grp-${grp} .grp-row${sel}`);
+const allChipNums = async (p) => {
+  const out = new Set();
+  for (const k of await p.page.locator('.fchip').evaluateAll((bs) => bs.map((b) => b.dataset.chip))) {
+    await p.page.locator(`.fchip[data-chip=${k}]`).click();
+    for (const n of await p.page.locator('.offers .offer[data-num]').evaluateAll((l) => l.map((e) => e.dataset.num))) out.add(Number(n));
+  }
+  return [...out].sort((a, b) => a - b);
+};
+
+test('Offres: set-aside, to-check, closed and Rejected rows are not in the list; the two groups start folded, as real disclosure buttons', async () => {
+  const p = await open({ docs: sortDocs() });
+  try {
+    await go(p, 'offres');
+    assert.deepEqual(await allChipNums(p), [1, 2, 3, 4, 5, 6]); // kept and sent rows only
+    assert.equal(await p.page.locator('#screen-offres').getByText('Papa Exemple').count(), 0); // Rejected: Suivi only
+    // no Liste / Carte control in delivery 1
+    assert.equal(await p.page.locator('#screen-offres').getByRole('button', { name: 'Carte', exact: true }).count(), 0);
+    for (const [grp, label] of [['verifier', 'À vérifier (2)'], ['ecartees', 'Écartées (7)']]) {
+      const btn = p.page.locator(`#grp-${grp}-btn`);
+      assert.equal((await btn.innerText()).replace(/\s+/g, ' ').trim(), label);
+      assert.equal(await btn.evaluate((b) => b.tagName), 'BUTTON');
+      assert.equal(await btn.getAttribute('aria-expanded'), 'false');
+      assert.equal(await btn.getAttribute('aria-controls'), `grp-${grp}`);
+      assert.ok(await p.page.locator(`#grp-${grp}`).isHidden());
+      assert.ok((await btn.boundingBox()).height >= 44);
+    }
+    // keyboard: Enter opens, Space closes
+    await p.page.locator('#grp-verifier-btn').focus();
+    await p.page.keyboard.press('Enter');
+    assert.equal(await p.page.locator('#grp-verifier-btn').getAttribute('aria-expanded'), 'true');
+    assert.ok(await p.page.locator('#grp-verifier').isVisible());
+    await p.page.keyboard.press('Space');
+    assert.equal(await p.page.locator('#grp-verifier-btn').getAttribute('aria-expanded'), 'false');
+    assert.ok(await p.page.locator('#grp-verifier').isHidden());
+    // Écartées: reasons on one line (full text in title), Remettre except on closed rows
+    await p.page.locator('#grp-ecartees-btn').click();
+    assert.ok(await p.page.locator('#grp-ecartees').isVisible());
+    const reason = (sel) => grpRow(p, 'ecartees', sel).locator('.grp-why');
+    assert.equal(await reason('[data-num="9"]').innerText(), 'Hors zone : Ville-Lointaine, 105 km');
+    assert.equal(await reason('[data-num="9"]').getAttribute('title'), 'Hors zone : Ville-Lointaine, 105 km');
+    assert.equal(await reason('[data-num="9"]').evaluate((e) => getComputedStyle(e).whiteSpace), 'nowrap');
+    assert.equal(await reason('[data-num="12"]').innerText(), 'Écartée par toi');
+    assert.equal(await reason('[data-num="11"]').innerText(), 'Offre fermée');
+    assert.equal(await reason('[data-num="13"]').innerText(), 'Refusée par toi');
+    assert.equal(await reason('[data-num="8"]').innerText(), 'Refusée par toi'); // SKIP
+    assert.equal(await reason('[data-url="https://jobs.kilo-exemple.test/offre/12"]').innerText(), 'Hors famille : comptabilité');
+    for (const n of [9, 12]) assert.equal(await grpRow(p, 'ecartees', `[data-num="${n}"]`).getByRole('button', { name: 'Remettre' }).count(), 1, `#${n}`);
+    for (const n of [8, 11, 13]) assert.equal(await grpRow(p, 'ecartees', `[data-num="${n}"]`).locator('button.grp-act').count(), 0, `#${n} closed`);
+    assert.equal(await grpRow(p, 'ecartees', '[data-url]').getByRole('button', { name: 'Remettre' }).count(), 2);
+    // the hostile SKIP name stays text
+    assert.equal(await p.page.locator('#screen-offres img').count(), 0);
+    assert.match(await grpRow(p, 'ecartees', '[data-num="8"]').innerText(), /<img src=x onerror=alert\(1\)>/);
+    // a row of an evaluated offer opens its sheet
+    await grpRow(p, 'ecartees', '[data-num="9"]').locator('.row-open').click();
+    await p.page.locator('#app-detail').waitFor();
+    assert.match(await p.page.locator('#app-detail .dlg-title').innerText(), /Juliet Exemple/);
+    await p.page.keyboard.press('Escape');
+    await p.page.waitForTimeout(50);
+    assert.deepEqual(p.dialogs, []);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Offres « À vérifier »: Garder → one remettre request and « Demandé »; Écarter → ecarter; a pending request reads « Demandé » on load', async () => {
+  const p = await open({ docs: sortDocs() });
+  try {
+    await go(p, 'offres');
+    await p.page.locator('#grp-verifier-btn').click();
+    const row10 = grpRow(p, 'verifier', '[data-num="10"]');
+    assert.equal(await row10.locator('.grp-why').innerText(), 'Lieu à situer : Bourg-Exemple');
+    await row10.getByRole('button', { name: 'Garder' }).dblclick();
+    await row10.locator('.grp-done', { hasText: 'Demandé' }).waitFor();
+    assert.equal(await row10.locator('button.grp-act').count(), 0);
+    await p.page.waitForTimeout(100);
+    const sortReqs = async () => (await requests(p)).filter((r) => ['remettre', 'ecarter', 'remettre_url'].includes(r.type)).map((r) => [r.type, r.ref ?? r.url, r.state]);
+    assert.deepEqual(await sortReqs(), [['remettre', 10, 'pending']]);
+    const row15 = grpRow(p, 'verifier', '[data-num="15"]');
+    await row15.getByRole('button', { name: 'Écarter' }).click();
+    await row15.locator('.grp-done', { hasText: 'Demandé' }).waitFor();
+    assert.deepEqual(await sortReqs(), [['remettre', 10, 'pending'], ['ecarter', 15, 'pending']]);
+    // the group stays open after the rebuild the new requests cause
+    assert.equal(await p.page.locator('#grp-verifier-btn').getAttribute('aria-expanded'), 'true');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  const docs = { ...sortDocs(), 'requests/r1': { type: 'remettre', ref: 9, created_at: '2026-11-27T08:00:00.000Z', state: 'pending' },
+    'requests/r2': { type: 'remettre_url', url: 'https://careers.hotel-exemple.test/offres/77', created_at: '2026-11-27T08:00:00.000Z', state: 'pending' } };
+  const q = await open({ docs });
+  try {
+    await go(q, 'offres');
+    await q.page.locator('#grp-ecartees-btn').click();
+    for (const sel of ['[data-num="9"]', '[data-url="https://careers.hotel-exemple.test/offres/77"]']) {
+      assert.equal(await grpRow(q, 'ecartees', sel).locator('.grp-done').innerText(), 'Demandé', sel);
+      assert.equal(await grpRow(q, 'ecartees', sel).locator('button.grp-act').count(), 0, sel);
+    }
+    assert.deepEqual(q.errors, []);
+  } finally { await q.close(); }
+});
+
+test('Offres « Écartées »: Remettre sends remettre for an evaluated offer, remettre_url for one of the triage; then « Demandé »', async () => {
+  const p = await open({ docs: sortDocs() });
+  try {
+    await go(p, 'offres');
+    await p.page.locator('#grp-ecartees-btn').click();
+    const kilo = grpRow(p, 'ecartees', '[data-url="https://jobs.kilo-exemple.test/offre/12"]');
+    assert.match(await kilo.innerText(), /Kilo Exemple/);
+    assert.match(await kilo.innerText(), /Comptable/);
+    await kilo.getByRole('button', { name: 'Remettre' }).click();
+    await kilo.locator('.grp-done', { hasText: 'Demandé' }).waitFor();
+    const row9 = grpRow(p, 'ecartees', '[data-num="9"]');
+    await row9.getByRole('button', { name: 'Remettre' }).click();
+    await row9.locator('.grp-done', { hasText: 'Demandé' }).waitFor();
+    const reqs = (await requests(p)).filter((r) => r.type.startsWith('remettre'));
+    assert.deepEqual(reqs.map((r) => [r.type, r.ref ?? r.url]).sort(), [['remettre', 9], ['remettre_url', 'https://jobs.kilo-exemple.test/offre/12']]);
+    // a later rebuild keeps « Demandé » (the url one included)
+    await p.page.evaluate(() => CapData.requestNote(2, 'une note'));
+    await p.page.waitForTimeout(100);
+    assert.equal(await kilo.locator('.grp-done').innerText(), 'Demandé');
+    assert.equal(await row9.locator('.grp-done').innerText(), 'Demandé');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Offres: a merged card reads « vue sur 2 sites »; same-site sources read « vue 2 fois »; one source, nothing', async () => {
+  const docs = withApps({
+    1: { sources: [{ num: 1, url: 'https://jobs.acme.fr/offres/pm' }, { num: 21, url: 'https://www.emploi-exemple.test/annonce/9' }] },
+    2: { sources: [{ num: 2, url: 'https://jobs.borealis.test/a' }, { num: 22, url: 'https://jobs.borealis.test/b' }] },
+  });
+  const p = await open({ docs });
+  try {
+    await go(p, 'offres');
+    await chip(p, 'Prêtes').click();
+    const meta = await p.page.locator('.offer[data-num="1"] .offer-meta').innerText();
+    assert.match(meta, /vue sur 2 sites/);
+    await chip(p, 'Envoyées').click();
+    assert.match(await p.page.locator('.offer[data-num="2"] .offer-meta').innerText(), /vue 2 fois/);
+    assert.doesNotMatch(await p.page.locator('.offer[data-num="3"] .offer-meta').innerText(), /vue (sur|\d)/);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Offres: no empty chip and no empty group; À décider counts like Accueil; only groups when nothing is kept', async () => {
+  // dashboardDocs: À décider 1, 8, 13 (Accueil says 3); Prêtes 1, 11; Envoyées 2, 4, 5, 6, 10, 12; one to check, one set aside
+  const p = await open({ docs: dashboardDocs() });
+  try {
+    await go(p, 'offres');
+    assert.deepEqual(await chipTexts(p), ['À décider 3', 'Prêtes 2', 'Envoyées 6', 'À évaluer 3']);
+    assert.equal(await p.page.locator('.fchip-n', { hasText: /^0$/ }).count(), 0);
+    assert.equal(await p.page.locator('#grp-verifier-btn').innerText(), 'À vérifier (1)');
+    assert.match(await p.page.locator('#grp-ecartees-btn').innerText(), /^Écartées \(3\)/); // 9 and the two of the triage
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  // nothing to check, nothing set aside, nothing to evaluate: neither group, no « À évaluer »
+  const none = withApps({ 8: { status: 'Applied' } }, []);
+  for (const k of Object.keys(none)) if (k.startsWith('snapshot/ecartees_triage-')) none[k].items = [];
+  const q = await open({ docs: none });
+  try {
+    await go(q, 'offres');
+    assert.deepEqual(await q.page.locator('.fchip').evaluateAll((l) => l.map((b) => b.dataset.chip)), ['decider', 'pretes', 'envoyees']);
+    assert.equal(await q.page.locator('#grp-verifier, #grp-ecartees, #grp-verifier-btn, #grp-ecartees-btn').count(), 0);
+    assert.doesNotMatch(await q.page.locator(body('offres')).innerText(), /À vérifier|Écartées/);
+    assert.deepEqual(q.errors, []);
+  } finally { await q.close(); }
+  // every evaluated row set aside, nothing sent, nothing to evaluate: no chip, no toolbar; the groups only
+  const only = withApps(Object.fromEntries([1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, { status: 'Evaluated', tri: { verdict: 'ecarte', raison: 'Autre métier : support', par_candidat: false, at: SORT_AT } }])), []);
+  const r = await open({ docs: only });
+  try {
+    await go(r, 'offres');
+    assert.equal(await r.page.locator('.fchip, .toolbar, .offers').count(), 0);
+    assert.match(await r.page.locator('#grp-ecartees-btn').innerText(), /^Écartées \(10\)/);
+    assert.equal(await r.page.locator(`${body('offres')} .empty`).count(), 0);
+    assert.deepEqual(r.errors, []);
+  } finally { await r.close(); }
+});
+
+test('Offres: the palette\'s offer query (and Accueil\'s « À vérifier ») opens the group that holds the row', async () => {
+  const p = await open({ docs: sortDocs(), device: { width: 390, height: 844 } });
+  try {
+    await go(p, 'offres');
+    await p.page.evaluate(() => { CapUI.intent.offerQuery = 'Kilo Exemple'; CapApp.show('offres'); });
+    await p.page.waitForFunction(() => document.querySelector('#grp-ecartees-btn')?.getAttribute('aria-expanded') === 'true');
+    const kilo = grpRow(p, 'ecartees', '[data-url="https://jobs.kilo-exemple.test/offre/12"]');
+    assert.ok(await kilo.isVisible());
+    assert.ok(await kilo.evaluate((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }), 'scrolled into view');
+    assert.equal(await p.page.locator('#offer-filter').inputValue(), 'Kilo Exemple');
+    assert.equal(await p.page.evaluate(() => CapUI.intent.offerQuery), undefined);
+    // Accueil's « À vérifier (n) » link
+    await go(p, 'accueil');
+    await p.page.locator('#to-check a').click();
+    await p.page.waitForFunction(() => location.hash === '#offres' && document.querySelector('#grp-verifier-btn')?.getAttribute('aria-expanded') === 'true');
+    assert.ok(await p.page.locator('#grp-verifier').isVisible());
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Sheet « Lieu de travail »: right after the head, commune « ville seulement », an encoded Google Maps link; hostile commune as text; none without a commune', async () => {
+  const hostile = 'Saint-Éloi & <img src=x onerror=alert(1)> "Nord"';
+  const p = await open({ docs: withApps({ 1: { commune: 'Bourg-Exemple' }, 3: { commune: hostile }, 2: { commune: null } }) });
+  try {
+    let dlg = await openSheetRaw(p, 1);
+    assert.deepEqual(await dlg.locator('.detail-main > .fiche-block:not([hidden])').evaluateAll((l) => l.map((b) => b.dataset.block)).then((b) => b.slice(0, 2)), ['head', 'lieu']);
+    const lieu = dlg.locator('[data-block=lieu]');
+    assert.equal(await lieu.locator('summary').innerText(), 'Lieu de travail');
+    assert.equal(await lieu.evaluate((d) => d.open), true);
+    assert.equal(await lieu.locator('.lieu-commune').innerText(), 'Bourg-Exemple');
+    assert.match(await lieu.innerText(), /ville seulement/);
+    assert.doesNotMatch(await lieu.innerText(), /\bkm\b/); // no distance in delivery 1
+    const maps = lieu.getByRole('link', { name: 'Voir dans Google Maps' });
+    assert.equal(await maps.getAttribute('href'), 'https://www.google.com/maps/search/?api=1&query=Bourg-Exemple');
+    assert.equal(await maps.getAttribute('target'), '_blank');
+    assert.match(await maps.getAttribute('rel'), /noopener/);
+    await p.page.keyboard.press('Escape');
+    dlg = await openSheetRaw(p, 3);
+    const l3 = dlg.locator('[data-block=lieu]');
+    assert.equal(await l3.locator('.lieu-commune').innerText(), hostile);
+    assert.equal(await dlg.locator('img').count(), 0);
+    assert.equal(await l3.getByRole('link', { name: 'Voir dans Google Maps' }).getAttribute('href'),
+      `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(hostile)}`);
+    await p.page.keyboard.press('Escape');
+    dlg = await openSheetRaw(p, 2);
+    assert.equal(await dlg.locator('[data-block=lieu]').count(), 0);
+    assert.doesNotMatch(await dlg.innerText(), /Lieu de travail|Google Maps/);
+    await p.page.waitForTimeout(100);
+    assert.deepEqual(p.dialogs, []);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+for (const width of [360, 430]) {
+  test(`Offres groups at ${width}px: no horizontal overflow, every control at least 44px tall, groups open`, async () => {
+    const p = await open({ docs: sortDocs(), device: { width, height: 900 }, reducedMotion: true });
+    try {
+      await go(p, 'offres');
+      await p.page.locator('#grp-verifier-btn').click();
+      await p.page.locator('#grp-ecartees-btn').click();
+      const r = await p.page.evaluate(overflowScan);
+      assert.ok(r.sw <= r.W, `scrollWidth ${r.sw} > ${r.W}`);
+      assert.deepEqual(r.bad, []);
+      assert.deepEqual(await p.page.evaluate(tooSmall, body('offres')), []);
+      assert.equal(await p.page.evaluate(() => document.getAnimations().length), 0);
+      assert.deepEqual(p.errors, []);
+    } finally { await p.close(); }
+  });
+}
+
 test('Application sheet: status request -> pending doc + pending badge in the sheet', async () => {
   const p = await open();
   try {
@@ -716,8 +977,9 @@ const overflowScan = () => {
     const name = `${el.tagName.toLowerCase()}.${[...el.classList].join('.')}#${el.id}`;
     if (r.right > W + 1 || r.left < -1) bad.push(`${name} [${Math.round(r.left)}, ${Math.round(r.right)}]`);
     // content wider than its own box (global min-width:0 lets nowrap children shrink below their text)
-    // (.scroll containers scroll on purpose; visually-hidden boxes, e.g. .sr-only or the phone table header, are 1px wide)
-    else if (!el.closest('.scroll, .sr-only, .backdrop') && !clipped(el) && el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0) bad.push(`${name} content ${el.scrollWidth} > box ${el.clientWidth}`);
+    // (.scroll containers scroll on purpose; visually-hidden boxes, e.g. .sr-only or the phone table header, are 1px wide;
+    // a one-line text cut with an ellipsis, e.g. an Offres reason, is cut on purpose)
+    else if (!el.closest('.scroll, .sr-only, .backdrop') && !clipped(el) && getComputedStyle(el).textOverflow !== 'ellipsis' && el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0) bad.push(`${name} content ${el.scrollWidth} > box ${el.clientWidth}`);
   }
   return { sw: document.documentElement.scrollWidth, W, bad: bad.slice(0, 6) };
 };
@@ -1073,7 +1335,7 @@ test('Sheet: decision (validate, retouche, refusal) then documents (strategy, vi
     await p.page.keyboard.press('Escape');
     dlg = await openSheet(p, 1);
     const sec = dlg.locator('.cv-space');
-    assert.deepEqual(await dlg.locator('[data-block]:not([hidden]) > summary').allInnerTexts(), ['Offre', 'Décision', 'Documents', 'Kit de copier-coller', 'Recruteur', 'Suivi']);
+    assert.deepEqual(await dlg.locator('[data-block]:not([hidden]) > summary').allInnerTexts(), ['Offre', 'Lieu de travail', 'Décision', 'Documents', 'Kit de copier-coller', 'Recruteur', 'Suivi']);
     await sec.locator('[data-dl=cv]').waitFor();
     assert.deepEqual(await p.page.evaluate(sectionOrder), ['valider', 'retouche', 'refuser', 'strategie', 'voir-cv', 'voir-lettre', 'dl-cv', 'dl-lettre', 'copier', 'pourquoi']);
     // the strategy card: title, angle, proof with its source, kept keywords, dropped keywords with the reason, gaps
@@ -1845,15 +2107,15 @@ const withContact = (num, patch = {}, docs = DOCS) => {
 const blockOrder = (p) => p.page.locator('#app-detail [data-block]').evaluateAll((els) => els.map((e) => e.dataset.block));
 const LETTER = 'Bonjour 😀 à tous.\n\nDeuxième paragraphe.\n\nCordialement';
 
-test('Sheet: blocks in the order head, decision, documents, kit, contact, suivi; no decision and no documents without a dossier; no contact block without a contact', async () => {
+test('Sheet: blocks in the order head, lieu, decision, documents, kit, contact, suivi; no decision and no documents without a dossier; no contact block without a contact', async () => {
   const p = await openCv({ docs: withContact(1, {}, withDossier(1)) });
   try {
     await openSheet(p, 1);
-    assert.deepEqual(await blockOrder(p), ['head', 'decision', 'documents', 'kit', 'contact', 'suivi']);
-    assert.ok(await p.page.locator('#app-detail details.fiche-block').count() >= 6);
+    assert.deepEqual(await blockOrder(p), ['head', 'lieu', 'decision', 'documents', 'kit', 'contact', 'suivi']); // fixture communes: 1 and 3
+    assert.ok(await p.page.locator('#app-detail details.fiche-block').count() >= 7);
     await p.page.keyboard.press('Escape');
     await openSheet(p, 3);
-    assert.deepEqual(await blockOrder(p), ['head', 'kit', 'suivi'], 'no contact: no contact block');
+    assert.deepEqual(await blockOrder(p), ['head', 'lieu', 'kit', 'suivi'], 'no contact: no contact block');
     assert.equal(await p.page.locator('#app-detail #validate-btn, #app-detail #form-retouche, #app-detail #refuse-btn, #app-detail .letter-text').count(), 0);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }

@@ -1,7 +1,7 @@
 /*
- * The sheet (« fiche ») of one offer, opened from Offres: collapsible blocks in a fixed order (head, decision, documents,
- * kit, contact, suivi). Head: score and why, salary, age, links. Décision and Documents exist only for an offer with a
- * prepared dossier: « Valider pour envoi », retouche, refusal; the CV and the letter (viewers, downloads, the letter's
+ * The sheet (« fiche ») of one offer, opened from Offres: collapsible blocks in a fixed order (head, lieu, decision,
+ * documents, kit, contact, suivi). Head: score and why, salary, age, links. Lieu: the commune, « ville seulement », a
+ * Google Maps search. Décision and Documents exist only for an offer with a prepared dossier: « Valider pour envoi », retouche, refusal; the CV and the letter (viewers, downloads, the letter's
  * plain text to copy), the message, the « Pourquoi cette entreprise ? » answer. « ← Retour » or Escape leaves a viewer.
  * kit: the fixed fields and the offer's answers to copy by hand (plain text); contact: the recruiter (LinkedIn link only on an exact LinkedIn host),
  * the invitation note and the message to copy, « J'ai contacté »; suivi: status, next follow-up, « J'ai envoyé », « Préparer le dossier »,
@@ -368,12 +368,23 @@
     });
   }
 
-  // The blocks, in order: head, decision, documents, kit, contact, suivi. An offer without a dossier has no decision
-  // and no documents.
+  // ---- Lieu de travail: the commune of the offer (the snapshot has no street address and, in delivery 1, no distance),
+  // « ville seulement », and a Google Maps search on it. No commune, no block.
+  function lieuHtml(a) {
+    const commune = typeof a.commune === 'string' ? a.commune.trim() : '';
+    if (!commune) return '';
+    const { esc } = CapUI;
+    const maps = CapUI.safeHref(`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(commune)}`);
+    return block('lieu', 'Lieu de travail', `<p class="lieu-line"><strong class="lieu-commune">${esc(commune)}</strong><span class="muted small lieu-note">ville seulement</span></p>
+      ${maps ? `<div class="detail-links"><a class="btn btn-soft lieu-maps" href="${esc(maps)}" target="_blank" rel="noopener noreferrer">${CapUI.ICON.link}<span>Voir dans Google Maps</span></a></div>` : ''}`);
+  }
+
+  // The blocks, in order: head, lieu, decision, documents, kit, contact, suivi. An offer without a dossier has no
+  // decision and no documents; one without a commune no lieu.
   function detailHtml(a, snap, state) {
     const d = dossierOf(a);
     return `<div class="detail-main">
-      ${block('head', 'Offre', headHtml(a, snap, d))}
+      ${block('head', 'Offre', headHtml(a, snap, d))}${lieuHtml(a)}
       ${d ? block('decision', 'Décision', decisionHtml(a, d, state)) : ''}
       ${d ? block('documents', 'Documents', documentsHtml(a, d, state)) : ''}
       ${kitHtml(a, snap, d)}${contactHtml(a, a.num)}

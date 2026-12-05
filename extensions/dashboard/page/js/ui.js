@@ -409,10 +409,19 @@
     return `<span class="badge ${cls} dossier-badge">${esc(label)}</span>`;
   }
 
-  const rowParts = { contactOf, cvMark, dossierOf, dossierBadge, pendingFor, pendingHtml, validationOf, expectedOf, cvPages, isObj, txt, parisDay };
+  // The sort (apps[i].tri, the effective verdict: the export already folds in the candidate's choice); null without one.
+  const verdictOf = (a) => (a && isObj(a.tri) && typeof a.tri.verdict === 'string' ? a.tri.verdict : null);
+  // A kept offer: Evaluated (pending requests counted) with the verdict « garde » or none.
+  const isKept = (a, st = expectedOf(a)) => st === 'Evaluated' && (verdictOf(a) === null || verdictOf(a) === 'garde');
+  const isValidated = (a) => { const d = dossierOf(a); return !!(d && validationOf(a.num, d).on); };
+  // « À décider », the same on Accueil (its figure) and Offres (its chip): kept, without a dossier validated for sending.
+  const isADecider = (a) => isKept(a) && !isValidated(a);
+
+  const rowParts = { contactOf, cvMark, dossierOf, dossierBadge, pendingFor, pendingHtml, validationOf, expectedOf, cvPages, isObj, txt, parisDay, verdictOf, isKept, isValidated, isADecider };
 
   // cross-screen requests: { openApp: 3 } for Offres (opens the sheet), { offerQuery: 'Acme' } for Offres, { offerChip:
-  // 'decider' } for Offres (that chip), { suiviFilter: 'envoyees' | 'reponses' | 'refus' } for Suivi (its filter, Task 13)
+  // 'decider' } for Offres (that chip), { offerGroup: 'verifier' } for Offres (that group, unfolded),
+  // { suiviFilter: 'envoyees' | 'reponses' | 'refus' } for Suivi (its filter, Task 13)
   const intent = {};
 
   globalThis.CapUI = {

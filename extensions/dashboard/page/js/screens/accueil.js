@@ -18,7 +18,7 @@
   const BANNER_MARGIN_MIN = 120; // the banner shows from the routine's hour + 2 h
   const DEFAULT_HOUR = '07:00';
   const TOP_N = 3;
-  const { isObj, txt, dossierOf, validationOf, expectedOf, parisDay } = CapUI.rowParts;
+  const { isObj, txt, dossierOf, validationOf, expectedOf, parisDay, verdictOf, isKept, isValidated } = CapUI.rowParts;
   const dismissed = new Set(); // proposals confirmed or ignored here, hidden before the handled/ listener delivers
   const shown = { followTexts: [], proposals: new Map() }; // what the last paint shows, for the click handlers
 
@@ -31,17 +31,14 @@
     ['refus', 'Refus', new Set(['Rejected'])],
     ['offre', 'Offre', new Set(['Offer', 'Hired'])],
   ];
-  // The effective verdict (the export already folds in the candidate's choice); null without a sort.
-  const verdictOf = (a) => (isObj(a.tri) && typeof a.tri.verdict === 'string' ? a.tri.verdict : null);
-  const kept = (a, st) => st === 'Evaluated' && (verdictOf(a) === null || verdictOf(a) === 'garde');
-  const validated = (a) => { const d = dossierOf(a); return !!(d && validationOf(a.num, d).on); };
+  // kept / validated: CapUI.rowParts, shared with Offres (its « À décider » chip counts what this figure counts)
 
   function figures(apps) {
     const f = { decider: 0, envoyees: 0, reponses: 0, refus: 0, verifier: 0, bar: BAR.map(() => 0), top: [] };
     for (const a of apps) {
       if (!isObj(a) || !Number.isInteger(a.num)) continue;
       const st = expectedOf(a);
-      if (kept(a, st)) { f.top.push(a); if (!validated(a)) f.decider++; }
+      if (isKept(a, st)) { f.top.push(a); if (!isValidated(a)) f.decider++; }
       if (st === 'Evaluated' && verdictOf(a) === 'a_verifier') f.verifier++;
       if (SENT.has(st)) f.envoyees++;
       if (REPLIED.has(st)) f.reponses++;
@@ -436,6 +433,7 @@
         else CapUI.intent.suiviFilter = fig.dataset.fig; // 'envoyees' | 'reponses' | 'refus', for Suivi's filters
         return; // the link itself changes the hash
       }
+      if (e.target.closest('#to-check a')) { CapUI.intent.offerGroup = 'verifier'; return; } // Offres unfolds « À vérifier »
       const b = e.target.closest('[data-open]');
       if (!b) return;
       const n = parseInt(b.dataset.open, 10);

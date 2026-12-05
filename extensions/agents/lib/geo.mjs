@@ -1,4 +1,4 @@
-// Distances and commune geocoding for Cap. Only a commune name leaves the machine (API Adresse); successes are cached
+// Distances and commune geocoding for Cap. Only a commune name leaves the machine (Géoplateforme geocoder); successes are cached
 // in {root}/data/geocache.json: { schema: 1, items: { "commune:<norm>": { lat, lon, label, at } } }.
 import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -7,7 +7,7 @@ import { getCareerOpsRoot } from '../../../path-resolver.mjs';
 
 const SCHEMA = 1;
 const MIN_SCORE = 0.6;
-const API = 'https://api-adresse.data.gouv.fr/search/';
+const API = 'https://data.geopf.fr/geocodage/search';
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isCoord = (lat, lon) => Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180;
 
@@ -75,7 +75,7 @@ export async function geocodeCommune(name, { root = getCareerOpsRoot(), fetchJso
   if (offline) return { coords: null, source: 'erreur' };
   let res;
   try {
-    res = await fetchJson(`${API}?q=${encodeURIComponent(name)}&type=municipality&limit=1`);
+    res = await fetchJson(`${API}?q=${encodeURIComponent(name)}&index=address&type=municipality&limit=1`);
   } catch {
     return { coords: null, source: 'erreur' };
   }

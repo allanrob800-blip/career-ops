@@ -25,7 +25,9 @@
 - Écritures de fichiers : atomiques (fichier temporaire puis renommage), comme `routine-state.mjs`.
 - **Rien de vide, rien d'inutile** : un bloc, une puce, un onglet sans donnée n'est pas rendu (pas de « aucune information », pas de zone grise). Seuls restent les messages d'état de la base (chargement, synchronisation incomplète, erreur). Un bouton d'action peut rester sans donnée.
 - La note ne cache jamais une offre évaluée : seuls la famille et le lieu écartent (décision 1 de la spec).
-- Requêtes externes : seulement des noms de communes vers `api-adresse.data.gouv.fr`, par `fetchJson` de `providers/_http.mjs` (proxy du cloud avec `CAREER_OPS_TRUST_PROXY_EGRESS=1`). Jamais un détail du candidat.
+- Requêtes externes : seulement des noms de communes vers `data.geopf.fr`, par `fetchJson` de `providers/_http.mjs` (proxy du cloud avec `CAREER_OPS_TRUST_PROXY_EGRESS=1`). Jamais un détail du candidat.
+
+> Note du 2026-12-05 : `api-adresse.data.gouv.fr` est fermée ; l'hôte est désormais `data.geopf.fr` (voir la tâche 13b).
 - Seuils : rayon et ville de référence lus dans `cap_tri` ; écartées et closes archivées après **30 jours** ; revérification des offres vues depuis plus de **10 jours**, au plus une fois tous les **7 jours** ; heure de routine par défaut **07:00**, bannière **2 h** après.
 - Tout texte venant des fichiers ou de la base passe par `CapUI.esc`, toute URL par `CapUI.safeHref`. Interface en français.
 - Style : police système (`-apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, "Segoe UI", Roboto, sans-serif`), plus aucune police Google ; fond `#f2f2f7`, cartes blanches rayon 16 px, grands titres 34 px graisse 800, barre d'onglets translucide floutée en bas sous 900 px de large et colonne latérale au-dessus, commande segmentée. Accent par défaut `bleu` = `#0062c4` (un choix d'accent déjà enregistré est respecté). Cibles tactiles ≥ 44 px, contraste ≥ 4,5:1. Aucun élément propre à Apple (icônes SF Symbols, captures).
@@ -123,7 +125,7 @@ Le fichier existant gagne `last_run: { "at": ISO, "echecs": [{ "etape": "…", "
   - `normCommune(name: string) -> string` : minuscules, sans accents, espaces réduits, sans code entre parenthèses (`"Saint-Exemple (35)"` → `"saint-exemple"`), et sans préfixe « cedex » ou numéro d'arrondissement.
   - `async geocodeCommune(name, { root, fetchJson, offline = false }) -> { coords: {lat, lon, label} | null, source: 'cache' | 'api' | 'erreur' | 'introuvable' }`
     - Cache `data/geocache.json` `{schema: 1, items: {"commune:<norm>": {lat, lon, label, at}}}`, lu puis écrit atomiquement ; seul un succès est mis en cache.
-    - URL : `https://api-adresse.data.gouv.fr/search/?q=<encodeURIComponent(name)>&type=municipality&limit=1`. Résultat accepté si `features[0].properties.score >= 0.6` ; coordonnées = `geometry.coordinates` `[lon, lat]`.
+    - URL : `https://data.geopf.fr/geocodage/search?q=<encodeURIComponent(name)>&index=address&type=municipality&limit=1`. Résultat accepté si `features[0].properties.score >= 0.6` ; coordonnées = `geometry.coordinates` `[lon, lat]`.
     - `offline: true` ou exception réseau → `source: 'erreur'` (sans appel en mode `offline`).
     - `fetchJson` par défaut : celui de `providers/_http.mjs` ; injectable pour les tests.
   - CLI `node extensions/agents/geo.mjs commune "<nom>"` → JSON du résultat.
@@ -499,7 +501,7 @@ Le fichier existant gagne `last_run: { "at": ISO, "echecs": [{ "etape": "…", "
 
 Pas de code. Ces actions touchent la couche utilisateur, l'environnement et l'artefact.
 
-- [ ] Accès réseau : appeler `get_environment`, puis proposer `update_environment` avec `add_allowed_hosts: ["api-adresse.data.gouv.fr"]` (le candidat approuve). En cas de refus, le noter : le tri mettra les communes non situées dans « À vérifier ».
+- [ ] Accès réseau : appeler `get_environment`, puis proposer `update_environment` avec `add_allowed_hosts: ["data.geopf.fr"]` (le candidat approuve). En cas de refus, le noter : le tri mettra les communes non situées dans « À vérifier ».
 - [ ] `career-data` :
   - ajouter `cap` et `cap_tri` dans `config/profile.yml`, avec les choix déjà donnés par le candidat :
     - familles 1, 2 et 3 avec leurs intitulés ;

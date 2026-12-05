@@ -106,7 +106,9 @@ Les mêmes règles sont recopiées, en prose, dans `modes/_brief.md` du candidat
 
 - **L'Évaluateur** (et l'Éclaireur au triage) lit l'annonce et écrit, pour chaque offre : la famille (`A`, `B`… ou `autre`, avec le métier), la commune du lieu de travail, et `terrain_region` (vrai, faux ou inconnu). C'est un jugement de lecture.
 - **Un script déterministe** (`extensions/dashboard/lib/tri.mjs`) calcule le verdict à partir de ces champs, des coordonnées de la commune et de `cap_tri`. Il est testé sur des données fictives.
-- **Coordonnées des communes** : par l'API Adresse publique (`api-adresse.data.gouv.fr`, recherche de type commune), avec un cache dans la couche utilisateur pour ne jamais redemander une commune connue. Cet hôte n'est pas permis aujourd'hui : l'accès sera demandé au candidat **dès la livraison 1** (et non à la 2 comme annoncé), car la règle des 30 km en a besoin. Sans accès, une offre dont la commune n'est pas déjà en cache va dans « À vérifier ».
+- **Coordonnées des communes** : par le géocodeur public de la Géoplateforme IGN (`data.geopf.fr`, recherche de type commune), avec un cache dans la couche utilisateur pour ne jamais redemander une commune connue. Cet hôte n'est pas permis aujourd'hui : l'accès sera demandé au candidat **dès la livraison 1** (et non à la 2 comme annoncé), car la règle des 30 km en a besoin. Sans accès, une offre dont la commune n'est pas déjà en cache va dans « À vérifier ».
+
+> Note du 2026-12-05 : l'API Adresse (`api-adresse.data.gouv.fr`) est fermée ; le géocodage passe par la Géoplateforme (`https://data.geopf.fr/geocodage/search`, mêmes réponses GeoJSON, 50 appels/IP/seconde).
 
 ### Remettre et écarter à la main
 

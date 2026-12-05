@@ -38,7 +38,7 @@ test('geocodeCommune: api then cache, coordinates [lon, lat] inverted', () => wi
   const r1 = await geocodeCommune('Saint-Éxemple', { root, fetchJson });
   assert.equal(r1.source, 'api');
   assert.deepEqual(r1.coords, { lat: 47.2, lon: -1.55, label: 'Saint-Éxemple' });
-  assert.equal(url, 'https://api-adresse.data.gouv.fr/search/?q=Saint-%C3%89xemple&type=municipality&limit=1');
+  assert.equal(url, 'https://data.geopf.fr/geocodage/search?q=Saint-%C3%89xemple&index=address&type=municipality&limit=1');
   const file = JSON.parse(readFileSync(cachePath(root), 'utf8'));
   assert.equal(file.schema, 1);
   assert.equal(file.items['commune:saint-exemple'].lat, 47.2);
@@ -63,6 +63,12 @@ test('geocodeCommune: network error and offline give erreur, nothing cached', ()
   const o = await geocodeCommune('Villeville', { root, offline: true, fetchJson: async () => { calls++; return feature(0.9); } });
   assert.equal(o.source, 'erreur');
   assert.equal(calls, 0);
+  assert.equal(existsSync(cachePath(root)), false);
+}));
+
+test('geocodeCommune: HTTP 429 is erreur, nothing cached', () => withRoot(async (root) => {
+  const fetchJson = async () => { throw Object.assign(new Error('HTTP 429'), { status: 429, retryAfter: '1' }); };
+  assert.deepEqual(await geocodeCommune('Villeville', { root, fetchJson }), { coords: null, source: 'erreur' });
   assert.equal(existsSync(cachePath(root)), false);
 }));
 

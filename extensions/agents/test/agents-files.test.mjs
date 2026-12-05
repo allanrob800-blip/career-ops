@@ -140,6 +140,7 @@ for (const [name, model] of Object.entries(AGENTS)) {
 test('README: agents table, file contracts, routine, postule, Mac install, update survival', () => {
   const text = readFileSync(README, 'utf8');
   for (const name of Object.keys(AGENTS)) assert.ok(text.includes(`\`${name}\``), `agent ${name} listed`);
+  assert.ok(text.includes('data.geopf.fr') && !text.includes('api-adresse.data.gouv.fr'), 'geocoder host: Géoplateforme');
   for (const heading of ['## Les agents', '## Contrats de fichiers', '## Routine quotidienne', '## « postule »',
     '## Installation sur le Mac', '## Mises à jour de career-ops']) {
     assert.ok(text.includes(heading), `missing section: ${heading}`);

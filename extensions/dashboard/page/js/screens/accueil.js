@@ -91,8 +91,9 @@
     return Number.isFinite(n) && n >= 0 ? n : null;
   }
 
-  // The ready dossiers of applications that are neither sent nor closed, without a retouche asked for (in the snapshot,
-  // or a request still pending): {a, d} pairs, d being the normalised dossier.
+  // The ready dossiers of applications that are neither sent nor closed, nor set aside or to check by the tri (as on
+  // Offres), without a retouche asked for (in the snapshot, or a request still pending): {a, d} pairs, d being the
+  // normalised dossier.
   function readyDossiers(apps, pending) {
     const retouche = new Set((Array.isArray(pending) ? pending : []).filter((p) => p.type === 'retouche' && p.state === 'pending').map((p) => p.ref));
     const out = [];
@@ -100,6 +101,7 @@
       if (!isObj(a) || !Number.isInteger(a.num)) continue;
       const d = dossierOf(a);
       if (!d || d.state !== 'pret' || d.retouche_pending || retouche.has(a.num)) continue;
+      if (verdictOf(a) === 'ecarte' || verdictOf(a) === 'a_verifier') continue;
       const st = expectedOf(a);
       if (CapUI.isoDay(a.applied_on) || CapUI.SENT.has(st) || CapUI.CLOSED.has(st)) continue;
       out.push({ a, d, st, v: validationOf(a.num, d) });

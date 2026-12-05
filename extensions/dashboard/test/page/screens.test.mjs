@@ -1836,6 +1836,22 @@ test('Accueil « À relire »: a dossier with a pending retouche (snapshot or pa
   } finally { await p.close(); }
 });
 
+test('Accueil « À relire » / « À envoyer »: a dossier whose offer is set aside or to check is not listed', async () => {
+  const docs = structuredClone(DOCS);
+  const tri = (verdict, raison) => ({ verdict, raison, par_candidat: false, at: '2026-11-26T06:10:00.000Z' });
+  patchApp(docs, 3, { status: 'Evaluated', applied_on: null, tri: tri('ecarte', 'Hors zone : Ville-Lointaine, 105 km'), dossier: { ...dossierOf(1), prepared_at: '2026-11-18T07:50:00Z' } });
+  patchApp(docs, 6, { status: 'Evaluated', applied_on: null, tri: tri('a_verifier', 'Lieu à situer : Bourg-Exemple'), dossier: { ...dossierOf(1), prepared_at: '2026-11-19T07:50:00Z' } });
+  patchApp(docs, 5, { status: 'Evaluated', applied_on: null, tri: tri('ecarte', 'Autre métier : support'), dossier: { ...dossierOf(1), prepared_at: '2026-11-10T07:50:00Z', validated_at: '2026-11-20T09:00:00Z' } });
+  const p = await open({ docs });
+  try {
+    await go(p, 'accueil');
+    await p.page.locator('#to-review').waitFor();
+    assert.deepEqual(await p.page.locator('#to-review [data-review]').evaluateAll((l) => l.map((r) => r.dataset.review)), ['1']);
+    assert.equal(await p.page.locator('#to-send').count(), 0, 'a validated dossier of a set-aside offer is not to send');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
 // ---- « Valider pour envoi »: the candidate validates a ready dossier; « postule » then fills the form without questions ----
 const VALIDATE_HELP = 'Sur le Mac, « postule » remplira ce formulaire sans question ; vous cliquerez vous-même sur « Envoyer ».';
 const VALIDATED_AT = '2026-11-26T09:15:00Z';

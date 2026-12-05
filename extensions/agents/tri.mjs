@@ -2,14 +2,14 @@
 // Deterministic tri of the Evaluated offers, written to data/cap-offres.json. Never touches the tracker.
 //   node extensions/agents/tri.mjs run [--num N]... [--backfill] [--offline]
 //   → {"garde":[n…],"a_verifier":[n…],"ecarte":[n…],"sans_tri":[n…],"geocodage_echec":bool}   (effective verdicts)
-// Exit 0 ok, 2 missing/invalid cap_tri, 1 bad usage. --backfill dates first_seen_at from the tracker row (12:00 Paris).
+// Exit 0 ok, 2 missing/invalid cap_tri, 3 data/cap-offres.json exists but is unreadable (left untouched), 1 bad usage. --backfill dates first_seen_at from the tracker row (12:00 Paris).
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { getCareerOpsRoot, resolveTrackerPath } from '../../path-resolver.mjs';
 import { resolveColumns, parseTrackerRow } from '../../tracker-parse.mjs';
 import { trackerStatusByNum } from '../../stats.mjs';
 import { isMainModule } from '../../lib/is-main-module.mjs';
-import { readCapOffres, writeCapOffres, itemOf, effectiveVerdict } from './lib/cap-offres.mjs';
+import { readCapOffresForWrite, writeCapOffres, itemOf, effectiveVerdict } from './lib/cap-offres.mjs';
 import { geocodeCommune, normCommune } from './lib/geo.mjs';
 import { readTriRules, decide, isKnownFamille, parisNoonIso } from './lib/tri.mjs';
 
@@ -39,7 +39,8 @@ export async function runTri(root, { nums = [], backfill = false, offline = fals
   const status = trackerStatusByNum(content);
   const rows = lines.map((l) => parseTrackerRow(l, colmap)).filter(Boolean)
     .filter((r) => status.get(r.num) === 'Evaluated' && (nums.length === 0 || nums.includes(r.num)));
-  const reg = readCapOffres(root);
+  let reg;
+  try { reg = readCapOffresForWrite(root); } catch (e) { throw Object.assign(e, { code: 'registry' }); }
   const out = { garde: [], a_verifier: [], ecarte: [], sans_tri: [], geocodage_echec: false };
   const now = new Date().toISOString();
   const geoOpts = { root, offline, ...(fetchJson ? { fetchJson } : {}) };
@@ -79,8 +80,8 @@ if (isMainModule(import.meta.url)) {
   try {
     process.stdout.write(`${JSON.stringify(await runTri(getCareerOpsRoot(), opts))}\n`);
   } catch (e) {
-    if (e.code !== 'rules') throw e;
+    if (e.code !== 'rules' && e.code !== 'registry') throw e;
     process.stdout.write(`${JSON.stringify({ error: e.message })}\n`);
-    process.exit(2);
+    process.exit(e.code === 'rules' ? 2 : 3);
   }
 }

@@ -28,7 +28,7 @@ import { parseFollowups } from '../../followup-cadence.mjs';
 import { sectionKind } from '../../lib/pipeline-sections.mjs';
 import { parseDbLines } from './lib/db-lines.mjs';
 import { readDossiers, writeDossiers, setWhy, addRetouche, setValidated, clearValidated, setContacted, purgeContact, normalizeText } from '../agents/lib/dossiers.mjs';
-import { readCapOffres, writeCapOffres, itemOf, isoOrNull } from '../agents/lib/cap-offres.mjs';
+import { readCapOffresForWrite, writeCapOffres, itemOf, isoOrNull } from '../agents/lib/cap-offres.mjs';
 import { keyOf, scanIndex, pendingKeys } from './lib/cap-view.mjs';
 import { readPrepRequests, writePrepRequests } from '../agents/lib/prep-requests.mjs';
 import { exclusion, loadInput } from '../agents/select-for-prep.mjs';
@@ -308,7 +308,7 @@ function capSession(writeReg = writeCapOffres) {
     apply(data) {
       if (readError) return readError;
       if (!reg) {
-        try { root = getCareerOpsRoot(); reg = readCapOffres(root); } catch (e) {
+        try { root = getCareerOpsRoot(); reg = readCapOffresForWrite(root); } catch (e) {
           readError = short(`cannot read data/cap-offres.json: ${e.message}`);
           return readError;
         }

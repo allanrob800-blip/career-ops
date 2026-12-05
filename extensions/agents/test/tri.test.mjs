@@ -202,3 +202,15 @@ test('CLI: a second run keeps tri.at when verdict and reason are unchanged; a ch
     assert.notEqual(t.at, OLD, 'a new verdict restarts the clock');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('CLI: a damaged registry is never overwritten: exit 3, error, file untouched', () => {
+  const root = setup();
+  const file = join(root, 'data', 'cap-offres.json');
+  writeFileSync(file, '{"schema": 1, "items": {"1": ');
+  try {
+    const r = run(root);
+    assert.equal(r.code, 3);
+    assert.match(r.out.error, /data\/cap-offres\.json/);
+    assert.equal(readFileSync(file, 'utf8'), '{"schema": 1, "items": {"1": ');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

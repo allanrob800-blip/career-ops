@@ -2,6 +2,7 @@
 // première apparition, doublons, revérification). Item:
 //   { first_seen_at, tri: { famille, metier, commune, terrain_region, verdict, raison, at, par_candidat }, doublon_de, verifiee_at }
 // A read never throws: an invalid file gives an empty registry, an invalid item is dropped, an invalid field is null.
+// A writer reads with readCapOffresForWrite, which refuses a file that exists but is not a registry.
 import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
@@ -56,18 +57,37 @@ function readItem(v) {
   };
 }
 
-/** The registry in {root}/data/cap-offres.json; absent, unreadable or invalid gives {schema: 1, items: {}}. */
-export function readCapOffres(root) {
-  const empty = { schema: SCHEMA, items: {} };
-  let doc;
-  try { doc = JSON.parse(readFileSync(capOffresPath(root), 'utf8')); } catch { return empty; }
-  if (!isObj(doc) || doc.schema !== SCHEMA || !isObj(doc.items)) return empty;
+function itemsOf(doc) {
   const items = {};
   for (const [k, v] of Object.entries(doc.items)) {
     if (!/^[1-9]\d*$/.test(k) || !isObj(v)) continue;
     items[k] = readItem(v);
   }
   return { schema: SCHEMA, items };
+}
+const isRegistry = (doc) => isObj(doc) && doc.schema === SCHEMA && isObj(doc.items);
+
+/** The registry in {root}/data/cap-offres.json; absent, unreadable or invalid gives {schema: 1, items: {}}. */
+export function readCapOffres(root) {
+  let doc;
+  try { doc = JSON.parse(readFileSync(capOffresPath(root), 'utf8')); } catch { return { schema: SCHEMA, items: {} }; }
+  return isRegistry(doc) ? itemsOf(doc) : { schema: SCHEMA, items: {} };
+}
+
+/** The registry for a writer: absent gives an empty one, but a file that exists and is not a valid registry throws,
+ *  so it is never replaced by a near-empty one (every par_candidat, first_seen_at and verdict would be lost). */
+export function readCapOffresForWrite(root) {
+  let text;
+  try { text = readFileSync(capOffresPath(root), 'utf8'); } catch (e) {
+    if (e.code === 'ENOENT') return { schema: SCHEMA, items: {} };
+    throw new Error(`data/cap-offres.json is unreadable (${e.message}); nothing was written`);
+  }
+  let doc;
+  try { doc = JSON.parse(text); } catch (e) {
+    throw new Error(`data/cap-offres.json is not valid JSON (${e.message}); repair or restore it, nothing was written`);
+  }
+  if (!isRegistry(doc)) throw new Error(`data/cap-offres.json is not a {schema: ${SCHEMA}, items: {}} registry; repair or restore it, nothing was written`);
+  return itemsOf(doc);
 }
 
 /** Writes the registry atomically: a temporary file beside it, then a rename over it. Throws on another shape. */

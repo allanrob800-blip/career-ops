@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { readCapOffres, writeCapOffres, effectiveVerdict, itemOf, capOffresPath } from '../lib/cap-offres.mjs';
+import { readCapOffres, readCapOffresForWrite, writeCapOffres, effectiveVerdict, itemOf, capOffresPath } from '../lib/cap-offres.mjs';
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'cap-offres.mjs');
 function run(root, args) {
@@ -103,5 +103,23 @@ test('CLI rejects bad input with code 1 and an error', () => withRoot(null, (r) 
     assert.equal(res.code, 1, args.join(' '));
     assert.equal(res.out.ok, false);
     assert.ok(res.out.error);
+  }
+}));
+
+test('readCapOffresForWrite: absent gives an empty registry; a damaged or foreign file throws', () => {
+  withRoot(null, (r) => assert.deepEqual(readCapOffresForWrite(r), EMPTY));
+  withRoot({ schema: 1, items: { 3: { first_seen_at: '2026-12-04T06:10:00.000Z' } } }, (r) => assert.deepEqual(readCapOffresForWrite(r), readCapOffres(r)));
+  for (const bad of ['{nope', '', '[]', JSON.stringify({ schema: 2, items: {} }), JSON.stringify({ schema: 1, items: [] })]) {
+    withRoot(bad, (r) => assert.throws(() => readCapOffresForWrite(r), /data\/cap-offres\.json/, bad));
+  }
+});
+
+test('CLI refuses to write over a damaged registry: exit 1, clear error, file untouched', () => withRoot('{"schema": 1, "items": {"4": {', (r) => {
+  for (const args of [['verifiee', '--num', '5'], ['doublon', '--num', '5', '--of', '3'], ['set-tri', '--num', '5', '--famille', 'autre', '--terrain', 'non']]) {
+    const res = run(r, args);
+    assert.equal(res.code, 1, args.join(' '));
+    assert.equal(res.out.ok, false);
+    assert.match(res.out.error, /data\/cap-offres\.json/);
+    assert.equal(readFileSync(capOffresPath(r), 'utf8'), '{"schema": 1, "items": {"4": {');
   }
 }));

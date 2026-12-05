@@ -731,6 +731,15 @@ test('an older request does not override a newer choice already in the registry'
   assert.deepEqual(readCap().items['4'].tri.par_candidat, { verdict: 'ecarte', at: '2026-11-28T11:00:00Z' });
 });
 
+test('remettre / ecarter on a damaged registry are refused and the file is left as it is', () => {
+  evaluateRow4();
+  writeFileSync(capFile(), '{"schema": 1, "items": {"4": ');
+  const { results } = run([remettre('r', 4, '2026-11-27T10:00:00Z'), ecarter('e', 4, '2026-11-27T10:01:00Z')]);
+  assert.deepEqual(results.map((r) => r.state), ['rejected', 'rejected']);
+  assert.match(results[0].reason, /cannot read data\/cap-offres\.json/);
+  assert.equal(readFileSync(capFile(), 'utf8'), '{"schema": 1, "items": {"4": ');
+});
+
 test('remettre / ecarter never touch the tracker', () => {
   evaluateRow4();
   const before = readTracker();

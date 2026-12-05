@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 // Writes the per-row registry data/cap-offres.json. Output: {"ok": true} or {"ok": false, "error": "…"} and exit 1.
+// A data/cap-offres.json that exists but is not a valid registry is refused (exit 1) and left untouched.
 //   set-tri --num N --famille <nom|autre> [--metier T] [--commune C] --terrain oui|non|inconnu
 //   doublon --num N --of M
 //   verifiee --num N [--at ISO]
 import { getCareerOpsRoot } from '../../path-resolver.mjs';
 import { isMainModule } from '../../lib/is-main-module.mjs';
-import { readCapOffres, writeCapOffres, itemOf, cleanText, isoOrNull, MAX_TEXT } from './lib/cap-offres.mjs';
+import { readCapOffresForWrite, writeCapOffres, itemOf, cleanText, isoOrNull, MAX_TEXT } from './lib/cap-offres.mjs';
 
 const FLAGS = { 'set-tri': ['num', 'famille', 'metier', 'commune', 'terrain'], doublon: ['num', 'of'], verifiee: ['num', 'at'] };
 const TERRAIN = ['oui', 'non', 'inconnu'];
@@ -34,7 +35,7 @@ export function runCommand(root, cmd, args) {
   if (!FLAGS[cmd]) throw new Error('usage: set-tri|doublon|verifiee (see header of cap-offres.mjs)');
   const f = parseFlags(cmd, args);
   const num = posInt(f.num, 'num');
-  const reg = readCapOffres(root);
+  const reg = readCapOffresForWrite(root);
   const item = itemOf(reg, num);
   if (cmd === 'set-tri') {
     const famille = cleanText(f.famille, MAX_TEXT);

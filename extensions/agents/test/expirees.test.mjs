@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -70,6 +70,11 @@ test('only https URLs; sorted by number', () => {
   assert.deepEqual(nums(out), [2, 9]);
 });
 
+test('a URL with whitespace or a control character is not listed', () => {
+  const out = list({ rows: [row(1, { url: 'https://x.test/a b' }), row(2, { url: 'https://x.test/a\tb' }), row(3, { url: 'https://x.test/a\u0007' }), row(4)] });
+  assert.deepEqual(nums(out), [4]);
+});
+
 function build() {
   const root = mkdtempSync(join(tmpdir(), 'expirees-'));
   mkdirSync(join(root, 'data'));
@@ -112,5 +117,23 @@ test('CLI: unknown subcommand, bad --today and unreadable dossiers exit 1 on std
     assert.equal(res.status, 1);
     assert.match(res.stderr, /dossiers/);
     assert.equal(res.stdout, '');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('CLI list --urls-file writes the listed URLs one per line, never through argv; bad path value exits 1', () => {
+  const root = build();
+  const file = join(root, 'urls.txt');
+  try {
+    const res = run(root, ['list', '--today', TODAY, '--urls-file', file]);
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(JSON.parse(res.stdout), { items: [{ num: 1, company: 'Alpha Test', url: 'https://jobs.exemple.test/offres/1' }] });
+    assert.equal(readFileSync(file, 'utf8'), 'https://jobs.exemple.test/offres/1\n');
+    const none = join(root, 'none.txt');
+    assert.equal(run(root, ['list', '--today', '2026-12-02', '--urls-file', none]).status, 0);
+    assert.equal(readFileSync(none, 'utf8'), '', 'nothing due: an empty file');
+    const bad = run(root, ['list', '--urls-file']);
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /Usage/);
+    assert.equal(existsSync(join(root, 'data', 'urls.txt')), false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -173,6 +173,16 @@ test('README: agents table, file contracts, routine, postule, Mac install, updat
   assert.doesNotMatch(text, FR_PHONE);
 });
 
+test('README 5 ter: posting URLs reach check-liveness through a file, never a shell command; how to read the result', () => {
+  const text = readFileSync(README, 'utf8');
+  assert.ok(!text.includes("check-liveness.mjs '<url>'"), 'no posting URL inside a shell command');
+  const step = text.slice(text.indexOf('**5 ter.'), text.indexOf('6. **Expert CV'));
+  for (const s of ['expirees.mjs list --urls-file', 'check-liveness.mjs --file', 'code de sortie 1', "n'est pas un Échec",
+    'par son URL', '`expired`', '`active`', '`uncertain`']) {
+    assert.ok(step.includes(s), `5 ter missing: ${s}`);
+  }
+});
+
 test('journal-de-bord skill: frontmatter, the shared-memory commands, no personal contact detail', () => {
   const text = readFileSync(join(PROJECT, '.claude', 'skills', 'journal-de-bord', 'SKILL.md'), 'utf8');
   const { meta, body } = parseAgent(text);

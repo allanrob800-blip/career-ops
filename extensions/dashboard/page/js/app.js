@@ -5,8 +5,6 @@
   const ROUTES = ['accueil', 'offres', 'suivi'];
   // old links (bookmarks, notifications); any other unknown hash shows accueil
   const LEGACY = { candidatures: 'offres', messages: 'suivi' };
-  // « statut envoyé »: the Suivi tab is shown once one application has one of these
-  const SENT = ['Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected'];
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
@@ -80,19 +78,13 @@
     section.__capEnter = setTimeout(() => section.classList.remove('is-entering'), 1000);
   }
 
-  // Suivi shows the Messages screen until its own screen exists.
-  const screenOf = (route) => {
-    const S = globalThis.Screens || {};
-    return route === 'suivi' ? S.suivi || S.messages : S[route];
-  };
-
   function paint(entering) {
     frame = 0;
     if (morning.phase === 'open') { paintMorning(false); return; }
     const route = currentRoute();
     const section = $('#screen-' + route);
     const body = $('.screen-body', section);
-    const screen = screenOf(route);
+    const screen = (globalThis.Screens || {})[route];
     if (!screen || typeof screen.render !== 'function') return;
     const before = body.dataset.view;
     const view = { ...(dataState || { status: 'loading', snapshot: null, pending: [] }), prefs: prefs() };
@@ -198,12 +190,13 @@
     leaveMorning('accueil');
   });
 
-  // The Suivi tab: hidden while no application has been sent (its route stays valid).
+  // The Suivi tab: hidden while no application has been sent (CapUI.inSuivi, the set Suivi lists; its route stays
+  // valid). The palette offers only the tabs shown.
   function syncTabs(s) {
     const link = $('#nav [data-route="suivi"]');
     if (!link) return;
     const apps = s.snapshot && Array.isArray(s.snapshot.apps) ? s.snapshot.apps : [];
-    link.closest('li').hidden = !apps.some((a) => a && SENT.includes(a.status));
+    link.closest('li').hidden = !(globalThis.CapUI && apps.some((a) => CapUI.inSuivi(a)));
   }
 
   function onState(s) {
@@ -224,8 +217,11 @@
     render();
   });
 
+  // A tab the navigation shows (Suivi is hidden while nothing is sent).
+  const tabShown = (route) => { const l = $(`#nav [data-route="${route}"]`); return !!l && !l.closest('[hidden]'); };
+
   globalThis.CapApp = {
-    ROUTES, ACCENTS, currentRoute, render, prefs, setPrefs,
+    ROUTES, ACCENTS, currentRoute, render, prefs, setPrefs, tabShown,
     state: () => dataState,
     setContext(partial) { Object.assign(ctx, partial); schedule(); },
     // Goes to a screen; repaints it when it is already shown (so a pending CapUI.intent is consumed).

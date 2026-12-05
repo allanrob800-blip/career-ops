@@ -1,4 +1,4 @@
-// Accueil, Offres and Messages on the fixture snapshot (and an empty db), plus the application sheet (Espace CV, CV viewer)
+// Accueil, Offres and Suivi on the fixture snapshot (and an empty db), plus the application sheet (Espace CV, CV viewer)
 // opened through CapApp.openApp. The open palette, the search buttons and the home Outlook failure rows are in layout and touch targets.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,7 +11,7 @@ import { fixtureDocs, EMAILS, EVENTS, NOW } from './fixtures.mjs';
 
 const SHOTS = join(tmpdir(), 'cap-shots');
 const SCREENS = ['accueil', 'offres'];
-const OUTLOOK = ['messages']; // needs a delivered Outlook section before it is measured
+const OUTLOOK = ['suivi']; // needs a delivered Outlook section before it is measured
 const ALL = [...SCREENS, ...OUTLOOK];
 const EVERY = ALL;
 
@@ -28,8 +28,7 @@ async function open(opts = {}) {
   p.page.on('dialog', (d) => { p.dialogs.push(d.message()); d.dismiss().catch(() => {}); });
   return p;
 }
-// #messages is an old link to Suivi, which shows the Messages screen until Task 13 (ruling R1).
-const body = (name) => `#screen-${name === 'messages' ? 'suivi' : name} .screen-body`;
+const body = (name) => `#screen-${name} .screen-body`;
 async function go(p, name, view = name) {
   await p.page.evaluate((n) => { location.hash = n; }, name);
   await p.page.waitForFunction(([sel, v, o]) => {
@@ -134,7 +133,7 @@ test('Accueil: nothing to do today gives no « Aujourd\'hui » block, no greetin
   } finally { await p.close(); }
 });
 
-test('Accueil « Réponses à traiter »: « N message(s) à traiter » links to Messages, between À confirmer and Entretiens; nothing for 0 or unavailable mail', async () => {
+test('Accueil « Réponses à traiter »: « N message(s) à traiter » links to Suivi, between À confirmer and Entretiens; nothing for 0 or unavailable mail', async () => {
   const msgs = (p) => p.page.locator('#to-handle');
   // fixture: two unhandled messages, plus a proposal to confirm
   const two = await open({ docs: withProposals([proposal(P_COBALT, 3, 'Cobalt SAS', 'Applied', 'Interview')]) });
@@ -142,7 +141,7 @@ test('Accueil « Réponses à traiter »: « N message(s) à traiter » links to
     await go(two, 'accueil');
     await two.page.waitForFunction(() => document.querySelector('#to-handle') && document.querySelector('#interviews'));
     assert.match((await msgs(two).innerText()).replace(/\s+/g, ' '), /2 messages à traiter/);
-    assert.equal(await msgs(two).locator('a[href="#messages"]').count(), 1);
+    assert.equal(await msgs(two).locator('a[href="#suivi"]').count(), 1);
     assert.deepEqual(await two.page.locator('#today > section').evaluateAll((l) => l.map((e) => e.id)), ['to-review', 'followups', 'to-confirm', 'to-handle', 'interviews']);
     assert.deepEqual(two.errors, []);
   } finally { await two.close(); }
@@ -913,7 +912,7 @@ test('Application sheet: status request -> pending doc + pending badge in the sh
 test('empty database: every screen shows its French empty state, no console error', async () => {
   const p = await open({ docs: {} });
   try {
-    const expect = { accueil: /synchronisation/, offres: /Aucune offre/, messages: /synchronisation/ };
+    const expect = { accueil: /synchronisation/, offres: /Aucune offre/, suivi: /synchronisation/ };
     for (const s of ALL) {
       await go(p, s, 'gate-empty');
       const e = p.page.locator(`${body(s)} .empty`);
@@ -1043,7 +1042,7 @@ test('touch targets: buttons, links, summaries and fields in screens are >= 44px
   } finally { await p.close(); }
 });
 
-// The home shows only the calendar's failure (one quiet line with its reason, no link); a mail failure is Messages' to tell.
+// The home shows only the calendar's failure (one quiet line with its reason, no link); a mail failure is Suivi's to tell.
 for (const [label, mcp, count] of [
   ['one reason for both sections (error)', { mode: 'error', code: 'needs_reauth' }, 1],
   ['two different reasons', { mode: 'error', code: 'needs_reauth', byTool: { outlook_calendar_search: { code: 'approval_required' } } }, 1],
@@ -3038,6 +3037,10 @@ test('tabs: Accueil, Offres, Suivi; #messages leads to Suivi, #candidatures to O
       await p.page.waitForFunction((n) => !document.getElementById(`screen-${n}`).hidden, want);
       assert.equal(await p.page.evaluate(() => CapApp.currentRoute()), want, `#${hash}`);
       assert.deepEqual(await p.page.evaluate(() => [...document.querySelectorAll('[data-screen]')].filter((e) => !e.hidden).map((e) => e.dataset.screen)), [want]);
+      if (hash === 'messages') { // the old Messages link shows Suivi's cards (Messages is gone)
+        await p.page.waitForFunction(() => document.querySelectorAll('#screen-suivi .sv-card').length > 0);
+        assert.equal(await p.page.locator('#screen-suivi .bubble, #screen-suivi [data-group]').count(), 0);
+      }
     }
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
@@ -3133,6 +3136,301 @@ test('morning screen: when a live update empties every group, Accueil is shown a
     assert.equal(await p.page.evaluate(() => CapApp.currentRoute()), 'accueil');
     await p.page.waitForTimeout(100);
     assert.equal(await p.page.evaluate(() => window.__fake.db.docs['settings/visite'].at), YESTERDAY_EVENING);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+// ---- Suivi: one card per sent application, the most recent sending first ----
+const SV = '#screen-suivi .screen-body';
+const svCard = (p, num) => p.page.locator(`${SV} .sv-card[data-num="${num}"]`);
+const svNums = (p) => p.page.locator(`${SV} .sv-card:not([hidden])`).evaluateAll((l) => l.map((c) => Number(c.dataset.num)));
+const svText = (loc) => loc.innerText().then((t) => t.replace(/\s+/g, ' ').trim());
+const svChips = (p) => p.page.locator(`${SV} [data-filter]`).evaluateAll((l) => l.map((b) => [b.dataset.filter, b.innerText.replace(/\s+/g, ' ').trim(), b.getAttribute('aria-pressed')]));
+// Acme (1) sent on 20 Nov.: its e-mails (acme.fr) and its event (« Point avec Acme ») land on its card
+const sentAcme = (docs = structuredClone(DOCS)) => patchApp(docs, 1, { status: 'Applied', applied_on: '2026-11-20' });
+const acmeMail = (id, at, subject, extra = {}) => ({ id, subject, sender: 'rh@acme.fr', senderName: 'Service RH', receivedDateTime: at, summary: 'Bonjour.', webLink: `https://outlook.office365.com/owa/?ItemID=${id}`, ...extra });
+const ACME_MAILS = [
+  acmeMail('acme-a', '2026-11-24T08:00:00Z', 'Accusé de réception'),
+  acmeMail('acme-c', '2026-11-26T09:12:00Z', 'Invitation à un échange'),
+  acmeMail('acme-b', '2026-11-25T15:00:00Z', 'Votre candidature', { senderName: '', sender: 'talent@acme.fr' }),
+  { moreResults: false },
+];
+
+test('Suivi: one card per sent application (Speculative to Rejected, Hired too), the most recent sending first; company, role, status, « envoyée le … · il y a n jours »', async () => {
+  const docs = sentAcme();
+  addApps(docs, [
+    { num: 10, status: 'Speculative', company: 'Juliet Exemple', applied_on: '2026-11-26' },
+    { num: 12, status: 'Hired', company: 'Kilo Exemple', applied_on: '2026-09-01' },
+    { num: 13, status: 'Discarded', company: 'Lima Exemple', applied_on: '2026-11-01' },
+    { num: 14, status: 'Offer', company: 'Mike Exemple', applied_on: null },
+  ]);
+  const p = await open({ docs });
+  try {
+    await go(p, 'suivi');
+    // by applied_on, newest first; a row without a date after the dated ones; Evaluated (none here), SKIP (8) and Discarded (13) out
+    assert.deepEqual(await svNums(p), [10, 4, 3, 6, 1, 2, 5, 7, 12, 14]);
+    const cobalt = await svText(svCard(p, 3));
+    for (const s of ['Cobalt SAS', 'Engineering Manager', 'Envoyée', 'envoyée le 24 nov. · il y a 3 jours']) assert.ok(cobalt.includes(s), s);
+    assert.match(await svText(svCard(p, 10)), /Spontanée.*envoyée le 26 nov\. · il y a 1 jour/);
+    assert.match(await svText(svCard(p, 7)), /Refusée/);
+    assert.doesNotMatch(await svText(svCard(p, 14)), /envoyée le/); // no date, no line
+    assert.equal(await p.page.locator(`${SV} button`, { hasText: 'Marquer comme traité' }).count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi « Dernières nouvelles »: the 2 latest e-mails of the company, newest first, sender, subject, date and an Outlook link', async () => {
+  const p = await open({ docs: sentAcme(), mcp: { emails: ACME_MAILS } });
+  try {
+    await go(p, 'suivi');
+    const card = svCard(p, 1);
+    await card.locator('.sv-mail').first().waitFor();
+    assert.equal(await card.locator('.sv-news .sv-h').innerText(), 'Dernières nouvelles');
+    const mails = await card.locator('.sv-mail').evaluateAll((l) => l.map((m) => m.innerText.replace(/\s+/g, ' ').trim()));
+    assert.equal(mails.length, 2);
+    assert.match(mails[0], /Service RH.*26 nov\. à 10:12.*Invitation à un échange/);
+    assert.match(mails[1], /talent@acme\.fr.*25 nov\. à 16:00.*Votre candidature/);
+    assert.deepEqual(await card.locator('.sv-mail a').evaluateAll((l) => l.map((a) => [a.getAttribute('href'), a.target, a.rel])), [
+      ['https://outlook.office365.com/owa/?ItemID=acme-c', '_blank', 'noopener noreferrer'],
+      ['https://outlook.office365.com/owa/?ItemID=acme-b', '_blank', 'noopener noreferrer'],
+    ]);
+    // another company's card has no e-mail line, and no empty « Dernières nouvelles »
+    assert.equal(await svCard(p, 3).locator('.sv-news').count(), 0);
+    assert.equal(await p.page.locator(`${SV} [data-handle], ${SV} .bubble`).count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi « Prochaine relance »: a due follow-up shows its date, its text with « Copier » and « J\'ai relancé »; a double click writes one relance request', async () => {
+  const p = await open({ init: clipboardStub });
+  try {
+    await go(p, 'suivi');
+    const bor = svCard(p, 2);
+    assert.match(await svText(bor.locator('.sv-follow')), /Prochaine relance 17 nov\. · en retard/);
+    assert.equal(await bor.locator('.followup-text').evaluate((e) => e.textContent), BOREALIS_TEXT);
+    await bor.locator('[data-copy]').click();
+    await p.page.waitForFunction(() => window.__copied.length === 1);
+    assert.deepEqual(await p.page.evaluate(() => window.__copied), [BOREALIS_TEXT]);
+    // Echo Systems is due without a text: the button, no copy; Cobalt is not due yet: its date only
+    assert.equal(await svCard(p, 5).locator('[data-relance]').count(), 1);
+    assert.equal(await svCard(p, 5).locator('[data-copy]').count(), 0);
+    assert.match(await svText(svCard(p, 3).locator('.sv-follow')), /Prochaine relance 1 déc\. · à venir/);
+    assert.equal(await svCard(p, 3).locator('[data-relance], [data-copy]').count(), 0);
+    // Gamma Corp (Rejected) has no follow-up line at all
+    assert.equal(await svCard(p, 7).locator('.sv-follow').count(), 0);
+    await bor.locator('[data-relance]').dblclick();
+    await p.page.waitForFunction(() => /Relance enregistrée/.test(document.querySelector('#screen-suivi .sv-card[data-num="2"] .sv-follow')?.textContent || ''));
+    await p.page.waitForTimeout(150);
+    const asked = (await requests(p)).filter((r) => r.type === 'relance');
+    assert.deepEqual(asked.map((r) => [r.ref, r.state]), [[2, 'pending']]);
+    assert.equal(await svCard(p, 2).locator('[data-relance]').count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi « J\'ai relancé »: a request that cannot be written enables the button again and says why', async () => {
+  const p = await open();
+  try {
+    await go(p, 'suivi');
+    await p.page.evaluate(() => { CapData.requestRelance = () => Promise.reject(new Error('Base de données indisponible')); });
+    const bor = svCard(p, 2);
+    await bor.locator('[data-relance]').click();
+    await bor.locator('.sv-follow .req-err').waitFor();
+    assert.equal((await bor.locator('.sv-follow .req-err').innerText()).trim(), 'Base de données indisponible');
+    assert.equal(await bor.locator('[data-relance]').isEnabled(), true);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi filters: En attente, Entretien, Refus with their counts, each hidden when empty; a filter shows only its cards', async () => {
+  const p = await open();
+  try {
+    await go(p, 'suivi');
+    // fixture: Applied 2, 3, 4 and Responded 5 wait; Interview 6; Rejected 7
+    assert.deepEqual(await svChips(p), [['tout', 'Toutes 6', 'true'], ['attente', 'En attente 4', 'false'], ['entretien', 'Entretien 1', 'false'], ['refus', 'Refus 1', 'false']]);
+    await p.page.locator(`${SV} [data-filter=refus]`).click();
+    assert.deepEqual(await svNums(p), [7]);
+    assert.equal(await p.page.locator(`${SV} [data-filter=refus]`).getAttribute('aria-pressed'), 'true');
+    await p.page.locator(`${SV} [data-filter=attente]`).click();
+    assert.deepEqual(await svNums(p), [4, 3, 2, 5]);
+    await p.page.locator(`${SV} [data-filter=tout]`).click();
+    assert.equal((await svNums(p)).length, 6);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  // no Rejected row: no Refus filter; nothing but waiting rows: no filter at all (it would show the same list)
+  const q = await open({ docs: patchApp(structuredClone(DOCS), 7, { status: 'Applied' }) });
+  try {
+    await go(q, 'suivi');
+    assert.deepEqual((await svChips(q)).map((c) => c[0]), ['tout', 'attente', 'entretien']);
+  } finally { await q.close(); }
+  const docs = structuredClone(DOCS);
+  for (const n of [6, 7]) patchApp(docs, n, { status: 'Applied' });
+  const r = await open({ docs });
+  try {
+    await go(r, 'suivi');
+    assert.equal(await r.page.locator(`${SV} [data-filter]`).count(), 0);
+    assert.equal((await svNums(r)).length, 6);
+  } finally { await r.close(); }
+});
+
+test('Suivi filters from Accueil: the Refus figure opens Suivi on Refus; Envoyées and Réponses on every card; the request is read once', async () => {
+  const p = await open();
+  try {
+    await go(p, 'accueil');
+    await p.page.locator('#figures [data-fig=refus]').click();
+    await p.page.waitForFunction(() => location.hash === '#suivi' && document.querySelector('#screen-suivi .sv-card'));
+    await p.page.waitForFunction(() => document.querySelector('#screen-suivi [data-filter=refus]')?.getAttribute('aria-pressed') === 'true');
+    assert.deepEqual(await svNums(p), [7]);
+    assert.equal(await p.page.evaluate(() => 'suiviFilter' in CapUI.intent), false);
+    for (const fig of ['reponses', 'envoyees']) {
+      await go(p, 'accueil');
+      await p.page.locator(`#figures [data-fig=${fig}]`).click();
+      await p.page.waitForFunction(() => location.hash === '#suivi' && !('suiviFilter' in CapUI.intent)); // read once by Suivi's render
+      assert.equal(await p.page.locator(`${SV} [data-filter=tout]`).getAttribute('aria-pressed'), 'true', fig);
+      assert.equal((await svNums(p)).length, 6, fig);
+    }
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi with Outlook failing: the cards show, without « Dernières nouvelles » and without an error inside a card; the page says why once', async () => {
+  for (const [mcp, outlook, reason] of [
+    [{ mode: 'error', code: 'needs_reauth' }, 'error', /Reconnectez Microsoft 365/],
+    [{ mode: 'null' }, 'unavailable', /Outlook n'est pas accessible depuis cet appareil/],
+  ]) {
+    const p = await open({ docs: sentAcme(), mcp: { ...mcp, emails: ACME_MAILS } });
+    try {
+      await p.page.evaluate(() => { location.hash = 'suivi'; });
+      await p.page.waitForFunction((o) => document.querySelector('#screen-suivi .screen-body')?.dataset.outlook === o, outlook);
+      await p.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+      assert.equal((await svNums(p)).length, 7);
+      assert.equal(await p.page.locator(`${SV} .sv-news, ${SV} .sv-mail`).count(), 0);
+      for (const t of await p.page.locator(`${SV} .sv-card`).allInnerTexts()) assert.doesNotMatch(t, /Outlook|Reconnectez|accessible/);
+      assert.equal(await p.page.locator(`${SV} [data-outlook-note]`).count(), 1);
+      assert.match(await p.page.locator(`${SV} [data-outlook-note]`).innerText(), reason);
+      assert.equal(await svCard(p, 1).locator('.sv-int').count(), 0); // the calendar fails too: no interview line
+      assert.deepEqual(p.errors, []);
+    } finally { await p.close(); }
+  }
+});
+
+test('Suivi: the recruiter (the dossier\'s contact) and the next interview from Outlook; each line absent when empty', async () => {
+  const p = await open({ docs: sentAcme() });
+  try {
+    await go(p, 'suivi');
+    await svCard(p, 6).locator('.sv-int').waitFor();
+    assert.equal(await svText(svCard(p, 1).locator('.sv-rec')), 'Recruteur Alex Exemple · Talent Acquisition');
+    assert.equal(await svText(svCard(p, 6).locator('.sv-int')), 'Entretien lundi 30 novembre · 14:00');
+    assert.equal(await svText(svCard(p, 1).locator('.sv-int')), 'Entretien vendredi 27 novembre · 15:30 UTC');
+    // the contact links follow the sheet's LinkedIn rule: the card shows text only
+    assert.equal(await svCard(p, 1).locator('.sv-rec a').count(), 0);
+    assert.equal(await svCard(p, 3).locator('.sv-rec, .sv-int').count(), 0);
+    // order inside a card: head, recruiter, news, follow-up, interview
+    const order = await svCard(p, 1).evaluate((c) => [...c.querySelectorAll('.sv-head, .sv-rec, .sv-news, .sv-follow, .sv-int')].map((e) => ['sv-head', 'sv-rec', 'sv-news', 'sv-follow', 'sv-int'].find((k) => e.classList.contains(k))));
+    assert.deepEqual(order, ['sv-head', 'sv-rec', 'sv-news', 'sv-int']);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi: a pending status proposal sits in its card; Confirmer writes the status then handled, and it leaves the card and Accueil; Ignorer only marks it', async () => {
+  const docs = withProposals([
+    proposal(P_COBALT, 3, 'Cobalt SAS', 'Applied', 'Interview', { from: 'rh@cobalt.example', date: '2026-11-24T09:00:00Z', subject: 'Invitation à un entretien', excerpt: 'Seriez-vous disponible mardi ?' }),
+    proposal(P_ECHO, 5, 'Echo Systems', 'Responded', 'Rejected'),
+  ]);
+  const p = await open({ docs, mcp: { emails: [{ moreResults: false }] } });
+  try {
+    await go(p, 'suivi');
+    const cobalt = svCard(p, 3);
+    const t = await svText(cobalt.locator('.sv-news'));
+    for (const s of ['Dernières nouvelles', 'Envoyée', 'Entretien', 'rh@cobalt.example', 'Invitation à un entretien', 'Seriez-vous disponible mardi ?']) assert.ok(t.includes(s), s);
+    assert.equal(await cobalt.locator(`[data-proposal="${P_COBALT}"] [data-confirm]`).count(), 1);
+    await cobalt.locator('[data-confirm]').click();
+    await p.page.waitForFunction((id) => window.__fake.db.docs[`handled/${id}`]?.message_id === id, P_COBALT);
+    const asked = (await requests(p)).filter((r) => r.ref === 3);
+    assert.deepEqual(asked.map((r) => [r.type, r.from_status, r.to_status]), [['status', 'Applied', 'Interview']]);
+    await p.page.waitForFunction((id) => !document.querySelector(`#screen-suivi [data-proposal="${id}"]`), P_COBALT);
+    assert.equal(await svCard(p, 3).locator('.sv-news').count(), 0); // nothing else to tell: the block goes
+    await svCard(p, 5).locator('[data-ignore]').click();
+    await p.page.waitForFunction((id) => window.__fake.db.docs[`handled/${id}`]?.message_id === id, P_ECHO);
+    assert.equal((await requests(p)).filter((r) => r.ref === 5).length, 0);
+    await go(p, 'accueil');
+    assert.equal(await p.page.locator('#to-confirm').count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi: a tap on a card (or its head) opens the sheet; the e-mail link and the card\'s buttons do not', async () => {
+  const p = await open({ docs: sentAcme(), init: clipboardStub });
+  try {
+    await go(p, 'suivi');
+    await svCard(p, 3).locator('.sv-sent').click();
+    await p.page.locator('#app-detail').waitFor();
+    assert.match(await p.page.locator('.dlg-title').innerText(), /Cobalt SAS/);
+    assert.equal(await p.page.evaluate(() => CapApp.currentRoute()), 'suivi');
+    await p.page.keyboard.press('Escape');
+    await p.page.locator('#app-detail').waitFor({ state: 'detached' });
+    await svCard(p, 2).locator('.sv-head').focus();
+    await p.page.keyboard.press('Enter');
+    await p.page.locator('#app-detail').waitFor();
+    assert.match(await p.page.locator('.dlg-title').innerText(), /Borealis/);
+    await p.page.keyboard.press('Escape');
+    await p.page.locator('#app-detail').waitFor({ state: 'detached' });
+    await svCard(p, 2).locator('[data-copy]').click();
+    await svCard(p, 1).locator('.sv-mail a').first().evaluate((a) => a.addEventListener('click', (e) => e.preventDefault()));
+    await svCard(p, 1).locator('.sv-mail a').first().click();
+    await p.page.waitForTimeout(100);
+    assert.equal(await p.page.locator('#app-detail').count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi: hostile e-mail, contact and event values render as text; a javascript: or http: link is never a link', async () => {
+  const emails = [
+    acmeMail('h-1', '2026-11-26T09:12:00Z', `${HOSTILE} candidature`, { senderName: HOSTILE, webLink: 'javascript:alert(5)' }),
+    acmeMail('h-2" data-x="1', '2026-11-26T08:00:00Z', 'Entretien', { webLink: 'http://outlook.office365.com/owa/?ItemID=h-2' }),
+    { moreResults: false },
+  ];
+  const events = [{ id: 'e-h', subject: `Entretien Acme ${HOSTILE}`, start: { dateTime: '2026-11-30T11:00:00', timeZone: HOSTILE }, end: null, location: { displayName: HOSTILE }, webLink: 'javascript:alert(9)' }];
+  const docs = sentAcme();
+  patchApp(docs, 1, { dossier: { ...dossierOf(1), contact: { name: HOSTILE, title: HOSTILE, profile_url: 'javascript:alert(1)' } } });
+  const p = await open({ docs, mcp: { emails, events } });
+  try {
+    await go(p, 'suivi');
+    const card = svCard(p, 1);
+    await card.locator('.sv-mail').nth(1).waitFor();
+    assert.equal(await p.page.locator(`${SV} img, ${SV} script, ${SV} [data-x]`).count(), 0);
+    assert.equal(await card.locator('a').count(), 0);
+    const t = await card.innerText();
+    assert.ok(t.split(HOSTILE).length >= 5, t);
+    await p.page.waitForTimeout(100);
+    assert.deepEqual(p.dialogs, []);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Suivi with nothing sent: the tab is hidden and the palette does not offer Suivi', async () => {
+  const docs = structuredClone(DOCS);
+  for (const n of [2, 3, 4, 5, 6, 7]) patchApp(docs, n, { status: 'Evaluated', applied_on: null });
+  const p = await open({ docs });
+  try {
+    await go(p, 'accueil');
+    assert.equal(await p.page.locator('#nav [data-route=suivi]').isVisible(), false);
+    await p.page.keyboard.press('Control+K');
+    await p.page.locator('#palette').waitFor();
+    const opts = () => p.page.locator('#pal-list [role=option]').evaluateAll((l) => l.map((e) => e.textContent.replace(/\s+/g, ' ').trim()));
+    assert.deepEqual((await opts()).map((t) => t.replace(/ Page$/, '')), ['Accueil', 'Offres']);
+    await p.page.locator('#pal-input').fill('suivi');
+    assert.equal((await opts()).filter((o) => /^Suivi/.test(o)).length, 0);
+    await p.page.keyboard.press('Escape');
+    // one sent (a pending « J'ai envoyé » counts): the tab and the palette entry come back
+    await p.page.evaluate(() => CapData.requestStatus(3, 'Applied'));
+    await p.page.waitForFunction(() => !document.querySelector('#nav [data-route=suivi]').closest('li').hidden);
+    await p.page.keyboard.press('Control+K');
+    await p.page.locator('#palette').waitFor();
+    assert.deepEqual((await opts()).map((t) => t.replace(/ Page$/, '')), ['Accueil', 'Offres', 'Suivi']);
+    await p.page.keyboard.press('Escape');
+    await go(p, 'suivi');
+    assert.deepEqual(await svNums(p), [3]);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });

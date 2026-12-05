@@ -12,14 +12,12 @@
   'use strict';
   const Screens = (globalThis.Screens = globalThis.Screens || {});
   const EMPTY = ['Rien à afficher pour l\'instant', 'La première synchronisation n\'a pas encore eu lieu. Ouvrez une session career-ops : Claude enverra vos données ici.'];
-  const PROPOSAL_ID = /^p-[0-9a-f]{16}$/;
   const HORIZON_DAYS = 14; // the calendar watch covers the next 14 days
   const READY_WARN_DAYS = 3; // « prêt depuis N jours » turns orange beyond this
   const BANNER_MARGIN_MIN = 120; // the banner shows from the routine's hour + 2 h
   const DEFAULT_HOUR = '07:00';
   const TOP_N = 3;
   const { isObj, txt, dossierOf, validationOf, expectedOf, parisDay, verdictOf, isKept, isValidated } = CapUI.rowParts;
-  const dismissed = new Set(); // proposals confirmed or ignored here, hidden before the handled/ listener delivers
   const shown = { followTexts: [], proposals: new Map() }; // what the last paint shows, for the click handlers
 
   // ---- the four figures and the replies bar (defined here from the brief, not from CapUI.SENT or app.js's set) ----
@@ -78,13 +76,6 @@
     return { fresh: `Mis à jour ${when} à ${hm(t)}`, lines };
   }
 
-  // CapOutlook resolves the {dateTime, timeZone} wall-clock pair into startMs and day.
-  function eventStart(e) {
-    if (e && Number.isFinite(e.startMs)) return e.startMs;
-    const t = Date.parse(e && e.start && typeof e.start.dateTime === 'string' ? e.start.dateTime : '');
-    return Number.isNaN(t) ? null : t;
-  }
-
   // Age in days of the posting, whatever its basis (publiee or vue), for the sort; null when unknown, malformed or in the future.
   function postedAge(a) {
     const p = a && a.posted;
@@ -132,22 +123,6 @@
     return ready.filter((x) => x.v.on).sort((x, y) => (val(x) - val(y)) || (at(x) - at(y)) || x.a.num - y.a.num);
   }
 
-  // « À confirmer »: the well-formed proposals not handled yet, whose target is not already the expected status.
-  function toConfirm(snap) {
-    const handled = globalThis.CapData ? CapData.handledIds() : new Set();
-    const seen = new Set();
-    return (Array.isArray(snap.proposals) ? snap.proposals : []).filter((p) => {
-      if (!isObj(p) || typeof p.id !== 'string' || !PROPOSAL_ID.test(p.id) || seen.has(p.id)) return false;
-      if (!Number.isInteger(p.ref) || p.ref < 1 || !CapUI.STATUSES.includes(p.to_status) || !isObj(p.evidence)) return false;
-      seen.add(p.id);
-      if (handled.has(p.id) || dismissed.has(p.id)) return false;
-      const st = (globalThis.CapData && CapData.expectedStatus(p.ref)) || null;
-      return st != null && st !== p.to_status; // unknown row: nothing to confirm
-    });
-  }
-
-  const statusChip = (s) => `<span class="status s-${CapUI.tone(s)}">${CapUI.esc(CapUI.statusLabel(s))}</span>`;
-
 
   function rowHtml(x, attr, icon, extra) {
     const { esc } = CapUI;
@@ -182,24 +157,10 @@
     return section('to-send', 'À envoyer', rows);
   }
 
+  // « À confirmer »: the proposals still open (CapUI.proposals, shared with the Suivi cards)
   function confirmHtml(list, apps) {
-    const { esc } = CapUI;
     const byNum = new Map(apps.filter(isObj).map((a) => [a.num, a]));
-    const rows = list.map((p) => {
-      const app = byNum.get(p.ref);
-      const company = app && (txt(p.company) === '?' || !txt(p.company)) ? CapUI.companyLabel(app) : txt(p.company) || 'Entreprise non précisée';
-      const from = CapUI.STATUSES.includes(p.from_status) ? p.from_status : app && app.status;
-      const ev = p.evidence;
-      const date = CapUI.isoDay(ev.date) ? CapUI.fmtDay(ev.date) : CapUI.fmtStamp(ev.date);
-      const meta = [txt(ev.from), date === '—' ? '' : date].filter(Boolean).map(esc).join(' · ');
-      return `<li class="prop" data-proposal="${esc(p.id)}">
-        <p class="prop-head"><strong class="prop-co">${esc(company)}</strong>
-          <span class="prop-move">${from ? statusChip(from) : ''}<span class="prop-arrow">→</span>${statusChip(p.to_status)}</span></p>
-        <div class="prop-proof">${meta ? `<p class="prop-meta">${meta}</p>` : ''}${txt(ev.subject) ? `<p class="prop-subj">${esc(txt(ev.subject))}</p>` : ''}${txt(ev.excerpt) ? `<p class="prop-excerpt">${esc(txt(ev.excerpt))}</p>` : ''}</div>
-        <div class="req-row prop-actions"><button type="button" class="btn btn-acc" id="confirm-${esc(p.id)}" data-confirm>Confirmer</button>
-          <button type="button" class="btn btn-soft" id="ignore-${esc(p.id)}" data-ignore>Ignorer</button></div>
-        <p class="req-err" role="alert" hidden></p></li>`;
-    }).join('');
+    const rows = list.map((p) => CapUI.proposals.html(p, byNum.get(p.ref))).join('');
     return `<section class="card glass rise" style="--i:6" id="to-confirm" aria-labelledby="to-confirm-title"><h3 id="to-confirm-title" class="card-title">À confirmer</h3>
       <p class="card-note">Statuts proposés d'après vos e-mails. Confirmer crée une demande que Claude appliquera.</p>
       <ul class="prop-list">${rows}</ul></section>`;
@@ -228,17 +189,7 @@
   }
 
   // « Entretiens à venir »: the Outlook events of the next 14 days (today included), soonest first.
-  function upcoming(ctx, today) {
-    const o = ctx.outlook;
-    const cal = o && (o.calendar || o);
-    if (!cal || cal.status !== 'ok' || !Array.isArray(o.events)) return [];
-    const last = CapUI.addDays(today, HORIZON_DAYS);
-    return o.events.map((e) => ({ e, t: eventStart(e) }))
-      .filter((x) => isObj(x.e) && x.t !== null)
-      .map((x) => ({ ...x, day: CapUI.isoDay(x.e.day) || parisDay.format(new Date(x.t)) }))
-      .filter((x) => x.day >= today && x.day <= last)
-      .sort((a, b) => a.t - b.t);
-  }
+  const upcoming = (ctx, today) => CapUI.upcomingEvents(ctx.outlook, today, HORIZON_DAYS);
 
   // « Réponses à traiter »: the unhandled messages of the mail watch, only while mail is readable.
   function unhandled(ctx) {
@@ -250,7 +201,7 @@
 
   function handleHtml(n) {
     return `<section class="card glass rise" style="--i:1" id="to-handle" aria-labelledby="to-handle-title"><h3 id="to-handle-title" class="card-title">Réponses à traiter</h3>
-      <ul class="todo-list"><li class="todo-item"><span class="todo-ico">${CapUI.ICON.chat}</span><a href="#messages"><span data-count="messages">${CapUI.esc(n)}</span> ${n > 1 ? 'messages' : 'message'} à traiter</a></li></ul></section>`;
+      <ul class="todo-list"><li class="todo-item"><span class="todo-ico">${CapUI.ICON.chat}</span><a href="#suivi"><span data-count="messages">${CapUI.esc(n)}</span> ${n > 1 ? 'messages' : 'message'} à traiter</a></li></ul></section>`;
   }
 
   function interviewsHtml(list) {
@@ -296,7 +247,7 @@
     const apps = Array.isArray(snap.apps) ? snap.apps : [];
     // the lists also depend on the handled/ store and on requests written here (CapData), not only on `state`
     const ready = readyDossiers(apps, state.pending);
-    const lists = { review: toReview(ready), send: toSend(ready), confirm: toConfirm(snap), unhandled: unhandled(ctx), events: upcoming(ctx, today) };
+    const lists = { review: toReview(ready), send: toSend(ready), confirm: CapUI.proposals.open(snap), unhandled: unhandled(ctx), events: upcoming(ctx, today) };
     const figs = figures(apps);
     const routine = routineInfo(snap, Date.now());
     const sig = JSON.stringify([snap.generation, state.pending.map((p) => p.id + p.state), calSig(ctx.outlook), today, state.stale, routine,
@@ -386,29 +337,9 @@
     else showErr(box, CapUI.COPY_FAILED);
   }
 
-  // « Confirmer »: a status request, then the proposal is marked handled. « Ignorer »: only marked handled.
+  // « Confirmer » / « Ignorer » (CapUI.proposals.settle), then the row leaves, and its section once empty.
   async function settleProposal(root, li, confirm) {
-    const p = shown.proposals.get(li.dataset.proposal);
-    if (!p || li.dataset.busy) return;
-    li.dataset.busy = '1';
-    const buttons = li.querySelectorAll('button');
-    buttons.forEach((b) => { b.disabled = true; });
-    showErr(li, '');
-    try {
-      if (confirm) {
-        await CapData.requestStatus(p.ref, p.to_status);
-        dismissed.add(p.id); // the request is written: the proposal is done even if marking it fails below
-      }
-      await CapData.markHandled(p.id);
-      dismissed.add(p.id);
-    } catch (err) {
-      if (!dismissed.has(p.id)) {
-        delete li.dataset.busy;
-        buttons.forEach((b) => { b.disabled = false; });
-        showErr(li, (err && err.message) || 'La demande n\'a pas pu être enregistrée.');
-        return;
-      }
-    }
+    if (!(await CapUI.proposals.settle(li, shown.proposals.get(li.dataset.proposal), confirm))) return;
     const sec = li.closest('#to-confirm');
     li.remove();
     if (sec && !sec.querySelector('[data-proposal]')) sec.remove();

@@ -1,4 +1,5 @@
-// Live, read-only Outlook (Messages, « à traiter » and the next interview on Accueil) against the fake `mcp`.
+// Live, read-only Outlook (the e-mails and the next interview on the Suivi cards, « à traiter » and the interviews on
+// Accueil) against the fake `mcp`.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startServer, launchBrowser, openPage } from './harness.mjs';
@@ -8,7 +9,12 @@ const SERVER = 'Microsoft 365';
 const TOOLS = ['outlook_email_search', 'outlook_calendar_search'];
 
 let server, browser, DOCS;
-before(async () => { DOCS = fixtureDocs(); server = await startServer(); browser = await launchBrowser(); });
+// Acme (1) is sent here, so its e-mails (acme.fr) and its event land on its Suivi card.
+const sentAcme = (docs) => {
+  for (const [k, v] of Object.entries(docs)) if (k.startsWith('snapshot/apps-')) for (const a of v.items) if (a.num === 1) Object.assign(a, { status: 'Applied', applied_on: '2026-11-20' });
+  return docs;
+};
+before(async () => { DOCS = sentAcme(fixtureDocs()); server = await startServer(); browser = await launchBrowser(); });
 after(async () => { await browser?.close(); await server?.close(); });
 
 async function open(opts = {}) {
@@ -20,78 +26,88 @@ async function open(opts = {}) {
   p.page.on('dialog', (d) => { p.dialogs.push(d.message()); d.dismiss().catch(() => {}); });
   return p;
 }
-// #messages leads to Suivi, which shows the Messages screen until Task 13 (ruling R1).
-const sec = (name) => (name === 'messages' ? 'suivi' : name);
-const body = (name) => `#screen-${sec(name)} .screen-body`;
-// Waits for the screen to be rendered and for its Outlook section to reach `outlook` (ok | error | unavailable).
+const body = (name) => `#screen-${name} .screen-body`;
+// Waits for the screen to be rendered and, on Suivi, for its mail section to reach `outlook` (ok | error | unavailable).
 async function go(p, name, outlook = 'ok') {
   await p.page.evaluate((n) => { location.hash = n; }, name);
   await p.page.waitForFunction(([sel, n, o]) => {
     const el = document.querySelector(sel);
     return el?.dataset.view === n && (o === null || el.dataset.outlook === o);
-  }, [body(name), name, name === 'messages' ? outlook : null]);
+  }, [body(name), name, name === 'suivi' ? outlook : null]);
   await p.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 }
 const settle = (p) => p.page.evaluate(() => new Promise((r) => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(r)), 60)));
-const groups = (p) => p.page.locator(`${body('messages')} [data-group] .thread-title`).allInnerTexts().then((a) => a.map((s) => s.replace(/\s+/g, ' ').trim()));
+const acme = (p) => p.page.locator(`${body('suivi')} .sv-card[data-num="1"]`);
+// the subjects of the e-mails on Acme's card
+const acmeMails = (p) => acme(p).locator('.sv-subj').allInnerTexts().then((a) => a.map((s) => s.trim()));
+const note = (p) => p.page.locator(`${body('suivi')} [data-outlook-note]`);
 const mcpCalls = (p) => p.page.evaluate(() => window.__calls.filter((c) => c.ns === 'mcp'));
 const setMcp = (p, patch) => p.page.evaluate((x) => { Object.assign(window.__fake.mcp, x); window.__mcpRefetch(); }, patch);
 
 for (const shape of ['array', 'blocks']) {
-  test(`Messages (${shape} payload): Acme (1) and Non rattachés (1), promo and trailer dropped`, async () => {
+  test(`Suivi (${shape} payload): Acme's card shows its e-mail with its Outlook link; promo, unmatched and trailer dropped`, async () => {
     const p = await open({ mcp: { shape } });
     try {
-      await go(p, 'messages');
-      assert.deepEqual(await groups(p), ['Acme (1)', 'Non rattachés (1)']);
-      const txt = await p.page.locator(body('messages')).innerText();
-      assert.match(txt, /Suite à notre échange/);
-      assert.match(txt, /Votre candidature/);
-      assert.doesNotMatch(txt, /Black Friday/);
-      assert.equal(await p.page.locator(`${body('messages')} .bubble`).count(), 2);
-      const link = p.page.locator(`${body('messages')} [data-group="Acme"] a`, { hasText: 'Ouvrir dans Outlook' });
-      assert.equal(await link.getAttribute('href'), 'https://outlook.office365.com/owa/?ItemID=AAMk-acme-1');
-      assert.equal(await p.page.locator(`${body('messages')} button`, { hasText: 'Marquer comme traité' }).count(), 2);
+      await go(p, 'suivi');
+      assert.deepEqual(await acmeMails(p), ['Suite à notre échange']);
+      const txt = await p.page.locator(body('suivi')).innerText();
+      assert.match(await acme(p).locator('.sv-mail').innerText(), /Service RH/);
+      assert.doesNotMatch(txt, /Black Friday|Votre candidature/); // a job e-mail of no company sits on no card
+      assert.equal(await p.page.locator(`${body('suivi')} .sv-mail`).count(), 1);
+      assert.equal(await acme(p).locator('.sv-mail a').getAttribute('href'), 'https://outlook.office365.com/owa/?ItemID=AAMk-acme-1');
+      assert.equal(await p.page.locator(`${body('suivi')} button`, { hasText: 'Marquer comme traité' }).count(), 0);
+      assert.equal(await note(p).count(), 0);
       assert.deepEqual(p.errors, []);
     } finally { await p.close(); }
   });
 }
 
-test('hostile subject, sender, location and links render as text: no element, no link, no dialog', async () => {
+test('hostile subject, sender, zone and links render as text: no element, no link, no dialog', async () => {
   const emails = [
     { id: 'x-1', subject: '<script>alert(1)</script> candidature', sender: '"><img src=x onerror=alert(2)>@acme.fr', senderName: '<img src=x onerror=alert(3)>', receivedDateTime: '2026-11-26T09:12:00Z', summary: '<b onmouseover=alert(4)>entretien</b>', webLink: 'javascript:alert(5)' },
-    { id: 'x-2', subject: 'Entretien', sender: 'rh@acme.fr', senderName: 'RH', receivedDateTime: '2026-11-26T10:00:00Z', summary: '', webLink: 'http://outlook.office365.com/owa/?ItemID=x-2' },
-    { id: 'x-3" data-x="1', subject: 'Recrutement', sender: 'rh@acme.fr', senderName: 'RH', receivedDateTime: 'pas une date', summary: 'ok', webLink: 'https://outlook.office365.com/owa/?a="><img src=x>' },
+    { id: 'x-3" data-x="1', subject: 'Recrutement', sender: 'rh@acme.fr', senderName: 'RH', receivedDateTime: '2026-11-26T10:00:00Z', summary: 'ok', webLink: 'https://outlook.office365.com/owa/?a="><img src=x>' },
+    { id: 'x-2', subject: 'Entretien', sender: 'rh@acme.fr', senderName: 'RH', receivedDateTime: 'pas une date', summary: '', webLink: 'http://outlook.office365.com/owa/?ItemID=x-2' },
   ];
   const events = [
-    { id: 'e-1', subject: 'Entretien <script>alert(6)</script>', start: { dateTime: '2026-11-27T11:00:00', timeZone: '<img src=x onerror=alert(7)>' }, end: null, location: { displayName: '<img src=x onerror=alert(8)>' }, webLink: 'javascript:alert(9)' },
+    { id: 'e-1', subject: 'Entretien Acme <script>alert(6)</script>', start: { dateTime: '2026-11-27T11:00:00', timeZone: '<img src=x onerror=alert(7)>' }, end: null, location: { displayName: '<img src=x onerror=alert(8)>' }, webLink: 'javascript:alert(9)' },
     { id: 'e-2', subject: 'Interview', start: 'n\'importe quoi', location: 42 },
   ];
   const p = await open({ mcp: { emails, events } });
   try {
-    await go(p, 'messages');
-    const m = p.page.locator(body('messages'));
-    assert.ok(await m.locator('text=<script>alert(1)</script> candidature').first().isVisible());
+    await go(p, 'suivi');
+    const m = acme(p);
+    await m.locator('.sv-int').waitFor();
+    // the two latest (an undated one comes last, so x-2 is not shown)
+    assert.deepEqual(await acmeMails(p), ['Recrutement', '<script>alert(1)</script> candidature']);
     assert.ok(await m.locator('text=<img src=x onerror=alert(3)>').first().isVisible());
-    assert.equal(await m.locator('script, img, b').count(), 0);
-    assert.equal(await m.locator('a[href^="javascript"], a[href^="http:"]').count(), 0);
-    assert.equal(await m.locator('.bubble', { hasText: 'candidature' }).locator('a').count(), 0);
-    assert.equal(await m.locator('.bubble', { hasText: 'Entretien' }).locator('a').count(), 0); // http: is not linked
-    assert.equal(await m.locator('.bubble', { hasText: 'Recrutement' }).locator('a[href^="https://outlook.office365.com/"]').count(), 1);
-    assert.equal(await m.locator('[data-x]').count(), 0);
+    assert.match(await m.locator('.sv-int').innerText(), /<img src=x onerror=alert\(7\)>/);
+    assert.equal(await p.page.locator(`${body('suivi')} script, ${body('suivi')} img, ${body('suivi')} b`).count(), 0);
+    assert.equal(await p.page.locator('a[href^="javascript"], a[href^="http:"]').count(), 0);
+    assert.equal(await m.locator('.sv-mail', { hasText: 'candidature' }).locator('a').count(), 0);
+    assert.equal(await m.locator('.sv-mail', { hasText: 'Recrutement' }).locator('a[href^="https://outlook.office365.com/"]').count(), 1);
+    assert.equal(await p.page.locator('[data-x]').count(), 0);
     await go(p, 'accueil');
     assert.equal(await p.page.locator(`${body('accueil')} script, ${body('accueil')} img`).count(), 0);
     await p.page.waitForTimeout(100);
     assert.deepEqual(p.dialogs, []);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
+  // an http: link is not linked either
+  const q = await open({ mcp: { emails: [emails[2]] } });
+  try {
+    await go(q, 'suivi');
+    assert.deepEqual(await acmeMails(q), ['Entretien']);
+    assert.equal(await acme(q).locator('a').count(), 0);
+  } finally { await q.close(); }
 });
 
-test('mcp unavailable (null): Messages says so, Accueil and follow-ups still render', async () => {
+test('mcp unavailable (null): Suivi says so once, above the cards; Accueil and follow-ups still render', async () => {
   const p = await open({ mcp: { mode: 'null' } });
   try {
-    await go(p, 'messages', 'unavailable');
-    assert.match(await p.page.locator(body('messages')).innerText(), /Outlook n'est pas accessible depuis cet appareil/);
-    assert.equal(await p.page.locator(`${body('messages')} button`).count(), 0);
+    await go(p, 'suivi', 'unavailable');
+    assert.match(await note(p).innerText(), /Outlook n'est pas accessible depuis cet appareil/);
+    assert.equal(await p.page.locator(`${body('suivi')} [data-authorize]`).count(), 0);
+    assert.equal(await acme(p).count(), 1);
     await go(p, 'accueil');
     await p.page.waitForFunction(() => document.querySelector('.home') && document.querySelector('[data-outlook-note=calendar]'));
     assert.match(await p.page.locator(body('accueil')).innerText(), /Outlook n'est pas accessible depuis cet appareil/);
@@ -111,16 +127,16 @@ const COPY = {
   server_unavailable: /Outlook ne répond pas pour l'instant\./,
   forbidden: /Outlook ne répond pas pour l'instant\./, // unknown code: treated as upstream_error
 };
-test('error from the first delivery: one French message per error code, no data, no button', async () => {
+test('error from the first delivery: one French line per error code above the cards, no e-mail, no button', async () => {
   for (const [code, copy] of Object.entries(COPY)) {
     const p = await open({ mcp: { mode: 'error', code } });
     try {
       const status = code === 'not_granted' ? 'unavailable' : 'error';
-      await go(p, 'messages', status);
-      const m = p.page.locator(body('messages'));
-      assert.match(await m.innerText(), copy, code);
-      assert.equal(await m.locator('.outlook-note').count(), 1, `${code}: one message for Outlook`);
-      assert.equal(await m.locator('.bubble, button').count(), 0, code);
+      await go(p, 'suivi', status);
+      assert.equal(await note(p).count(), 1, `${code}: one line for Outlook`);
+      assert.match(await note(p).innerText(), copy, code);
+      assert.equal(await p.page.locator(`${body('suivi')} .sv-mail, ${body('suivi')} .sv-news, ${body('suivi')} [data-authorize]`).count(), 0, code);
+      for (const t of await p.page.locator(`${body('suivi')} .sv-card`).allInnerTexts()) assert.doesNotMatch(t, copy, `${code}: never inside a card`);
       assert.equal((await mcpCalls(p)).filter((c) => c.fn !== 'watchTool').length, 0, `${code}: no retry, no call`);
       assert.deepEqual(p.errors, []);
     } finally { await p.close(); }
@@ -130,14 +146,13 @@ test('error from the first delivery: one French message per error code, no data,
 test('authorization error after a good delivery retracts the data on every screen', async () => {
   const p = await open();
   try {
-    await go(p, 'messages');
-    assert.equal(await p.page.locator(`${body('messages')} .bubble`).count(), 2);
+    await go(p, 'suivi');
+    assert.equal(await p.page.locator(`${body('suivi')} .sv-mail`).count(), 1);
     await setMcp(p, { mode: 'error', code: 'needs_reauth' });
-    await go(p, 'messages', 'error');
-    const m = p.page.locator(body('messages'));
-    assert.match(await m.innerText(), COPY.needs_reauth);
-    assert.equal(await m.locator('.bubble').count(), 0);
-    assert.doesNotMatch(await m.innerText(), /Suite à notre échange|Acme/);
+    await go(p, 'suivi', 'error');
+    assert.match(await note(p).innerText(), COPY.needs_reauth);
+    assert.equal(await p.page.locator(`${body('suivi')} .sv-mail, ${body('suivi')} .sv-int`).count(), 0);
+    assert.doesNotMatch(await p.page.locator(body('suivi')).innerText(), /Suite à notre échange/);
     await go(p, 'accueil');
     const home = await p.page.locator(body('accueil')).innerText();
     assert.doesNotMatch(home, /Point avec Acme|Entretiens à venir/);
@@ -148,27 +163,28 @@ test('authorization error after a good delivery retracts the data on every scree
 });
 
 test('an authorization error on one watch retracts the whole section: nothing stale comes back', async () => {
-  const p = await open({ mcp: { storedAt: 1e20 } }); // an absurd cache stamp must not break the page
+  const second = { ...EMAILS[0], id: 'AAMk-acme-2', subject: 'Point d\'étape', receivedDateTime: '2026-11-25T09:00:00Z', webLink: 'https://outlook.office365.com/owa/?ItemID=AAMk-acme-2' };
+  const p = await open({ mcp: { storedAt: 1e20, emails: [...EMAILS, second] } }); // an absurd cache stamp must not break the page
   try {
-    await go(p, 'messages');
-    assert.deepEqual(await groups(p), ['Acme (1)', 'Non rattachés (1)']);
+    await go(p, 'suivi');
+    assert.deepEqual(await acmeMails(p), ['Suite à notre échange', 'Point d\'étape']);
     const one = (tool, input) => input.query === 'candidature';
     await p.page.evaluate((src) => { Object.assign(window.__fake.mcp, { mode: 'error', code: 'needs_reauth' }); window.__mcpRefetch(new Function(`return ${src}`)()); }, one.toString());
-    await go(p, 'messages', 'error');
-    assert.equal(await p.page.locator(`${body('messages')} .bubble`).count(), 0);
-    // that watch recovers with fewer messages: what the other watches held before the denial stays retracted
+    await go(p, 'suivi', 'error');
+    assert.equal(await p.page.locator(`${body('suivi')} .sv-mail`).count(), 0);
+    // that watch recovers without the first e-mail: what the other watches held before the denial stays retracted
     await p.page.evaluate((src) => {
       Object.assign(window.__fake.mcp, { mode: 'ok', emails: window.__fake.mcp.emails.filter((m) => m.id !== 'AAMk-acme-1') });
       window.__mcpRefetch(new Function(`return ${src}`)());
     }, one.toString());
-    await go(p, 'messages');
-    assert.deepEqual(await groups(p), ['Non rattachés (1)']);
+    await go(p, 'suivi');
+    assert.deepEqual(await acmeMails(p), ['Point d\'étape']);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
 
 // The home shows the calendar only (« Entretiens à venir »): a calendar failure is told in one quiet line with its reason;
-// a mail failure is Messages' to tell, and the home keeps showing the interviews.
+// a mail failure is Suivi's to tell, and the home keeps showing the interviews.
 const notes = (p) => p.page.locator('.home [data-outlook-note]');
 test('Accueil: mail needs approval while the calendar works: interviews kept, nothing about mail on the home', async () => {
   const p = await open({ mcp: { byTool: { outlook_email_search: { mode: 'error', code: 'approval_required' } } } });
@@ -178,8 +194,9 @@ test('Accueil: mail needs approval while the calendar works: interviews kept, no
     assert.equal(await notes(p).count(), 0);
     assert.match(await p.page.locator('#interviews').innerText(), /Point avec Acme/);
     assert.doesNotMatch(await p.page.locator(body('accueil')).innerText(), /Autoris|messages? à traiter/);
-    await go(p, 'messages', 'error'); // the button lives on the Messages screen
-    assert.equal(await p.page.locator(`${body('messages')} button`, { hasText: 'Autoriser Outlook' }).count(), 1);
+    await go(p, 'suivi', 'error'); // the button lives on the Suivi screen, above the cards
+    assert.equal(await note(p).locator('button', { hasText: 'Autoriser Outlook' }).count(), 1);
+    assert.match(await acme(p).locator('.sv-int').innerText(), /27 novembre/); // the calendar still feeds the card
     assert.equal((await mcpCalls(p)).filter((c) => c.fn === 'callTool').length, 0);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
@@ -188,7 +205,8 @@ test('Accueil: mail needs approval while the calendar works: interviews kept, no
 test('Accueil: calendar needs a reconnection while mail works: the calendar reason is shown, no interviews, no link', async () => {
   const p = await open({ mcp: { byTool: { outlook_calendar_search: { mode: 'error', code: 'needs_reauth' } } } });
   try {
-    await go(p, 'messages');
+    await go(p, 'suivi');
+    assert.equal(await acme(p).locator('.sv-int').count(), 0);
     await go(p, 'accueil');
     await notes(p).first().waitFor();
     assert.equal(await notes(p).count(), 1);
@@ -203,7 +221,7 @@ test('Accueil: calendar needs a reconnection while mail works: the calendar reas
 test('Accueil: both sections failing give one calendar line, with the calendar\'s own reason', async () => {
   const same = await open({ mcp: { mode: 'error', code: 'needs_reauth' } });
   try {
-    await go(same, 'messages', 'error');
+    await go(same, 'suivi', 'error');
     await go(same, 'accueil');
     await notes(same).first().waitFor();
     assert.equal(await notes(same).count(), 1);
@@ -212,7 +230,7 @@ test('Accueil: both sections failing give one calendar line, with the calendar\'
   } finally { await same.close(); }
   const two = await open({ mcp: { mode: 'error', code: 'needs_reauth', byTool: { outlook_calendar_search: { code: 'server_unavailable' } } } });
   try {
-    await go(two, 'messages', 'error');
+    await go(two, 'suivi', 'error');
     await go(two, 'accueil');
     await notes(two).first().waitFor();
     assert.equal(await notes(two).count(), 1);
@@ -225,21 +243,20 @@ test('Accueil: both sections failing give one calendar line, with the calendar\'
 test('transient error after a good delivery keeps the data with « peut-être pas à jour »', async () => {
   const p = await open({ mcp: { storedAt: Date.parse('2026-11-27T08:30:00Z') } });
   try {
-    await go(p, 'messages');
-    assert.match(await p.page.locator('#msg-fresh').innerText(), /Mis à jour le 27 nov\. à 09:30/);
-    assert.doesNotMatch(await p.page.locator(body('messages')).innerText(), /peut-être pas à jour/);
+    await go(p, 'suivi');
+    assert.equal(await note(p).count(), 0);
     await setMcp(p, { mode: 'error', code: 'server_unavailable', retryable: true });
-    await p.page.waitForFunction((sel) => /peut-être pas à jour/.test(document.querySelector(sel)?.textContent || ''), body('messages'));
-    assert.deepEqual(await groups(p), ['Acme (1)', 'Non rattachés (1)']);
-    assert.equal(await p.page.locator(`${body('messages')} .bubble`).count(), 2);
-    assert.match(await p.page.locator('#msg-fresh').innerText(), /Mis à jour le 27 nov\. à 09:30/);
+    await p.page.waitForFunction((sel) => /peut-être pas à jour/.test(document.querySelector(sel)?.textContent || ''), body('suivi'));
+    assert.match(await note(p).innerText(), /E-mails Outlook : peut-être pas à jour/);
+    assert.deepEqual(await acmeMails(p), ['Suite à notre échange']); // the data is kept
+    for (const t of await p.page.locator(`${body('suivi')} .sv-card`).allInnerTexts()) assert.doesNotMatch(t, /peut-être pas à jour/);
     await go(p, 'accueil');
     assert.match(await p.page.locator('#interviews').innerText(), /Point avec Acme/); // the data is kept
     assert.match(await p.page.locator('.home .todo-quiet').first().innerText(), /Outlook : peut-être pas à jour/);
     // back to normal on the next good delivery
     await setMcp(p, { mode: 'ok' });
-    await go(p, 'messages');
-    await p.page.waitForFunction((sel) => !/peut-être pas à jour/.test(document.querySelector(sel)?.textContent || ''), body('messages'));
+    await go(p, 'suivi');
+    await p.page.waitForFunction((sel) => !/peut-être pas à jour/.test(document.querySelector(sel)?.textContent || ''), body('suivi'));
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
@@ -247,11 +264,11 @@ test('transient error after a good delivery keeps the data with « peut-être pa
 test('approval_required: « Autoriser Outlook » calls callTool once on click and renders its result', async () => {
   const p = await open({ mcp: { mode: 'error', code: 'approval_required' } });
   try {
-    await go(p, 'messages', 'error');
-    const m = p.page.locator(body('messages'));
-    assert.match(await m.innerText(), /Autorisez l'accès à Outlook pour afficher vos messages\./);
-    assert.equal(await m.locator('.bubble').count(), 0);
-    const btn = m.locator('button', { hasText: 'Autoriser Outlook' });
+    await go(p, 'suivi', 'error');
+    const m = p.page.locator(body('suivi'));
+    assert.match(await note(p).innerText(), /Autorisez l'accès à Outlook pour afficher vos messages\./);
+    assert.equal(await m.locator('.sv-mail').count(), 0);
+    const btn = note(p).locator('button', { hasText: 'Autoriser Outlook' });
     assert.equal(await btn.count(), 1);
     await settle(p);
     assert.equal((await mcpCalls(p)).filter((c) => c.fn === 'callTool').length, 0, 'a watch never asks for approval');
@@ -259,8 +276,8 @@ test('approval_required: « Autoriser Outlook » calls callTool once on click an
     // slow refetch: the watches stay silent after the click, so only the callTool result can fill the screen
     await p.page.evaluate(() => { window.__fake.mcp.latencyMs = 600000; });
     await btn.click();
-    await go(p, 'messages');
-    assert.deepEqual(await groups(p), ['Acme (1)', 'Non rattachés (1)']);
+    await go(p, 'suivi');
+    assert.deepEqual(await acmeMails(p), ['Suite à notre échange']);
     const calls = (await mcpCalls(p)).filter((c) => c.fn === 'callTool');
     assert.equal(calls.length, 1);
     assert.equal(calls[0].args[0], SERVER);
@@ -276,8 +293,8 @@ test('approval_required: « Autoriser Outlook » calls callTool once on click an
 test('approval refused: the button stays, one call per click, nothing rendered', async () => {
   const p = await open({ mcp: { mode: 'error', code: 'approval_required', deny: true } });
   try {
-    await go(p, 'messages', 'error');
-    const pl = p.page.locator(body('messages'));
+    await go(p, 'suivi', 'error');
+    const pl = p.page.locator(body('suivi'));
     const btn = pl.locator('button', { hasText: 'Autoriser Outlook' });
     await btn.click();
     await p.page.waitForFunction(() => window.__calls.some((c) => c.fn === 'callTool'));
@@ -287,43 +304,31 @@ test('approval refused: the button stays, one call per click, nothing rendered',
     assert.equal(calls[0].args[1], 'outlook_email_search');
     assert.equal(await btn.count(), 1);
     assert.equal(await btn.isEnabled(), true);
-    assert.equal(await pl.locator('.bubble').count(), 0);
+    assert.equal(await pl.locator('.sv-mail').count(), 0);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
 
-test('« Marquer comme traité »: handled/{id} is written and the message shows as handled', async () => {
-  const p = await open();
-  try {
-    await go(p, 'accueil');
-    await p.page.waitForFunction(() => document.querySelector('#interviews'));
-    assert.match(await p.page.locator('#interviews').innerText(), /Point avec Acme/);
-    assert.equal((await p.page.locator('[data-count=messages]').innerText()).trim(), '2');
-    await go(p, 'messages');
-    await p.page.locator(`${body('messages')} [data-group="Acme"] button`, { hasText: 'Marquer comme traité' }).click();
-    await p.page.waitForFunction(() => window.__fake.db.docs['handled/AAMk-acme-1']?.message_id === 'AAMk-acme-1');
-    await p.page.waitForFunction((sel) => document.querySelector(`${sel} [data-group="Acme"] .bubble`)?.classList.contains('is-handled'), body('messages'));
-    assert.equal(await p.page.locator(`${body('messages')} [data-group="Acme"] button`).count(), 0);
-    assert.equal(await p.page.locator(`${body('messages')} button`, { hasText: 'Marquer comme traité' }).count(), 1);
-    await go(p, 'accueil');
-    await p.page.waitForFunction(() => document.querySelector('[data-count=messages]')?.textContent.trim() === '1');
-    assert.deepEqual(p.errors, []);
-  } finally { await p.close(); }
-});
-
-test('a message handled before the page opened is not « à traiter »', async () => {
-  const docs = { ...DOCS, 'handled/AAMk-inconnu-1': { message_id: 'AAMk-inconnu-1', at: '2026-11-26T10:00:00Z' } };
+// « Marquer comme traité » left with Messages; the handled/ store is still read (Accueil's « à traiter »), never written here.
+test('handled messages: a message handled before the page opened is not « à traiter »; Suivi shows e-mails whatever their state and writes nothing', async () => {
+  const docs = { ...DOCS, 'handled/AAMk-acme-1': { message_id: 'AAMk-acme-1', at: '2026-11-26T10:00:00Z' } };
   const p = await open({ docs });
   try {
-    await go(p, 'messages');
-    assert.equal(await p.page.locator(`${body('messages')} .bubble.is-handled`).count(), 1);
+    await go(p, 'accueil');
+    await p.page.waitForFunction(() => document.querySelector('[data-count=messages]')?.textContent.trim() === '1');
+    await go(p, 'suivi');
+    assert.deepEqual(await acmeMails(p), ['Suite à notre échange']);
+    await acme(p).locator('.sv-head').click(); // opens the sheet: nothing is marked
+    await p.page.locator('#app-detail').waitFor();
+    assert.deepEqual(Object.keys(await p.page.evaluate(() => window.__fake.db.docs)).filter((k) => k.startsWith('handled/')), ['handled/AAMk-acme-1']);
+    assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
 
 test('only the two read tools are watched, once per identity, with the documented inputs', async () => {
   const p = await open();
   try {
-    for (const s of ['accueil', 'messages', 'offres', 'messages']) await go(p, s);
+    for (const s of ['accueil', 'suivi', 'offres', 'suivi']) await go(p, s);
     await settle(p);
     const calls = await mcpCalls(p);
     assert.ok(calls.length > 0);
@@ -354,7 +359,7 @@ test('only the two read tools are watched, once per identity, with the documente
 test('a later snapshot with a new company domain adds one watch and re-registers none', async () => {
   const p = await open();
   try {
-    await go(p, 'messages');
+    await go(p, 'suivi');
     const before = (await mcpCalls(p)).length;
     await p.page.evaluate(async () => {
       const db = await claude.use('db');
@@ -372,30 +377,30 @@ test('a later snapshot with a new company domain adds one watch and re-registers
     assert.equal(added[0].fn, 'watchTool');
     // an Applied company is asked before an Evaluated one, but existing watches are left alone
     assert.deepEqual(added[0].args[2], { sender: 'borealis.test', afterDateTime: '2026-10-28T00:00:00.000Z', limit: 25 });
-    await go(p, 'messages'); // still ok: no bad_request from a duplicate registration
-    assert.deepEqual(await groups(p), ['Acme (1)', 'Non rattachés (1)']);
+    await go(p, 'suivi'); // still ok: no bad_request from a duplicate registration
+    assert.deepEqual(await acmeMails(p), ['Suite à notre échange']);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
 
-test('empty database: Messages shows its French empty state and Outlook is not started', async () => {
+test('empty database: Suivi shows its French empty state and Outlook is not started', async () => {
   const p = await openPage(browser, { url: server.url, now: NOW, fake: { db: { docs: {} }, mcp: { mode: 'ok', emails: EMAILS, events: EVENTS } } });
   try {
-    for (const s of ['messages']) {
-      await p.page.evaluate((n) => { location.hash = n; }, s);
-      await p.page.waitForFunction((sel) => document.querySelector(sel)?.dataset.view === 'gate-empty', body(s));
-      assert.match(await p.page.locator(`${body(s)} .empty`).innerText(), /synchronisation/);
-    }
+    await p.page.evaluate(() => { location.hash = 'suivi'; });
+    await p.page.waitForFunction((sel) => document.querySelector(sel)?.dataset.view === 'gate-empty', body('suivi'));
+    assert.match(await p.page.locator(`${body('suivi')} .empty`).innerText(), /synchronisation/);
     assert.deepEqual(await mcpCalls(p), []);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
 
-test('no message and no event: realistic empty states', async () => {
+test('no message and no event: the cards show without « Dernières nouvelles » or an interview, and no empty text', async () => {
   const p = await open({ mcp: { emails: [{ moreResults: false }], events: [] } });
   try {
-    await go(p, 'messages');
-    assert.match(await p.page.locator(`${body('messages')} .empty`).innerText(), /Aucun message lié à votre recherche/);
+    await go(p, 'suivi');
+    assert.equal(await acme(p).count(), 1);
+    assert.equal(await p.page.locator(`${body('suivi')} .sv-news, ${body('suivi')} .sv-int, ${body('suivi')} .empty, ${body('suivi')} [data-outlook-note]`).count(), 0);
+    assert.doesNotMatch(await p.page.locator(body('suivi')).innerText(), /Aucun message|Rien à afficher/);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
@@ -469,7 +474,7 @@ async function openClocked(fake) {
 const screenText = (p, name) => p.page.evaluate(async (n) => {
   location.hash = n;
   await new Promise((r) => setTimeout(r, 0));
-  return document.querySelector(`#screen-${n === 'messages' ? 'suivi' : n} .screen-body`).textContent.replace(/\s+/g, ' ');
+  return document.querySelector(`#screen-${n} .screen-body`).textContent.replace(/\s+/g, ' ');
 }, name);
 
 test('a sync cut short before any complete generation: every screen says so, Outlook starts from the meta', async () => {
@@ -480,14 +485,13 @@ test('a sync cut short before any complete generation: every screen says so, Out
     assert.match(await screenText(p, 'accueil'), /Chargement/);
     await p.page.clock.runFor(9000);
     const notice = /Synchronisation incomplète — les données seront rétablies à la prochaine session/;
-    for (const s of ['accueil', 'offres', 'messages']) {
+    for (const s of ['accueil', 'offres', 'suivi']) {
       await p.page.clock.runFor(100);
       assert.match(await screenText(p, s), notice, s);
     }
     await p.page.clock.runFor(100);
-    const msgs = await screenText(p, 'messages');
-    assert.match(msgs, /Suite à notre échange/); // matched to Acme through the meta's companies
-    assert.match(await p.page.evaluate(() => document.querySelector('#screen-suivi [data-group="Acme"]')?.textContent || ''), /Acme/);
+    assert.equal(await p.page.evaluate(() => CapOutlook.getState().mail.status), 'ok'); // matched through the meta's companies
+    assert.deepEqual(await p.page.evaluate(() => CapOutlook.getState().messages.map((m) => [m.id, m.company])), [['AAMk-acme-1', 'Acme'], ['AAMk-inconnu-1', null]]);
     const senders = await p.page.evaluate(() => window.__calls.filter((c) => c.ns === 'mcp' && c.args[2] && c.args[2].sender).map((c) => c.args[2].sender));
     assert.deepEqual(senders, ['acme.fr']);
     assert.deepEqual(p.errors, []);
@@ -502,7 +506,7 @@ test('an Outlook section still loading 10 s after start says « Outlook ne répo
     await p.page.clock.runFor(8000);
     const st = await p.page.evaluate(() => CapOutlook.getState());
     assert.deepEqual([st.mail.status, st.calendar.status], ['error', 'error']);
-    assert.match(await screenText(p, 'messages'), /Outlook ne répond pas pour l'instant\./);
+    assert.match(await screenText(p, 'suivi'), /Outlook ne répond pas pour l'instant\./);
     await p.page.clock.runFor(100);
     assert.match(await screenText(p, 'accueil'), /Outlook ne répond pas pour l'instant\./);
     await p.page.clock.runFor(60000); // the answer finally comes: the data replaces the message
@@ -519,7 +523,7 @@ test('calendar window across a daylight-saving change: Monday 00:00 and the hori
   ]) {
     const p = await open({ now });
     try {
-      await go(p, 'messages');
+      await go(p, 'suivi');
       const cal = (await mcpCalls(p)).filter((c) => c.args[1] === 'outlook_calendar_search').map((c) => c.args[2]);
       assert.equal(cal.length, 1, now);
       assert.equal(cal[0].afterDateTime, after, now);

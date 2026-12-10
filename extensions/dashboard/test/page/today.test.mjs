@@ -151,7 +151,7 @@ test('today shows week bars from bilan', async () => {
     // a row opens the offer's sheet
     await p.page.locator('#top-offers .row[data-open="21"]').click();
     await p.page.locator('#app-detail').waitFor();
-    assert.equal(await p.page.locator('#app-detail .dlg-title').innerText(), 'Kappa Conseil');
+    assert.equal(await p.page.locator('#app-detail .fiche-co').innerText(), 'Kappa Conseil');
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });

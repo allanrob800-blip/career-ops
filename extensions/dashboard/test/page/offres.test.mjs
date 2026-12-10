@@ -73,12 +73,15 @@ async function open(opts = {}) {
   const { docs = offresDocs(), comments, device = PHONE, ...rest } = opts;
   const fake = { db: { docs: structuredClone(docs) }, mcp: { mode: 'ok', emails: EMAILS, events: EVENTS }, ...(comments ? { comments } : {}) };
   const p = await openPage(browser, { url: server.url, now: NOW, reducedMotion: true, device, fake, hash: 'offres', ...rest });
+  // the sheet shows the first page of the CV (/_blob/<id>): served as a 1x1 PNG
+  await p.context.route(/\/_blob\//, (route) => route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from(PNG_1PX, 'base64') }));
   p.page.setDefaultTimeout(5000);
   p.dialogs = [];
   p.page.on('dialog', (d) => { p.dialogs.push(d.message()); d.dismiss().catch(() => {}); });
   await p.page.waitForFunction(() => document.querySelector('#screen-offres .screen-body')?.dataset.view === 'offres');
   return p;
 }
+const PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 const B = '#screen-offres .screen-body';
 const settle = (p) => p.page.evaluate(() => new Promise((r) => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(r)), 80)));
 const shot = async (p, name) => { if (SHOTS) await p.page.screenshot({ path: join(SHOTS, `${name}.png`), fullPage: true }); };
@@ -389,7 +392,7 @@ test('a row opens the sheet on a phone; focus goes back to the row on close', as
     await row.click();
     const dlg = p.page.locator('#app-detail[role=dialog]');
     await dlg.waitFor();
-    assert.match(await dlg.locator('.dlg-title').innerText(), /Kappa Conseil/);
+    assert.match(await dlg.locator('.fiche-co').innerText(), /Kappa Conseil/);
     assert.equal(await p.page.locator('#offres-pane').isVisible(), false);
     await p.page.keyboard.press('Escape');
     await dlg.waitFor({ state: 'detached' });
@@ -398,7 +401,7 @@ test('a row opens the sheet on a phone; focus goes back to the row on close', as
     await seg(p, 'ecartees').click();
     await p.page.locator(`${B} [data-open="9"]`).click();
     await dlg.waitFor();
-    assert.match(await dlg.locator('.dlg-title').innerText(), /Juliet Exemple/);
+    assert.match(await dlg.locator('.fiche-co').innerText(), /Juliet Exemple/);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
@@ -416,20 +419,20 @@ test('split view at 1280px', async () => {
     assert.match(await pane.innerText(), /Choisis une offre/);
     // a row shows its sheet in the pane, not in a dialog; the row is marked as the one shown
     await p.page.locator(`${B} [data-open="21"]`).click();
-    await pane.locator('[data-block=head]').waitFor();
-    assert.match(await pane.locator('.pane-title').innerText(), /Kappa Conseil/);
+    await pane.locator('[data-sec=head]').waitFor();
+    assert.match(await pane.locator('.fiche-co').innerText(), /Kappa Conseil/);
     assert.equal(await p.page.locator('.dlg[role=dialog]').count(), 0);
     assert.equal(await p.page.locator(`${B} [data-open="21"]`).getAttribute('aria-current'), 'true');
     assert.equal(await p.page.locator(`${B} [data-open="1"]`).getAttribute('aria-current'), null);
-    // a note typed in the pane survives a repaint caused by new data
-    await pane.evaluate((e) => { const d = e.querySelector('.suivi-other'); if (d) d.open = true; });
-    await pane.locator('#detail-note').fill('à garder');
+    // a value typed in the pane survives a repaint caused by new data
+    await pane.locator('.form-row[data-fill=mobility]').click();
+    await pane.getByLabel('Mobilité').fill('à garder');
     await p.page.evaluate(() => CapData.requestNote(2, 'une note'));
     await settle(p);
-    assert.equal(await pane.locator('#detail-note').inputValue(), 'à garder');
+    assert.equal(await pane.getByLabel('Mobilité').inputValue(), 'à garder');
     // another row replaces it
     await p.page.locator(`${B} [data-open="1"]`).click();
-    await p.page.waitForFunction(() => /Acme/.test(document.querySelector('#offres-pane .pane-title')?.textContent || ''));
+    await p.page.waitForFunction(() => /Acme/.test(document.querySelector('#offres-pane .fiche-co')?.textContent || ''));
     assert.equal(await p.page.locator(`${B} [data-open="21"]`).getAttribute('aria-current'), null);
     // no horizontal overflow
     const sw = await p.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

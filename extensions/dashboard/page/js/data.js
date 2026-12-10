@@ -89,6 +89,8 @@
       list.push({
         id, type: str(b.type), ref: Number.isInteger(b.ref) ? b.ref : null,
         to_status: str(b.to_status), note: str(b.note), url: str(b.url), created_at: str(b.created_at),
+        // kit: key and value; why / retouche: text (the sheet shows what was sent until the next sync)
+        key: str(b.key), value: str(b.value), text: str(b.text),
         state, reason: str(b.reason), applied_at: str(b.applied_at),
       });
     }

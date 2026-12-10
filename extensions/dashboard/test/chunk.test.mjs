@@ -197,3 +197,24 @@ test('syncPlan: every write of new parts stays within the 16 KB target unless it
   for (const b of setBatches) assert.ok(b.length === 1 || size(b) <= 16000, `batch of ${b.length} ops is ${size(b)} bytes`);
   assert.equal(batches.at(-1)[0].path, 'snapshot/meta');
 });
+
+test('toDocs: ecartees_triage gets its own parts like proposals; routine stays in snapshot/meta', () => {
+  const s = { ...fakeSnapshot({ apps: 1 }), routine: { at: null, echecs: [], heure: '07:00' },
+    ecartees_triage: [{ url: 'https://jobs.exemple.test/1', company: 'Exemple', role: null, raison: 'Hors zone', at: '2026-11-26T06:00:00.000Z' }] };
+  const docs = toDocs(s);
+  const meta = docs[0].data;
+  assert.deepEqual(meta.routine, s.routine);
+  assert.equal('ecartees_triage' in meta, false);
+  const part = docs.find((d) => d.path === 'snapshot/ecartees_triage-g20261127T100000000Z-0');
+  assert.deepEqual(part.data.items, s.ecartees_triage);
+  assert.ok(meta.parts.includes(part.path));
+});
+
+test('toDocs: analyses gets its own parts and is not in snapshot/meta', () => {
+  const s = { ...fakeSnapshot({ apps: 1 }), analyses: [{ id: 'a', url: 'https://jobs.exemple.test/1', state: 'faite', num: 4, raison: null, requested_at: '2026-11-26T06:00:00.000Z' }] };
+  const docs = toDocs(s);
+  assert.equal('analyses' in docs[0].data, false);
+  const part = docs.find((d) => d.path === 'snapshot/analyses-g20261127T100000000Z-0');
+  assert.deepEqual(part.data.items, s.analyses);
+  assert.ok(docs[0].data.parts.includes(part.path));
+});

@@ -1,18 +1,27 @@
-/* Cap — page shell: hash routing (three screens), navigation, render coordinator, stored preferences, opening reveal. Classic script. */
+/* Cap — page shell: hash routing (four tabs), the old links, the render coordinator, the stored « réduire les
+ * animations », and the offer sheet opened from any tab. Classic script. */
 (() => {
   'use strict';
-  const ROUTES = ['accueil', 'offres', 'messages'];
-  const LEGACY = { candidatures: 'offres' }; // old links (bookmarks, notifications); any other unknown hash shows accueil
+  const ROUTES = ['aujourdhui', 'offres', 'candidatures', 'documents'];
+  // old links (bookmarks, notifications): rewritten in place; any other unknown hash shows aujourdhui
+  const LEGACY = { accueil: 'aujourdhui', suivi: 'candidatures', messages: 'candidatures', candidatures: 'candidatures' };
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 
+  const hashName = () => location.hash.replace(/^#/, '');
   function currentRoute() {
-    const h = location.hash.replace(/^#/, '');
+    const h = hashName();
     if (ROUTES.includes(h)) return h;
-    return Object.hasOwn(LEGACY, h) ? LEGACY[h] : 'accueil';
+    return Object.hasOwn(LEGACY, h) ? LEGACY[h] : 'aujourdhui';
+  }
+  // An old or unknown hash becomes the route's own, without a history entry and without a hashchange.
+  function normalizeHash() {
+    const h = hashName();
+    if (h && h !== currentRoute()) history.replaceState(null, '', `#${currentRoute()}`);
   }
 
   function render() {
+    normalizeHash();
     const route = currentRoute();
     $$('[data-screen]').forEach((el) => { el.hidden = el.dataset.screen !== route; });
     $$('[data-route]').forEach((el) => {
@@ -27,9 +36,8 @@
   }
 
   // ---- render coordinator: one CapData subscription, the current screen re-renders on change ----
-  const ACCENTS = ['corail', 'vert-eau', 'violet', 'bleu', 'ambre']; // the only values that reach data-accent
-  const DEFAULT_PREFS = { weekly_goal: 3, accent: 'corail', reduced_motion: false };
-  const ctx = {}; // shared screen context; ctx.outlook is the latest CapOutlook state
+  const DEFAULT_PREFS = { weekly_goal: 3, reduced_motion: false };
+  const ctx = {}; // shared screen context; ctx.outlook is the latest CapOutlook state, ctx.wake the latest CapWake.status()
   let lastRoute = null;
   let dataState = null;
   let frame = 0;
@@ -39,8 +47,6 @@
   const prefs = () => ({ ...DEFAULT_PREFS, ...(dataState && dataState.prefs), ...override });
   function applyPrefs(p) {
     const root = document.documentElement;
-    // whitelist: a stored value outside ACCENTS (unknown or hostile) falls back to the default accent
-    if (ACCENTS.includes(p.accent)) root.dataset.accent = p.accent; else delete root.dataset.accent;
     if (p.reduced_motion === true) root.dataset.motion = 'reduce'; else delete root.dataset.motion;
   }
   // Drops the overrides the stored prefs now carry.
@@ -74,21 +80,49 @@
     section.__capEnter = setTimeout(() => section.classList.remove('is-entering'), 1000);
   }
 
+  const view = () => ({ ...(dataState || { status: 'loading', snapshot: null, pending: [] }), prefs: prefs() });
+  // ctx.wake: whether the page can wake Claude (CapWake.status()), asked again at each paint, one question at a time;
+  // a new answer repaints. Undefined until the first answer.
+  let asking = false;
+  function askWake() {
+    if (asking || !globalThis.CapWake) return;
+    asking = true;
+    CapWake.status().then((s) => {
+      asking = false;
+      if (ctx.wake !== s) { ctx.wake = s; schedule(); }
+    }, () => { asking = false; });
+  }
   function paint(entering) {
     frame = 0;
+    askWake();
     const route = currentRoute();
     const section = $('#screen-' + route);
     const body = $('.screen-body', section);
-    const screen = globalThis.Screens && globalThis.Screens[route];
-    if (!screen || typeof screen.render !== 'function') return;
-    const before = body.dataset.view;
-    const view = { ...(dataState || { status: 'loading', snapshot: null, pending: [] }), prefs: prefs() };
-    try { screen.render(body, view, ctx); }
-    catch (e) { console.error('Cap: render failed', e); }
-    const now = body.dataset.view || '';
-    if ((entering || now !== before) && !now.startsWith('gate-')) enter(section);
+    const screen = (globalThis.Screens || {})[route];
+    const v = view();
+    if (screen && typeof screen.render === 'function') {
+      const before = body.dataset.view;
+      try { screen.render(body, v, ctx); }
+      catch (e) { console.error('Cap: render failed', e); }
+      const now = body.dataset.view || '';
+      if ((entering || now !== before) && !now.startsWith('gate-')) enter(section);
+    }
+    sheet(v);
   }
   const schedule = () => { if (!frame) frame = requestAnimationFrame(() => paint(false)); };
+
+  // ---- the offer sheet, over whichever tab is shown: CapFiche gets every state (its open sheet stays live), and an
+  // application asked for (CapApp.openApp, CapUI.intent.openApp) opens as soon as the snapshot holds it.
+  function sheet(v) {
+    if (!globalThis.CapFiche) return;
+    try {
+      CapFiche.refresh(v, ctx); // ctx.wake: the sheet's state lines say when Claude cannot be woken
+      const n = globalThis.CapUI ? CapUI.intent.openApp : null;
+      if (n == null || !v.snapshot) return;
+      delete CapUI.intent.openApp;
+      CapFiche.open(n);
+    } catch (e) { console.error('Cap: sheet failed', e); }
+  }
 
   // Outlook starts once, with the first snapshot that carries companies (never from a render). Later snapshots
   // and handled-message changes only refresh it: existing watches are never registered again.
@@ -103,37 +137,26 @@
     CapOutlook.start(companies, (o) => { ctx.outlook = o; schedule(); });
   }
 
-  // ---- opening: a circular reveal of #stage and a blur lift of #main, once per load ----
-  // <html class="cap-boot"> hides #stage (CSS, motion allowed only) until the first data and the stored prefs are
-  // known, so the reveal shows real content and honours a stored « réduire les animations ». The wrappers that
-  // animate carry no backdrop-filter themselves. No answer within BOOT_MS: the page shows itself without the reveal.
+  // ---- opening: <html class="cap-boot"> hides #stage (CSS, motion allowed only) until the first data and the stored
+  // prefs are known, so a stored « réduire les animations » is honoured from the first frame. No answer within
+  // BOOT_MS: the page shows itself anyway.
   const BOOT_MS = 1000;
   const html = document.documentElement;
-  const stage = $('#stage');
   let booted = false;
-  function finishBoot(reveal) {
+  function finishBoot() {
     if (booted) return;
     booted = true;
     clearTimeout(bootTimer);
-    if (reveal && stage && globalThis.CapUI && !CapUI.reduced()) {
-      const done = () => html.classList.remove('cap-open');
-      // only the reveal's own events: lifting cap-boot cancels the CSS failsafe (cap-failsafe) on #stage too
-      const mine = (e) => e.target === stage && e.animationName === 'cap-reveal';
-      stage.addEventListener('animationend', (e) => { if (mine(e)) done(); });
-      stage.addEventListener('animationcancel', (e) => { if (mine(e)) done(); });
-      setTimeout(done, 1200); // safety: never leave the class behind
-      html.classList.add('cap-open');
-    }
     html.classList.remove('cap-boot');
   }
-  const bootTimer = setTimeout(() => finishBoot(false), BOOT_MS);
-  if (!globalThis.CapUI || CapUI.reduced()) finishBoot(false);
+  const bootTimer = setTimeout(finishBoot, BOOT_MS);
+  if (!globalThis.CapUI || CapUI.reduced()) finishBoot();
 
   function onState(s) {
     dataState = s;
     settle(s.prefs);
     applyPrefs(prefs());
-    if (s.status === 'unavailable' || (s.status !== 'loading' && s.prefs_loaded)) finishBoot(true);
+    if (s.status === 'unavailable' || (s.status !== 'loading' && s.prefs_loaded)) finishBoot();
     try { syncOutlook(s); } catch (e) { console.error('Cap: Outlook sync failed', e); }
     schedule();
   }
@@ -141,7 +164,7 @@
   window.addEventListener('hashchange', render);
 
   globalThis.CapApp = {
-    ROUTES, ACCENTS, currentRoute, render, prefs, setPrefs,
+    ROUTES, currentRoute, render, prefs, setPrefs,
     state: () => dataState,
     setContext(partial) { Object.assign(ctx, partial); schedule(); },
     // Goes to a screen; repaints it when it is already shown (so a pending CapUI.intent is consumed).
@@ -149,10 +172,11 @@
       if (!ROUTES.includes(route)) return;
       if (currentRoute() === route) paint(false); else location.hash = route;
     },
+    // Opens the sheet of application `num` over the current tab (no navigation); before the data is there, once it is.
     openApp(num) {
       if (!globalThis.CapUI) return;
       CapUI.intent.openApp = num;
-      CapApp.show('offres'); // Offres consumes the intent and opens the sheet
+      paint(false);
     },
     // Tests that drive CapData themselves set globalThis.CAP_MANUAL_START before load and call connect().
     connect() { if (globalThis.CapData) CapData.start(onState); },

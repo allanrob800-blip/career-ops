@@ -129,8 +129,10 @@ export function foldAccents(s) {
 // multi-word keyword is a substring test, so without the collapse the
 // positive "product manager" missed and the negative "sales engineer" let
 // the posting through.
+// Typographic apostrophes fold to ': French boards write "Ingénieur d’affaires"
+// with U+2019 while a config usually types "d'affaires", and the two never matched.
 export function foldTitle(s) {
-  return foldAccents(String(s ?? '').toLowerCase()).replace(/\s+/g, ' ');
+  return foldAccents(String(s ?? '').toLowerCase()).replace(/[\u2018\u2019\u02bc\u2032]/g, "'").replace(/\s+/g, ' ');
 }
 
 export function compileKeyword(kw) {

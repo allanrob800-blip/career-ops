@@ -1,13 +1,13 @@
 /*
  * CapData: the page's data layer over the artifact `db` namespace (runtime contract 0.2.99).
- * One listener per query (snapshot / requests / handled collections, settings/prefs doc),
+ * One listener per query (snapshot / requests / handled collections, settings/prefs and settings/visite docs),
  * generation-safe snapshot assembly, change requests, preferences, handled messages.
  * Everything read from the db is untrusted data: this file never builds markup.
  */
 (() => {
   'use strict';
 
-  const DEFAULT_PREFS = Object.freeze({ weekly_goal: 3, accent: 'corail', reduced_motion: false });
+  const DEFAULT_PREFS = Object.freeze({ weekly_goal: 3, accent: 'bleu', reduced_motion: false });
   const GOAL_MIN = 1, GOAL_MAX = 10; // the settings screen's range
   const STATUSES = ['Evaluated', 'Speculative', 'Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected', 'Discarded', 'SKIP'];
   const CONTROL = /[\u0000-\u001F\u007F]/;
@@ -34,9 +34,18 @@
   let failed = false; // terminal listener error / timeout with nothing to show
   let prefsCur = null; // last known prefs (listener or own write)
   let prefsSeen = false; // the prefs listener has delivered: `prefs` is the stored value, not a default
+  let visitCur = null; // the last visit recorded ({at}), or null
+  let visitSeen = false; // the visit listener has delivered (or failed): `visit` is the stored value
+  // The visit stored before this page session: the first value the listener delivers, kept as is afterwards (this
+  // page's saveVisit and later deliveries change `visit`, never this). The reference of « since the last visit ».
+  let visitPrev = null;
+  let visitPrevSeen = false;
 
   const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
   const str = (v) => (typeof v === 'string' ? v : null);
+  // An ISO date-time (what saveVisit writes and the morning screen compares), else null.
+  const isoAt = (v) => (typeof v === 'string' && v.length <= 40 && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(v) && !Number.isNaN(Date.parse(v)) ? v : null);
+  const normVisit = (body) => (isObj(body) && isoAt(body.at) ? { at: body.at } : null);
 
   function normPrefs(body) {
     const out = { ...DEFAULT_PREFS };
@@ -52,7 +61,7 @@
   function assemble() {
     const meta = snapDocs && snapDocs.get('meta');
     if (!isObj(meta) || !Array.isArray(meta.parts) || meta.generation == null) return null;
-    const out = { apps: [], offers: [], reports: [], proposals: [] };
+    const out = { apps: [], offers: [], reports: [], proposals: [], ecartees_triage: [], analyses: [] };
     for (const path of meta.parts) {
       if (typeof path !== 'string') return null;
       const id = path.split('/')[1];
@@ -79,8 +88,10 @@
       }
       list.push({
         id, type: str(b.type), ref: Number.isInteger(b.ref) ? b.ref : null,
-        to_status: str(b.to_status), note: str(b.note), created_at: str(b.created_at),
-        state, reason: str(b.reason),
+        to_status: str(b.to_status), note: str(b.note), url: str(b.url), created_at: str(b.created_at),
+        // kit: key and value; why / retouche: text (the sheet shows what was sent until the next sync)
+        key: str(b.key), value: str(b.value), text: str(b.text),
+        state, reason: str(b.reason), applied_at: str(b.applied_at),
       });
     }
     return list.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
@@ -102,6 +113,12 @@
       // what the stored meta alone tells (Outlook can start from its companies when no snapshot is complete)
       meta: isObj(meta) ? { generated_at: str(meta.generated_at), companies: Array.isArray(meta.companies) ? meta.companies : [] } : null,
       prefs_loaded: prefsSeen || failed,
+      // the last visit recorded (settings/visite, this page's own write included); visit_loaded once it is known
+      visit: visitCur ? { ...visitCur } : null,
+      visit_loaded: visitSeen || failed,
+      // the visit stored before this page session opened (« since the last visit »); visit_previous_loaded once known
+      visit_previous: visitPrev ? { ...visitPrev } : null,
+      visit_previous_loaded: visitPrevSeen || failed,
       synced_at: kept ? str(kept.generated_at) : null,
       stale: failed && !!kept,
     };
@@ -150,6 +167,11 @@
     listen('requests', (n, e) => db.collection('requests').onSnapshot(n, e), (qs) => { reqDocs = bodies(qs); for (const id of reqDocs.keys()) ownReqs.delete(id); });
     listen('handled', (n, e) => db.collection('handled').onSnapshot(n, e), (qs) => { handledBodies = bodies(qs); });
     listen('prefs', (n, e) => db.doc('settings/prefs').onSnapshot(n, e), (s) => { prefsBody = s.exists ? s.data() : null; prefsCur = normPrefs(prefsBody); prefsSeen = true; });
+    listen('visit', (n, e) => db.doc('settings/visite').onSnapshot(n, e), (s) => {
+      visitCur = normVisit(s.exists ? s.data() : null);
+      visitSeen = true;
+      if (!visitPrevSeen) { visitPrev = visitCur; visitPrevSeen = true; }
+    });
   }
 
   function start(cb) {
@@ -214,6 +236,7 @@
     ownReqs.set(id, body);
     try { await serial(`requests/${id}`, () => writeWithRetry(() => d.collection('requests').doc(id).set(body))); }
     catch (e) { ownReqs.delete(id); throw e; }
+    return { id };
   }
 
   // The status the row will have once Claude applies what is already asked: the target of its latest
@@ -249,7 +272,9 @@
     return getDb().then((d) => serial('requests:status', async () => {
       const from_status = expectedStatus(ref);
       if (!from_status) throw new Error('Candidature introuvable dans les données synchronisées');
-      await writeRequest(d, { type: 'status', ref, from_status, to_status, created_at: stamp(), state: 'pending' });
+      const dup = recentPending((b) => b.type === 'status' && b.ref === ref, (b) => b.to_status === to_status);
+      if (dup) return { id: dup.id };
+      return writeRequest(d, { type: 'status', ref, from_status, to_status, created_at: stamp(), state: 'pending' });
     }));
   }
 
@@ -270,7 +295,11 @@
       checkRef(ref);
       note = oneLine(raw, 'Note'); // a Return in the field is a space in the tracker's one-line cell
     } catch (e) { return Promise.reject(e); }
-    return getDb().then((d) => writeRequest(d, { type: 'note', ref, note, created_at: stamp(), state: 'pending' }));
+    return getDb().then((d) => serial(`wake:note:${ref}`, async () => {
+      const dup = recentPending((b) => b.type === 'note' && b.ref === ref, (b) => b.note === note);
+      if (dup) return { id: dup.id };
+      return writeRequest(d, { type: 'note', ref, note, created_at: stamp(), state: 'pending' });
+    }));
   }
 
   // why (« Pourquoi cette entreprise ? ») and retouche texts go to the dossier store, which refuses a line break.
@@ -280,7 +309,11 @@
       checkRef(ref);
       text = oneLine(raw, 'Réponse');
     } catch (e) { return Promise.reject(e); }
-    return getDb().then((d) => writeRequest(d, { type, ref, text, created_at: stamp(), state: 'pending' }));
+    return getDb().then((d) => serial(`wake:${type}:${ref}`, async () => {
+      const dup = recentPending((b) => b.type === type && b.ref === ref, (b) => b.text === text);
+      if (dup) return { id: dup.id };
+      return writeRequest(d, { type, ref, text, created_at: stamp(), state: 'pending' });
+    }));
   }
   const requestWhy = (ref, raw) => requestText('why', ref, raw);
   const requestRetouche = (ref, raw) => requestText('retouche', ref, raw);
@@ -293,18 +326,30 @@
       checkRef(ref);
       if (typeof prepared_at !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(prepared_at) || Number.isNaN(Date.parse(prepared_at))) throw new Error('Dossier sans date de préparation');
     } catch (e) { return Promise.reject(e); }
-    return getDb().then((d) => writeRequest(d, { type: 'valider', ref, prepared_at, created_at: stamp(), state: 'pending' }));
+    return getDb().then((d) => serial(`wake:valider:${ref}`, async () => {
+      const dup = recentPending((b) => (b.type === 'valider' || b.type === 'devalider') && b.ref === ref, (b) => b.type === 'valider' && b.prepared_at === prepared_at);
+      if (dup) return { id: dup.id };
+      return writeRequest(d, { type: 'valider', ref, prepared_at, created_at: stamp(), state: 'pending' });
+    }));
   }
   function requestUnvalidate(ref) {
     try { checkRef(ref); } catch (e) { return Promise.reject(e); }
-    return getDb().then((d) => writeRequest(d, { type: 'devalider', ref, created_at: stamp(), state: 'pending' }));
+    return getDb().then((d) => serial(`wake:valider:${ref}`, async () => {
+      const dup = recentPending((b) => (b.type === 'valider' || b.type === 'devalider') && b.ref === ref, (b) => b.type === 'devalider');
+      if (dup) return { id: dup.id };
+      return writeRequest(d, { type: 'devalider', ref, created_at: stamp(), state: 'pending' });
+    }));
   }
 
   // « J'ai contacté » (contacte), « Préparer le dossier » (preparer), « J'ai relancé » (relance): no text, only the ref.
   // Claude refuses the ones that cannot apply (no contact, a row not sent) and says why in the request.
   const noTextRequest = (type) => (ref) => {
     try { checkRef(ref); } catch (e) { return Promise.reject(e); }
-    return getDb().then((d) => writeRequest(d, { type, ref, created_at: stamp(), state: 'pending' }));
+    return getDb().then((d) => serial(`wake:${type}:${ref}`, async () => {
+      const dup = recentPending((b) => b.type === type && b.ref === ref);
+      if (dup) return { id: dup.id };
+      return writeRequest(d, { type, ref, created_at: stamp(), state: 'pending' });
+    }));
   };
   const requestContacted = noTextRequest('contacte');
   const requestPrepare = noTextRequest('preparer');
@@ -333,10 +378,134 @@
     return best ? { type: best.type, at: best.at } : null;
   }
 
-  // The latest still-pending request of this type for a row ({at}: its created_at), or null.
+  // The latest still-pending request of this type for a row ({at, id}), or null.
   function pendingOf(ref, type) {
     const best = typeof type === 'string' ? latestPending(ref, [type]) : null;
-    return best ? { at: best.at } : null;
+    return best ? { at: best.at, id: best.id } : null;
+  }
+
+  // ---- sort requests: « Remettre » / « Écarter » an evaluated offer (ref), « Remettre » a posting set aside at triage (url) ----
+  // One request at a time per target: a second call while one is being written waits for it; a call whose verdict is
+  // already the target's latest pending request writes nothing (two close clicks give one request, the latest wins).
+  const SORT_TYPES = ['remettre', 'ecarter'];
+  const DEDUP_MS = 60000; // a same-target request still pending and this recent is reused, not written again
+  const URL_MAX = 500;
+  function latestSort(match) {
+    let best = null;
+    const seen = new Set();
+    const consider = (id, b) => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      if (!isObj(b) || b.state !== 'pending' || !match(b)) return;
+      const t = str(b.created_at) || '';
+      if (!best || t > best.at || (t === best.at && id > best.id)) best = { at: t, id, type: b.type, body: b };
+    };
+    for (const [id, b] of reqDocs) consider(id, b);
+    for (const [id, b] of ownReqs) consider(id, b);
+    return best;
+  }
+  function sortRequest(type, ref) {
+    try { checkRef(ref); } catch (e) { return Promise.reject(e); }
+    return getDb().then((d) => serial(`requests:sort:${ref}`, async () => {
+      const last = latestSort((b) => SORT_TYPES.includes(b.type) && b.ref === ref);
+      if (last && last.type === type) return { id: last.id };
+      return writeRequest(d, { type, ref, created_at: stamp(), state: 'pending' });
+    }));
+  }
+  const requestRemettre = (ref) => sortRequest('remettre', ref);
+  const requestEcarter = (ref) => sortRequest('ecarter', ref);
+  // The same checks as apply-requests' validate: https, at most 500 characters, no control character, space or |.
+  function checkUrl(url) {
+    let ok = typeof url === 'string' && url.length <= URL_MAX && !CONTROL.test(url) && !/[\s|]/.test(url);
+    if (ok) { try { const u = new URL(url); ok = u.protocol === 'https:' && !!u.hostname; } catch { ok = false; } }
+    if (!ok) throw new Error('Adresse d\'offre invalide');
+  }
+  function requestRemettreUrl(url) {
+    try { checkUrl(url); } catch (e) { return Promise.reject(e); }
+    return getDb().then((d) => serial(`wake:remettre_url:${url}`, async () => {
+      const last = latestSort((b) => b.type === 'remettre_url' && b.url === url);
+      if (last) return { id: last.id };
+      return writeRequest(d, { type: 'remettre_url', url, created_at: stamp(), state: 'pending' });
+    }));
+  }
+
+  // The latest still-pending request matching, created in the last 60 s ({id}), or null.
+  // `same(body)` also has to hold for the LATEST pending request matching, so a different request in between
+  // (valider, devalider, valider) is still written.
+  function recentPending(match, same) {
+    const last = latestSort(match);
+    if (!last || (same && !same(last.body))) return null;
+    const t = Date.parse(last.at);
+    return Date.now() - t <= DEDUP_MS ? last : null;
+  }
+
+  // « Analyser » an offer link (url, and optionally the pasted text of the posting): the same checks as apply-requests.
+  const TEXT_MAX = 20000;
+  function requestAnalyse(url, text) {
+    let body;
+    try {
+      checkUrl(url);
+      body = { type: 'analyser', url };
+      if (text !== undefined && text !== null && !(typeof text === 'string' && !text.trim())) {
+        if (typeof text !== 'string') throw new Error('Texte invalide');
+        if (text.length > TEXT_MAX) throw new Error('Texte trop long (20 000 caractères maximum)');
+        if (/[\u0000-\u0008\u000B-\u001F\u007F]/.test(text)) throw new Error('Texte : caractères de contrôle interdits');
+        body.text = text;
+      }
+    } catch (e) { return Promise.reject(e); }
+    return getDb().then((d) => serial(`wake:analyser:${url}`, async () => {
+      const dup = recentPending((b) => b.type === 'analyser' && b.url === url, (b) => b.text === body.text);
+      if (dup) return { id: dup.id };
+      return writeRequest(d, { ...body, created_at: stamp(), state: 'pending' });
+    }));
+  }
+
+  // A kit value (notice, salary_sentence, mobility) the candidate confirmed: one line, 1 to 300 characters.
+  const KIT_KEYS = ['notice', 'salary_sentence', 'mobility'];
+  function requestKit(key, value) {
+    try {
+      if (!KIT_KEYS.includes(key)) throw new Error('Champ inconnu');
+      if (typeof value !== 'string' || !value.trim()) throw new Error('Valeur vide');
+      if (value.length > 300) throw new Error('Valeur trop longue (300 caractères maximum)');
+      if (CONTROL.test(value)) throw new Error('Valeur : une seule ligne, sans caractères de contrôle');
+    } catch (e) { return Promise.reject(e); }
+    return getDb().then((d) => serial(`wake:kit:${key}`, async () => {
+      const dup = recentPending((b) => b.type === 'kit' && b.key === key, (b) => b.value === value);
+      if (dup) return { id: dup.id };
+      return writeRequest(d, { type: 'kit', key, value, created_at: stamp(), state: 'pending' });
+    }));
+  }
+
+  // « Faire réparer » (a known souci) and « Annuler » (a code correction): the same checks as apply-requests, one pending
+  // request per target, a repeat within 60 s reuses it.
+  const SOUCIS = ['routine_echec', 'routine_absente', 'donnees_anciennes'];
+  function requestDepanner(souci) {
+    if (typeof souci !== 'string' || !SOUCIS.includes(souci)) return Promise.reject(new Error('Souci inconnu'));
+    return getDb().then((d) => serial(`wake:depanner:${souci}`, async () => {
+      const dup = recentPending((b) => b.type === 'depanner' && b.souci === souci);
+      if (dup) return { id: dup.id };
+      return writeRequest(d, { type: 'depanner', souci, created_at: stamp(), state: 'pending' });
+    }));
+  }
+  function requestAnnulerCorrection(id) {
+    if (typeof id !== 'string' || !/^c-[a-z0-9-]{8,32}$/.test(id)) return Promise.reject(new Error('Réparation inconnue'));
+    return getDb().then((d) => serial(`wake:annuler_correction:${id}`, async () => {
+      const dup = recentPending((b) => b.type === 'annuler_correction' && b.id === id);
+      if (dup) return { id: dup.id };
+      return writeRequest(d, { type: 'annuler_correction', id, created_at: stamp(), state: 'pending' });
+    }));
+  }
+
+  // Records a visit: settings/visite = {at} (Aujourd'hui, once per page session). A write before the stored visit is
+  // known fixes visit_previous to what is known then (null).
+  function saveVisit(at) {
+    if (!isoAt(at)) return Promise.reject(new Error('Date de visite invalide'));
+    return getDb().then((d) => serial('settings/visite', async () => {
+      if (!visitPrevSeen) { visitPrev = visitCur; visitPrevSeen = true; }
+      await writeWithRetry(() => d.doc('settings/visite').set({ at }));
+      visitCur = { at };
+      emit();
+    }));
   }
 
   function savePrefs(partial) {
@@ -402,5 +571,6 @@
   }
 
   globalThis.CapData = { start, stop, getState: currentState, requestStatus, requestNote, requestWhy, requestRetouche,
-    requestValidate, requestUnvalidate, requestContacted, requestPrepare, requestRelance, pendingValidation, pendingOf, expectedStatus, savePrefs, markHandled, handledIds, encodeSeg, STATUSES };
+    requestAnalyse, requestKit, requestDepanner, requestAnnulerCorrection, requestValidate, requestUnvalidate, requestContacted, requestPrepare, requestRelance, requestRemettre, requestEcarter, requestRemettreUrl,
+    pendingValidation, pendingOf, expectedStatus, savePrefs, saveVisit, markHandled, handledIds, encodeSeg, STATUSES };
 })();

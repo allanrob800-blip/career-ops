@@ -721,7 +721,9 @@ export function classifyReply(cand) {
   const subject = cand.subject || '';
   const body = cand.body_snippet || '';
   const text = `${cand.from || ''} ${subject} ${body}`;
-  const textLower = text.toLowerCase();
+  // Typographic apostrophes (’) are folded so French phrases such as
+  // "n'a pas été retenue" match however the mail client wrote them.
+  const textLower = text.toLowerCase().replace(/[\u2019\u02bc]/g, "'");
   const signal = cand.signal || '';
 
   const evidence = [];
@@ -741,7 +743,9 @@ export function classifyReply(cand) {
   // 1. Noise keywords (checked first to separate alerts/leads from actual interviews)
   const noiseKeywords = [
     '邀请投递', '抢面试先机', '近期热招', '立即投递', '热招职位', '订阅职位', '职位推荐', '推荐职位',
-    'job alert', 'invitation to apply', 'recommended jobs', 'newsletter', 'marketing digest', 'job recommendation', 'suggested jobs'
+    'job alert', 'invitation to apply', 'recommended jobs', 'newsletter', 'marketing digest', 'job recommendation', 'suggested jobs',
+    // French
+    'alerte emploi', "alerte d'emploi", "alerte d'offres", 'alerte offres', 'offres qui pourraient vous intéresser', 'offres recommandées', 'emplois recommandés', 'offres similaires'
   ];
 
   // 2. Offer keywords — specific phrases only. A bare 'offer' substring is deliberately
@@ -749,38 +753,60 @@ export function classifyReply(cand) {
   //    rejectionKeywords) and would mis-type rejections as offers.
   const offerKeywords = [
     '录取通知书', '录用信', '录用通知', '录用', '薪资确认', '入职协议', '意向书',
-    'offer letter', 'employment agreement', 'job offer', 'congratulations on the offer', 'compensation details', 'pleased to offer'
+    'offer letter', 'employment agreement', 'job offer', 'congratulations on the offer', 'compensation details', 'pleased to offer',
+    // French
+    "promesse d'embauche", "proposition d'embauche", "lettre d'embauche", 'proposition de contrat', 'proposition salariale'
   ];
 
   // 3. Rejected keywords
   const rejectionKeywords = [
     '很遗憾', '暂不匹配', '不合适', '未能进入下一轮', '感谢您的时间', '未通过', '不再考虑', '决定不推进',
-    'unfortunately', 'not a match', 'not matching', 'decided not to proceed', 'will not be moving forward', 'position has been filled', 'role has been closed', 'unable to offer'
+    'unfortunately', 'not a match', 'not matching', 'decided not to proceed', 'will not be moving forward', 'position has been filled', 'role has been closed', 'unable to offer',
+    // French ("nous ne donnerons malheureusement pas suite" puts an adverb
+    // inside the phrase, so the stable fragments are listed rather than one sentence)
+    'malheureusement', 'pas suite à votre candidature', 'pas donner suite', 'pas donner une suite favorable', 'pas de suite favorable', "n'a pas été retenue", "n'a pas été retenu",
+    "n'avons pas retenu", 'pas été retenue', 'ne pas retenir votre candidature', 'retenu un autre', 'retenu une autre', 'poste a été pourvu',
+    'poste est pourvu', 'avons le regret', 'regrettons de vous informer', 'au regret de'
   ];
 
   // 4. Auto-confirmation keywords
   const autoKeywords = [
     '自动回复', '收到您的申请', '申请已收到', '投递成功', '确认收到',
-    'thank you for applying', 'application received', 'received your application', 'auto-confirmation', 'confirmation of application', 'automatic reply'
+    'thank you for applying', 'application received', 'received your application', 'auto-confirmation', 'confirmation of application', 'automatic reply',
+    // French
+    'bien reçu votre candidature', 'avons reçu votre candidature', 'candidature a bien été', 'accusé de réception', 'confirmation de candidature',
+    'merci pour votre candidature', 'merci de votre candidature', "merci d'avoir envoyé votre candidature", "merci d'avoir postulé", 'candidature bien reçue',
+    'candidature est confirmée', 'bien parvenue', 'nous est bien parvenue', "merci de l'intérêt", 'réponse automatique', 'message automatique', 'candidature reçue'
   ];
 
   // 5. Need Action keywords
   const actionKeywords = [
     '补充信息', '提供信息', '完成测评', '在线测评', '笔试题', '做个测试', '截止日期前', '截止时间',
     'complete a form', 'provide information', 'finish an assessment', 'coding challenge', 'online test', 'respond by a deadline', 'pick a time', 'schedule a time', 'book a time',
-    'complete assessment', 'take a test', 'assessment', 'coding test', 'deadline', 'fill out', 'complete the form', 'provide details', 'submit info'
+    'complete assessment', 'take a test', 'assessment', 'coding test', 'deadline', 'fill out', 'complete the form', 'provide details', 'submit info',
+    // French
+    'réserver un créneau', 'choisir un créneau', 'sélectionner un créneau', 'prendre rendez-vous', 'réserve un créneau', 'choisis un créneau',
+    'compléter le formulaire', 'remplir le formulaire', 'test en ligne', 'évaluation en ligne', 'cas pratique', 'date limite', 'merci de nous transmettre',
+    'merci de compléter', 'vos disponibilités', 'tes disponibilités'
   ];
 
   // 6. Interview keywords
   const interviewKeywords = [
     '邀您面试', '邀约面试', '微信小程序面试', 'AI微信小程序', '面试形式', '面试时间', '面试时长', '安排面试', '预约面试', '首轮面试', '视频面试', '电话面试', '现场面试', '面试邀请', '面试流程', '简历通过',
-    'interview invitation', 'schedule an interview', 'scheduling link', 'ai interview', 'video interview', 'phone screen', 'onsite interview', 'final round', 'invite you to interview', 'interview request', 'interview schedule'
+    'interview invitation', 'schedule an interview', 'scheduling link', 'ai interview', 'video interview', 'phone screen', 'onsite interview', 'final round', 'invite you to interview', 'interview request', 'interview schedule',
+    // French (conditional receipts such as "nous vous proposerons un entretien"
+    // are caught as Auto-confirmation before this list is read)
+    'invitation à un entretien', 'invitation entretien', 'convocation', 'vous convier', 'vous rencontrer', 'entretien téléphonique',
+    'entretien en visio', 'entretien vidéo', 'entretien physique', 'premier entretien', 'second entretien', 'entretien final', 'échange en visio', 'échange téléphonique'
   ];
 
   // 7. Responded keywords
   const respondedKeywords = [
     '联系您', '回复您', '想沟通', '想聊聊', '进一步沟通',
-    'would like to chat', 'reach out', 'connect with you', 'hiring manager responded'
+    'would like to chat', 'reach out', 'connect with you', 'hiring manager responded',
+    // French
+    'profil nous intéresse', 'profil a retenu', 'profil retient', 'aimerions échanger', 'souhaiterions échanger', "j'aimerais échanger",
+    'souhaiterais échanger', 'aimerais échanger', 'revenir vers vous', 'reviens vers vous', 'reviens vers toi', 'prendre contact avec vous'
   ];
 
   const isNoise = check(noiseKeywords);
@@ -838,7 +864,11 @@ export function classifyReply(cand) {
     };
   }
 
-  const isAuto = check(autoKeywords);
+  // French receipts often put the job title between "candidature" and the
+  // receipt words: "Candidature Account Executive Grands Comptes bien reçue !".
+  const frenchReceipt = textLower.match(/candidature[^.!?\n]{0,120}?(bien reçue|est confirmée|a été reçue|bien été reçue)/);
+  if (frenchReceipt) evidence.push(frenchReceipt[0]);
+  const isAuto = check(autoKeywords) || !!frenchReceipt;
   if (isAuto && !invite.invite) {
     return {
       type: 'Auto-confirmation',
@@ -850,6 +880,7 @@ export function classifyReply(cand) {
   if (isAction) {
     const hasSchedulingWording = textLower.includes('schedule') || textLower.includes('pick a time') || textLower.includes('book a time') || textLower.includes('book a slot') ||
                                  textLower.includes('choose a time') || textLower.includes('select a time') || textLower.includes('appointment') ||
+                                 textLower.includes('créneau') || textLower.includes('rendez-vous') || textLower.includes('disponibilités') ||
                                  text.includes('预约') || text.includes('选择时间') || text.includes('选择面试') || text.includes('安排时间');
     return {
       type: 'Need Action',
@@ -883,6 +914,7 @@ export function classifyReply(cand) {
 
   const recruitingTerms = [
     'application', 'career', 'job', 'recruiter', 'hiring', 'interview', 'resume',
+    'candidature', 'recrutement', 'entretien',
     '简历', '职位', '招聘', '应聘'
   ];
   const isRecruiting = recruitingTerms.some(term => textLower.includes(term.toLowerCase()));

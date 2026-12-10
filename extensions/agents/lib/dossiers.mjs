@@ -5,6 +5,7 @@
 // validated_at (optional, ISO or null): the candidate validated this ready dossier for sending (« Valider pour envoi »).
 // A dossier sent back to a_refaire (addRetouche), prepared again or given its letter (the Expert writes
 // validated_at: null) loses it.
+// origin (optional, 'routine' | 'cap-session'; absent means routine): who prepared it. The routine's daily cap ignores cap-session dossiers.
 // contact (optional, object or null): the person to write to at the company, never invented:
 //   { name, title, profile_url, search_url, source_url, found_at, note, message, contacted_at }
 //   name, title, profile_url, source_url, found_at, contacted_at: string or null (the last two ISO); search_url, note,
@@ -103,6 +104,7 @@ export function validateDossier(d) {
   if (!Array.isArray(d.retouches) || !d.retouches.every((r) => isObj(r) && isText(r.text) && isIso(r.at)
     && (r.done_at === null || isIso(r.done_at)))) return 'retouches must be [{text, at, done_at}]';
   if (d.validated_at !== undefined && d.validated_at !== null && !isIso(d.validated_at)) return 'validated_at must be an ISO date or null';
+  if (d.origin !== undefined && d.origin !== 'routine' && d.origin !== 'cap-session') return 'origin must be routine or cap-session when present';
   return null;
 }
 

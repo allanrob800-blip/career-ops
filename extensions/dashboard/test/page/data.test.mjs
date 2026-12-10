@@ -92,7 +92,7 @@ test('empty database: status empty', async () => {
     const s = await last(p);
     assert.equal(s.status, 'empty');
     assert.equal(s.snapshot, null);
-    assert.deepEqual(s.prefs, { weekly_goal: 3, accent: 'corail', reduced_motion: false });
+    assert.deepEqual(s.prefs, { weekly_goal: 3, accent: 'bleu', reduced_motion: false });
   } finally { await p.close(); }
 });
 
@@ -234,7 +234,7 @@ test('markHandled / handledIds: encoded doc id, raw id in body, one listener per
     assert.equal(r.body.message_id, raw);
     assert.ok(!Number.isNaN(Date.parse(r.body.at)));
     assert.deepEqual(r.set, [raw]);
-    assert.deepEqual(r.subs.sort(), ['collection.onSnapshot:handled', 'collection.onSnapshot:requests', 'collection.onSnapshot:snapshot', 'doc.onSnapshot:settings/prefs']);
+    assert.deepEqual(r.subs.sort(), ['collection.onSnapshot:handled', 'collection.onSnapshot:requests', 'collection.onSnapshot:snapshot', 'doc.onSnapshot:settings/prefs', 'doc.onSnapshot:settings/visite']);
     const long = await p.page.evaluate(() => { const a = CapData.encodeSeg('=' .repeat(100)), b = CapData.encodeSeg('=' .repeat(100)), c = CapData.encodeSeg('=' .repeat(101)); return { a, same: a === b, diff: a !== c, len: a.length }; });
     assert.ok(long.same && long.diff && long.len <= 200);
     assert.deepEqual(p.errors, []);
@@ -383,6 +383,46 @@ test('assemble: a proposals part lands in snapshot.proposals (default []); an un
   } finally { await q.close(); }
 });
 
+test('assemble (Cap): an ecartees_triage part lands in snapshot.ecartees_triage (default []); meta.routine is exposed', async () => {
+  const docs = gen('g1');
+  const item = { url: 'https://jobs.exemple.test/1', company: 'Exemple', role: null, raison: 'Hors zone', at: '2026-11-26T06:00:00.000Z' };
+  docs['snapshot/ecartees_triage-g1-0'] = { generation: 'g1', items: [item] };
+  docs['snapshot/meta'].parts.push('snapshot/ecartees_triage-g1-0');
+  docs['snapshot/meta'].routine = { at: '2026-11-27T06:12:00.000Z', echecs: [], heure: '07:00' };
+  const p = await open(docs);
+  try {
+    await settle(p);
+    const s = await last(p);
+    assert.equal(s.status, 'ok');
+    assert.deepEqual(s.snapshot.ecartees_triage, [item]);
+    assert.deepEqual(s.snapshot.routine, { at: '2026-11-27T06:12:00.000Z', echecs: [], heure: '07:00' });
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  const q = await open(gen('g2'));
+  try {
+    await settle(q);
+    assert.deepEqual((await last(q)).snapshot.ecartees_triage, []);
+  } finally { await q.close(); }
+});
+
+test('assemble (Cap): an analyses part lands in snapshot.analyses (default [])', async () => {
+  const docs = gen('g1');
+  const item = { id: 'a', url: 'https://jobs.exemple.test/1', state: 'en_attente', num: null, raison: null, requested_at: '2026-11-26T06:00:00.000Z' };
+  docs['snapshot/analyses-g1-0'] = { generation: 'g1', items: [item] };
+  docs['snapshot/meta'].parts.push('snapshot/analyses-g1-0');
+  const p = await open(docs);
+  try {
+    await settle(p);
+    assert.deepEqual((await last(p)).snapshot.analyses, [item]);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  const q = await open(gen('g2'));
+  try {
+    await settle(q);
+    assert.deepEqual((await last(q)).snapshot.analyses, []);
+  } finally { await q.close(); }
+});
+
 // final wave F6: two requests in the same millisecond never tie on created_at, so the latest one wins
 test('created_at is strictly increasing within the page, even in the same millisecond; expectedStatus follows it', async () => {
   const p = await open(withApps(APPS));
@@ -467,7 +507,7 @@ test('requestValidate / requestUnvalidate write {type, ref, (prepared_at,) creat
   } finally { await p.close(); }
 });
 
-test('pendingOf(ref, type): the latest still-pending request of that type, this page\'s own included; {at} only', async () => {
+test('pendingOf(ref, type): the latest still-pending request of that type, this page\'s own included; {at, id}', async () => {
   const p = await open({ ...withApps(APPS),
     'requests/n1': { type: 'note', ref: 4, note: 'a', created_at: '2026-11-25T08:00:00Z', state: 'pending' },
     'requests/n2': { type: 'note', ref: 4, note: 'b', created_at: '2026-11-26T08:00:00Z', state: 'pending' },
@@ -483,9 +523,9 @@ test('pendingOf(ref, type): the latest still-pending request of that type, this 
         applied: CapData.pendingOf(5, 'note'), unknown: CapData.pendingOf(99, 'note'), bad: CapData.pendingOf('4', 'note') };
     });
     assert.equal(out.before, null);
-    assert.deepEqual(Object.keys(out.own), ['at']);
+    assert.deepEqual(Object.keys(out.own), ['at', 'id']);
     assert.match(out.own.at, /^\d{4}-\d\d-\d\dT/);
-    assert.deepEqual(out.four, { at: '2026-11-26T08:00:00Z' });
+    assert.deepEqual(out.four, { at: '2026-11-26T08:00:00Z', id: out.four.id });
     assert.equal(out.other, null);
     assert.equal(out.applied, null);
     assert.equal(out.unknown, null);
@@ -521,7 +561,181 @@ test('requestContacted / requestPrepare / requestRelance refuse a bad ref and wr
       assert.equal(r.state, 'pending');
       assert.ok(!Number.isNaN(Date.parse(r.created_at)));
     }
-    assert.deepEqual(out.pend, [['at'], ['at'], ['at']]);
+    assert.deepEqual(out.pend, [['at', 'id'], ['at', 'id'], ['at', 'id']]);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+// ---- Task 10: the last visit (settings/visite) and the sort requests (remettre, ecarter, remettre_url) ----
+const reqBodies = (p) => p.page.evaluate(async () => (await (await claude.use('db')).collection('requests').get()).docs.map((d) => d.data()));
+
+test('saveVisit writes settings/visite {at}; the state carries visit and visit_loaded; a bad date is refused', async () => {
+  const p = await open({ ...gen('g1') });
+  try {
+    await settle(p);
+    let s = await last(p);
+    assert.equal(s.visit, null);
+    assert.equal(s.visit_loaded, true);
+    await p.page.evaluate(() => CapData.saveVisit('2026-12-04T07:30:00.000Z'));
+    await settle(p);
+    assert.deepEqual(await p.page.evaluate(() => window.__fake.db.docs['settings/visite']), { at: '2026-12-04T07:30:00.000Z' });
+    s = await last(p);
+    assert.deepEqual(s.visit, { at: '2026-12-04T07:30:00.000Z' });
+    const bad = await p.page.evaluate(async () => {
+      const out = [];
+      for (const v of ['', 'hier', null, 12, '2026-13-45T00:00:00Z']) {
+        try { await CapData.saveVisit(v); out.push('ok'); } catch (e) { out.push(e instanceof Error ? 'error' : 'other'); }
+      }
+      return out;
+    });
+    assert.deepEqual(bad, Array(5).fill('error'));
+    assert.deepEqual(await p.page.evaluate(() => window.__fake.db.docs['settings/visite']), { at: '2026-12-04T07:30:00.000Z' });
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  // a stored visit is read; a malformed one reads as no visit
+  const q = await open({ ...gen('g1'), 'settings/visite': { at: '2026-12-03T18:05:00.000Z' } });
+  try {
+    await settle(q);
+    assert.deepEqual((await last(q)).visit, { at: '2026-12-03T18:05:00.000Z' });
+  } finally { await q.close(); }
+  const r = await open({ ...gen('g1'), 'settings/visite': { at: '<img src=x>' } });
+  try {
+    await settle(r);
+    const s = await last(r);
+    assert.equal(s.visit, null);
+    assert.equal(s.visit_loaded, true);
+  } finally { await r.close(); }
+});
+
+test('visit_previous is the visit stored before this page session; saveVisit leaves it as it was', async () => {
+  const p = await open({ ...gen('g1'), 'settings/visite': { at: '2026-12-03T18:05:00.000Z' } });
+  try {
+    await settle(p);
+    let s = await last(p);
+    assert.deepEqual([s.visit_previous, s.visit_previous_loaded], [{ at: '2026-12-03T18:05:00.000Z' }, true]);
+    await p.page.evaluate(() => CapData.saveVisit('2026-12-04T07:30:00.000Z'));
+    await settle(p);
+    s = await last(p);
+    assert.deepEqual(s.visit, { at: '2026-12-04T07:30:00.000Z' });
+    assert.deepEqual(s.visit_previous, { at: '2026-12-03T18:05:00.000Z' });
+    // a write from elsewhere (another tab) changes visit, never visit_previous
+    await p.page.evaluate(async () => { await (await claude.use('db')).doc('settings/visite').set({ at: '2026-12-04T08:00:00.000Z' }); });
+    await settle(p);
+    s = await last(p);
+    assert.deepEqual([s.visit, s.visit_previous], [{ at: '2026-12-04T08:00:00.000Z' }, { at: '2026-12-03T18:05:00.000Z' }]);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  // no stored visit: null, known
+  const q = await open({ ...gen('g1') });
+  try {
+    await settle(q);
+    const s = await last(q);
+    assert.deepEqual([s.visit_previous, s.visit_previous_loaded], [null, true]);
+  } finally { await q.close(); }
+  // before the visit listener delivers: not known
+  const r = await openPage(browser, { url: server.url, manualStart: true, fake: { db: { docs: { ...gen('g1') }, latencyMs: 400 } } });
+  try {
+    const s = await r.page.evaluate(() => { CapData.start(() => {}); return CapData.getState(); });
+    assert.deepEqual([s.visit_previous, s.visit_previous_loaded], [null, false]);
+  } finally { await r.close(); }
+});
+
+test('requestRemettre / requestEcarter: two close calls give one request; the other verdict is a new one; bad refs refused', async () => {
+  const p = await open({ ...gen('g1', 3) });
+  try {
+    await settle(p);
+    await p.page.evaluate(() => Promise.all([CapData.requestRemettre(12), CapData.requestRemettre(12)]));
+    await settle(p);
+    let reqs = await reqBodies(p);
+    assert.equal(reqs.length, 1);
+    assert.deepEqual(Object.keys(reqs[0]).sort(), ['created_at', 'ref', 'state', 'type']);
+    assert.deepEqual({ type: reqs[0].type, ref: reqs[0].ref, state: reqs[0].state }, { type: 'remettre', ref: 12, state: 'pending' });
+    assert.ok(!Number.isNaN(Date.parse(reqs[0].created_at)));
+    // still pending: asking again writes nothing; écarter (the other verdict) is a new request, then remettre again
+    await p.page.evaluate(() => CapData.requestRemettre(12));
+    await p.page.evaluate(() => Promise.all([CapData.requestEcarter(12), CapData.requestEcarter(12)]));
+    await settle(p);
+    reqs = await reqBodies(p);
+    assert.deepEqual(reqs.map((r) => r.type).sort(), ['ecarter', 'remettre']);
+    await p.page.evaluate(() => CapData.requestRemettre(12));
+    await settle(p);
+    assert.equal((await reqBodies(p)).length, 3);
+    const bad = await p.page.evaluate(async () => {
+      const out = [];
+      for (const ref of [0, -1, 1.5, '2', null]) {
+        for (const f of [CapData.requestRemettre, CapData.requestEcarter]) {
+          try { await f(ref); out.push('ok'); } catch (e) { out.push(e instanceof Error ? 'error' : 'other'); }
+        }
+      }
+      return out;
+    });
+    assert.deepEqual(bad, Array(10).fill('error'));
+    assert.equal((await reqBodies(p)).length, 3);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('requestRemettreUrl sends {type: remettre_url, url, created_at, state}; one in flight per URL; bad URLs refused', async () => {
+  const p = await open({ ...gen('g1') });
+  try {
+    await settle(p);
+    const url = 'https://jobs.exemple.test/offre/12';
+    await p.page.evaluate((u) => Promise.all([CapData.requestRemettreUrl(u), CapData.requestRemettreUrl(u)]), url);
+    await settle(p);
+    const reqs = await reqBodies(p);
+    assert.equal(reqs.length, 1);
+    assert.deepEqual(Object.keys(reqs[0]).sort(), ['created_at', 'state', 'type', 'url']);
+    assert.deepEqual({ type: reqs[0].type, url: reqs[0].url, state: reqs[0].state }, { type: 'remettre_url', url, state: 'pending' });
+    await p.page.evaluate(() => CapData.requestRemettreUrl('https://jobs.exemple.test/offre/13'));
+    await settle(p);
+    assert.equal((await reqBodies(p)).length, 2);
+    const bad = await p.page.evaluate(async () => {
+      const out = [];
+      for (const u of ['javascript:alert(1)', 'http://jobs.exemple.test/1', 'https://a.test/x y', 'https://a.test/x|y', `https://a.test/${'x'.repeat(500)}`, '', null, 'https://a.test/\u0007']) {
+        try { await CapData.requestRemettreUrl(u); out.push('ok'); } catch (e) { out.push(e instanceof Error ? 'error' : 'other'); }
+      }
+      return out;
+    });
+    assert.deepEqual(bad, Array(8).fill('error'));
+    assert.equal((await reqBodies(p)).length, 2);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('requestDepanner and requestAnnulerCorrection write and dedupe', async () => {
+  const p = await open({ ...gen('g1') });
+  try {
+    await settle(p);
+    await p.page.evaluate(() => Promise.all([CapData.requestDepanner('routine_echec'), CapData.requestDepanner('routine_echec')]));
+    await settle(p);
+    let reqs = await reqBodies(p);
+    assert.equal(reqs.length, 1);
+    assert.deepEqual(Object.keys(reqs[0]).sort(), ['created_at', 'souci', 'state', 'type']);
+    assert.deepEqual({ type: reqs[0].type, souci: reqs[0].souci, state: reqs[0].state }, { type: 'depanner', souci: 'routine_echec', state: 'pending' });
+    await p.page.evaluate(() => CapData.requestDepanner('routine_absente'));
+    await settle(p);
+    assert.equal((await reqBodies(p)).length, 2);
+    const r1 = await p.page.evaluate(() => Promise.all([CapData.requestAnnulerCorrection('c-code-00000001'), CapData.requestAnnulerCorrection('c-code-00000001')]));
+    assert.ok(r1[0].id && r1[0].id === r1[1].id);
+    await settle(p);
+    reqs = await reqBodies(p);
+    assert.equal(reqs.length, 3);
+    const a = reqs.find((b) => b.type === 'annuler_correction');
+    assert.deepEqual(Object.keys(a).sort(), ['created_at', 'id', 'state', 'type']);
+    assert.deepEqual([a.id, a.state], ['c-code-00000001', 'pending']);
+    await p.page.evaluate(() => CapData.requestAnnulerCorrection('c-code-00000002'));
+    await settle(p);
+    assert.equal((await reqBodies(p)).length, 4);
+    const bad = await p.page.evaluate(async () => {
+      const out = [];
+      for (const fn of [() => CapData.requestDepanner('outlook'), () => CapData.requestDepanner(''), () => CapData.requestDepanner(null), () => CapData.requestDepanner(['routine_echec']),
+        () => CapData.requestAnnulerCorrection('pas un id'), () => CapData.requestAnnulerCorrection('c-court'), () => CapData.requestAnnulerCorrection(`c-${'a'.repeat(33)}`), () => CapData.requestAnnulerCorrection('c-ABCDEFGHIJ'), () => CapData.requestAnnulerCorrection(null)]) {
+        try { await fn(); out.push('ok'); } catch (e) { out.push(e instanceof Error ? 'error' : 'other'); }
+      }
+      return out;
+    });
+    assert.deepEqual(bad, Array(9).fill('error'));
+    assert.equal((await reqBodies(p)).length, 4);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });

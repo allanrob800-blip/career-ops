@@ -15,6 +15,9 @@ import { summarizeReport } from './report-summary.mjs';
 import { validateDossier, validateContact, isLinkedInProfileUrl } from '../../agents/lib/dossiers.mjs';
 import { postedIndex, locationIndex, locationOf, pipelinePosted, postingAge, atsOf } from '../../agents/lib/posting-age.mjs';
 import { validateSheet } from '../../agents/check-strategy.mjs';
+import { effectiveVerdict } from '../../agents/lib/cap-offres.mjs';
+import { computeBilan } from './bilan.mjs';
+import { mergeDoublons, archive, triageDiscards } from './cap-view.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TZ = 'Europe/Paris';
@@ -184,6 +187,10 @@ const locationText = (v) => {
   const t = typeof v === 'string' ? oneLine(v) : '';
   return t ? clip(t, LOCATION_MAX) : null;
 };
+// « offre fermée » in a note, whatever the case or the accents.
+const OFFRE_FERMEE = /offre\s+fermee/;
+const offreFermee = (status, notes) => status === 'Discarded'
+  && OFFRE_FERMEE.test(String(notes ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase());
 const prepRequestedAt = (items, num) => {
   const r = Object.hasOwn(items, String(num)) ? items[String(num)] : null;
   return isObj(r) && typeof r.requested_at === 'string' ? r.requested_at : null;
@@ -250,14 +257,26 @@ function linkedinUrl(v) {
   return isLinkedInProfileUrl(u) ? u : null;
 }
 
-// snapshot.kit: [{key, label, value}], the facts the candidate retypes in application forms, read only from the
-// profile (candidate, cover_letter.notice_period_days, form_kit). An absent field is left out; an unreadable profile
-// gives [].
-function buildKit(profileYaml) {
+// data/form-kit.json ({schema:1, values:{notice?, salary_sentence?, mobility?}}): the answers entered in the page.
+// Absent or unreadable: {}.
+const FORM_KIT_KEYS = ['notice', 'salary_sentence', 'mobility'];
+function formKitValues(text) {
+  let doc = null;
+  try { doc = JSON.parse(String(text ?? '')); } catch { return {}; }
+  const v = isObj(doc) && isObj(doc.values) ? doc.values : {};
+  const out = {};
+  for (const key of FORM_KIT_KEYS) if (typeof v[key] === 'string') out[key] = v[key];
+  return out;
+}
+
+// snapshot.kit: [{key, label, value}], the facts the candidate retypes in application forms, read from the
+// profile (candidate, cover_letter.notice_period_days, form_kit) and, over it, data/form-kit.json. An absent field
+// is left out; an unreadable profile gives [].
+function buildKit(profileYaml, formKitJson) {
   const doc = profileDoc(profileYaml);
   if (!doc) return [];
   const c = isObj(doc.candidate) ? doc.candidate : {};
-  const k = isObj(doc.form_kit) ? doc.form_kit : {};
+  const k = { ...(isObj(doc.form_kit) ? doc.form_kit : {}), ...formKitValues(formKitJson) };
   const out = [];
   const add = (key, label, value) => { if (value) out.push({ key, label, value }); };
   const full = kitText(c.full_name);
@@ -284,7 +303,37 @@ function buildKit(profileYaml) {
   add('consent_offers', 'Consentement offres', kitText(consents.job_offers_email));
   add('salary_digits', 'Salaire (chiffres)', kitText(k.salary_digits));
   add('salary_sentence', 'Phrase salaire', kitText(k.salary_sentence));
+  add('mobility', 'Mobilité', kitText(k.mobility));
   return out;
+}
+
+// apps[i].tri: the verdict that counts for an Evaluated row of data/cap-offres.json, or null. raison is the tri's own
+// reason, null once the candidate chose (par_candidat true); at is the date of the decision that counts.
+function triFor(item, status) {
+  if (status !== 'Evaluated' || !isObj(item) || !isObj(item.tri)) return null;
+  const verdict = effectiveVerdict(item);
+  if (!verdict) return null;
+  const par = isObj(item.tri.par_candidat) ? item.tri.par_candidat : null;
+  const str = (v) => (typeof v === 'string' ? v : null);
+  return { verdict, raison: par ? null : str(item.tri.raison), par_candidat: !!par, at: par ? str(par.at) : str(item.tri.at) };
+}
+
+const ROUTINE_HEURE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const ROUTINE_HEURE_DEFAULT = '07:00';
+const ECHECS_MAX = 10;
+const ECHEC_TEXT_MAX = 120;
+// snapshot.routine: the last routine run (data/routine-state.json, readRunStatus) and the hour it is expected at
+// (cap.routine_heure of the profile, HH:MM, else 07:00). Failures are bounded so snapshot/meta stays small.
+function routineFor(runStatus, profileYaml) {
+  const doc = profileDoc(profileYaml);
+  const h = doc && isObj(doc.cap) ? doc.cap.routine_heure : null;
+  const heure = typeof h === 'string' && ROUTINE_HEURE.test(h) ? h : ROUTINE_HEURE_DEFAULT;
+  if (!isObj(runStatus) || typeof runStatus.at !== 'string') return { at: null, echecs: [], heure };
+  const echecs = (Array.isArray(runStatus.echecs) ? runStatus.echecs : [])
+    .filter((e) => isObj(e) && typeof e.etape === 'string' && typeof e.cause === 'string')
+    .slice(0, ECHECS_MAX)
+    .map((e) => ({ etape: clip(oneLine(e.etape), ECHEC_TEXT_MAX), cause: clip(oneLine(e.cause), ECHEC_TEXT_MAX) }));
+  return { at: runStatus.at, echecs, heure };
 }
 
 function firstName(profileYaml) {
@@ -325,6 +374,41 @@ function followupsDue(trackerContent, followupsContent, statusLogContent, today)
   return { due, byNum };
 }
 
+const ANALYSES_DAYS = 30;
+// snapshot.analyses: the « Analyser cette offre » requests of the last 30 days (data/cap-analyses.json), oldest first.
+// The pasted text stays in the registry.
+function analysesFor(items, now) {
+  if (!isObj(items)) return [];
+  const since = now.getTime() - ANALYSES_DAYS * 86400000;
+  return Object.entries(items)
+    .filter(([, it]) => isObj(it) && Date.parse(it.requested_at) >= since)
+    .map(([id, it]) => ({ id, url: it.url, state: it.state, num: it.num ?? null, raison: it.raison ?? null, requested_at: it.requested_at }))
+    .sort((a, b) => (a.requested_at === b.requested_at ? (a.id < b.id ? -1 : 1) : a.requested_at < b.requested_at ? -1 : 1));
+}
+
+const CORRECTIONS_DAYS = 7;
+const CORRECTIONS_MAX = 20;
+const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+// The `repo` (owner/name) of data/dashboard.json, or null when absent or not that shape (and never "." / ".." parts).
+function repoOf(text) {
+  let doc = null;
+  try { doc = JSON.parse(String(text ?? '')); } catch { return null; }
+  const repo = isObj(doc) ? doc.repo : null;
+  return typeof repo === 'string' && REPO.test(repo) && repo.split('/').every((p) => p !== '.' && p !== '..') ? repo : null;
+}
+// snapshot.corrections: the repairs of the last 7 Paris days (data/corrections.json), newest first, 20 at most; pr_url
+// is the pull request link when the entry has a pr and dashboard.json names the repo.
+function correctionsFor(items, dashboardJson, now) {
+  if (!Array.isArray(items)) return [];
+  const since = addDaysIso(parisDay(now), -(CORRECTIONS_DAYS - 1));
+  const repo = repoOf(dashboardJson);
+  return items
+    .filter((it) => isObj(it) && Number.isFinite(Date.parse(it.at)) && parisDay(new Date(it.at)) >= since)
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+    .slice(0, CORRECTIONS_MAX)
+    .map((it) => ({ ...it, pr_url: repo && Number.isInteger(it.pr) && it.pr > 0 ? `https://github.com/${repo}/pull/${it.pr}` : null }));
+}
+
 export function buildSnapshot(input) {
   const now = input.now;
   const today = parisDay(now);
@@ -343,6 +427,9 @@ export function buildSnapshot(input) {
   const { normalizeCompany, domainsFromUrl } = match();
   const cvAssets = parseCvAssets(input.dashboardJson);
   const cvHashes = isObj(input.cvFileHashes) ? input.cvFileHashes : {};
+  const capItems = isObj(input.capOffres) ? input.capOffres : {};
+  const capItem = (num) => (Object.hasOwn(capItems, String(num)) && isObj(capItems[String(num)]) ? capItems[String(num)] : null);
+  const capTri = (num) => { const it = capItem(num); return it && isObj(it.tri) ? it.tri : null; };
 
   const apps = rows.filter((row) => CANONICAL.has(statusByNum.get(row.num))).map((row) => {
     const status = statusByNum.get(row.num);
@@ -377,18 +464,36 @@ export function buildSnapshot(input) {
       prep_requested_at: prepRequestedAt(prepRequests, row.num),
       ...cvFor(cvAssets[String(row.num)], cvHashes),
       dossier: dossierFor(input.dossiers, row.num, input.strategies, cvAssets[String(row.num)], cvHashes, status),
+      tri: triFor(capItem(row.num), status),
+      first_seen_at: typeof capItem(row.num)?.first_seen_at === 'string' ? capItem(row.num).first_seen_at : null,
+      commune: typeof capTri(row.num)?.commune === 'string' ? capTri(row.num).commune : null,
+      offre_fermee: offreFermee(status, row.notes),
+      notes: row.notes, // read by mergeDoublons only, never exported
     };
   });
+  // What the dashboard shows: duplicates folded into one card, then old closed or set-aside rows archived. The
+  // timeline, the companies and the proposals still see every row.
+  const shown = archive(mergeDoublons(apps, capItems), now).map(({ notes, ...a }) => a);
+  const shownByNum = new Map(shown.map((a) => [a.num, a]));
+  // An absorbed row answers to the card that kept it (an archived kept card takes its rows with it).
+  const keptNum = new Map();
+  for (const a of shown) for (const src of a.sources ?? []) keptNum.set(src.num, a.num);
+  // Postings set aside at triage, unless already in the tracker: an archived or absorbed row still counts, and so does
+  // a row whose status is not canonical (its own URL cell).
+  const ecarteesTriage = triageDiscards(input.discardLogContent, input.scanHistoryContent, input.pipelineContent,
+    [...apps, ...rows.map((r) => ({ url: r.url }))], now);
 
-  // Status proposals (data/proposals.json, validated by export): only for a tracked application whose status
-  // they would change.
-  const appByNum = new Map(apps.map((a) => [a.num, a]));
+  // Status proposals (data/proposals.json, validated by export): only for an application the dashboard shows, whose
+  // status they would change. A proposal for an absorbed row goes to the card kept; one for an archived row is dropped.
   const proposals = (Array.isArray(input.proposals) ? input.proposals : [])
-    .filter((p) => isObj(p) && appByNum.has(p.ref) && appByNum.get(p.ref).status !== p.to_status)
-    .map((p) => ({ id: p.id, ref: p.ref, company: appByNum.get(p.ref).company, from_status: appByNum.get(p.ref).status, to_status: p.to_status, evidence: p.evidence }));
+    .filter(isObj)
+    .map((p) => ({ p, app: shownByNum.get(keptNum.get(p.ref) ?? p.ref) }))
+    .filter(({ p, app }) => app && app.status !== p.to_status)
+    .map(({ p, app }) => ({ id: p.id, ref: app.num, company: app.company, from_status: app.status, to_status: p.to_status, evidence: p.evidence }));
   // The follow-up text to copy (data/relances.json, validated by export), when there is one.
   const relances = isObj(input.relances) ? input.relances : {};
-  const followups = due.map((f) => {
+  // Only for a row the dashboard shows as its own card (not absorbed, not archived).
+  const followups = due.filter((f) => shownByNum.has(f.num)).map((f) => {
     const r = Object.hasOwn(relances, String(f.num)) ? relances[String(f.num)] : null;
     return isObj(r) && typeof r.text === 'string' ? { ...f, text: r.text } : f;
   });
@@ -422,8 +527,8 @@ export function buildSnapshot(input) {
     generation: now.toISOString(),
     generated_at: now.toISOString(),
     profile: { first_name: firstName(input.profileYaml) },
-    kit: buildKit(input.profileYaml),
-    apps,
+    kit: buildKit(input.profileYaml, input.formKitJson),
+    apps: shown,
     offers: parsePipeline(input.pipelineContent),
     stats: computeTrackerStats(input.trackerContent),
     timeline: days,
@@ -431,5 +536,15 @@ export function buildSnapshot(input) {
     reports,
     proposals,
     companies,
+    ecartees_triage: ecarteesTriage,
+    analyses: analysesFor(input.capAnalyses, now),
+    corrections: correctionsFor(input.corrections, input.dashboardJson, now),
+    routine: routineFor(input.routineState, input.profileYaml),
+    bilan: computeBilan({
+      scanHistoryContent: input.scanHistoryContent,
+      trackerContent: input.trackerContent,
+      routineAt: isObj(input.routineState) && typeof input.routineState.at === 'string' ? input.routineState.at : null,
+      now,
+    }),
   };
 }

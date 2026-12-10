@@ -692,3 +692,407 @@ test('an unreadable follow-ups.md rejects the relance with its reason; the statu
   assert.equal(out.ops.length, 2);
   assert.match(row3(), /Interview/);
 });
+
+// ---- remettre / ecarter / remettre_url (Cap: the candidate overrides the morning sort) ----
+const capFile = () => join(root(), 'data/cap-offres.json');
+const readCap = () => JSON.parse(readFileSync(capFile(), 'utf8'));
+const pipeFile = () => join(root(), 'data/pipeline.md');
+const remettre = (id, ref, created_at) => req(id, { type: 'remettre', ref, created_at });
+const ecarter = (id, ref, created_at) => req(id, { type: 'ecarter', ref, created_at });
+const remettreUrl = (id, url, extra = {}) => req(id, { type: 'remettre_url', url, ...extra });
+const KILO = 'https://jobs.kilo-exemple.test/offre/12';
+
+test('remettre / ecarter on a row that is not Evaluated is refused, nothing is written', () => {
+  const before = readFileSync(capFile(), 'utf8');
+  const { results } = run([remettre('a', 3, '2026-11-27T10:00:00Z'), ecarter('b', 3, '2026-11-27T10:01:00Z'), remettre('c', 999, '2026-11-27T10:02:00Z')]);
+  assert.equal(results[0].state, 'rejected');
+  assert.equal(results[0].reason, 'only an evaluated offer can be sorted');
+  assert.equal(results[1].reason, 'only an evaluated offer can be sorted');
+  assert.equal(results[2].reason, 'row not found');
+  assert.equal(readFileSync(capFile(), 'utf8'), before);
+});
+
+test('remettre / ecarter write par_candidat; the most recent created_at wins in one pass, whatever the input order', () => {
+  evaluateRow4();
+  const first = run([ecarter('e', 4, '2026-11-27T10:00:00Z'), remettre('r', 4, '2026-11-27T11:00:00Z')]);
+  assert.deepEqual(first.results.map((r) => r.state), ['applied', 'applied']);
+  assert.deepEqual(readCap().items['4'].tri.par_candidat, { verdict: 'garde', at: '2026-11-27T11:00:00Z' });
+  const second = run([remettre('r2', 4, '2026-11-28T10:00:00Z'), ecarter('e2', 4, '2026-11-28T11:00:00Z')]);
+  assert.deepEqual(second.results.map((r) => r.state), ['applied', 'applied']);
+  assert.deepEqual(readCap().items['4'].tri.par_candidat, { verdict: 'ecarte', at: '2026-11-28T11:00:00Z' });
+  assert.equal(readCap().items['1'].tri.verdict, 'garde'); // the other items are kept
+});
+
+test('an older request does not override a newer choice already in the registry', () => {
+  evaluateRow4();
+  run([ecarter('new', 4, '2026-11-28T11:00:00Z')]);
+  const { results } = run([remettre('old', 4, '2026-11-27T10:00:00Z')]);
+  assert.equal(results[0].state, 'applied');
+  assert.deepEqual(readCap().items['4'].tri.par_candidat, { verdict: 'ecarte', at: '2026-11-28T11:00:00Z' });
+});
+
+test('remettre / ecarter on a damaged registry are refused and the file is left as it is', () => {
+  evaluateRow4();
+  writeFileSync(capFile(), '{"schema": 1, "items": {"4": ');
+  const { results } = run([remettre('r', 4, '2026-11-27T10:00:00Z'), ecarter('e', 4, '2026-11-27T10:01:00Z')]);
+  assert.deepEqual(results.map((r) => r.state), ['rejected', 'rejected']);
+  assert.match(results[0].reason, /cannot read data\/cap-offres\.json/);
+  assert.equal(readFileSync(capFile(), 'utf8'), '{"schema": 1, "items": {"4": ');
+});
+
+test('remettre / ecarter never touch the tracker', () => {
+  evaluateRow4();
+  const before = readTracker();
+  run([ecarter('e', 4, '2026-11-27T10:00:00Z')]);
+  assert.equal(readTracker(), before);
+});
+
+test('remettre_url: a URL absent from the discard log is refused; a damaged request is refused by validation', () => {
+  const before = readFileSync(pipeFile(), 'utf8');
+  const { results } = run([
+    remettreUrl('a', 'https://jobs.inconnu.test/offre/1'),
+    remettreUrl('b', 'javascript:alert(1)'),
+    remettreUrl('c', 'http://jobs.kilo-exemple.test/offre/12'),
+    remettreUrl('d', `https://jobs.kilo-exemple.test/${'x'.repeat(500)}`),
+    remettreUrl('e', 'https://jobs.kilo-exemple.test/offre/12\nx'),
+    remettreUrl('f', 42),
+    remettreUrl('g', 'https://jobs.kilo-exemple.test/offre/12 | autre'),
+  ]);
+  assert.equal(results[0].reason, 'not in discard log');
+  assert.ok(results.slice(1).every((r) => r.state === 'rejected' && r.reason && r.reason !== 'not in discard log' && r.reason !== 'ref must be a positive integer'), JSON.stringify(results));
+  assert.equal(readFileSync(pipeFile(), 'utf8'), before);
+});
+
+test('remettre_url adds the line once, with company and role from scan-history; a second identical request is refused', () => {
+  const { results } = run([remettreUrl('a', KILO, { created_at: '2026-11-27T10:00:00Z' }), remettreUrl('b', KILO, { created_at: '2026-11-27T10:01:00Z' })]);
+  assert.equal(results[0].state, 'applied', results[0].reason);
+  assert.equal(results[1].state, 'rejected');
+  assert.equal(results[1].reason, 'already in pipeline');
+  const lines = readFileSync(pipeFile(), 'utf8').split('\n').filter((l) => l.includes('kilo-exemple'));
+  assert.deepEqual(lines, [`- [ ] ${KILO} | Kilo Exemple | Comptable`]);
+  assert.equal(run([remettreUrl('c', KILO)]).results[0].reason, 'already in pipeline'); // across passes too
+});
+
+test('remettre_url without a scan-history row gives a bare line, placed after the last Pending line', () => {
+  const url = 'https://careers.hotel-exemple.test/offres/77';
+  writeFileSync(pipeFile(), '# Pipeline\n\n## Pending\n\n- [ ] https://a.exemple.test/1\n- [!] https://b.exemple.test/2 — JD unavailable\n- [ ] https://c.exemple.test/3 | C | Role\n\n## Processed\n\n- [x] https://d.exemple.test/4 | D | Done\n');
+  const { results } = run([remettreUrl('a', url)]);
+  assert.equal(results[0].state, 'applied', results[0].reason);
+  assert.equal(readFileSync(pipeFile(), 'utf8'),
+    `# Pipeline\n\n## Pending\n\n- [ ] https://a.exemple.test/1\n- [!] https://b.exemple.test/2 — JD unavailable\n- [ ] https://c.exemple.test/3 | C | Role\n- [ ] ${url}\n\n## Processed\n\n- [x] https://d.exemple.test/4 | D | Done\n`);
+});
+
+test('remettre_url is refused for a URL that is Pending (- [ ] or - [!]) or already in the tracker', () => {
+  writeFileSync(pipeFile(), `# Pipeline\n\n## Pending\n\n- [!] ${KILO} — JD unavailable; paste text\n`);
+  assert.equal(run([remettreUrl('a', KILO)]).results[0].reason, 'already in pipeline');
+  writeFileSync(pipeFile(), '# Pipeline\n\n## Pending\n');
+  // row 4 links a report whose URL is the posting (with tracking parameters)
+  writeFileSync(join(root(), 'reports/090-kilo.md'), `# Evaluation: Kilo Exemple\n\n**Date:** 2026-11-25\n**URL:** ${KILO}?utm_source=x\n**Score:** 3.8/5\n`);
+  writeFileSync(join(root(), 'data/applications.md'), readTracker().replace(/(\| 4 \|[^\n]*?)\| ❌ \| — \|/, '$1| ❌ | [90](reports/090-kilo.md) |'));
+  assert.equal(run([remettreUrl('b', KILO)]).results[0].reason, 'already in pipeline');
+  assert.doesNotMatch(readFileSync(pipeFile(), 'utf8'), /kilo/);
+});
+
+test('remettre_url cleans company and role scraped from scan-history: one line, no pipe, no control character', () => {
+  const sh = join(root(), 'data/scan-history.tsv');
+  writeFileSync(sh, `url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n${KILO}\t2026-11-25\tkilo\tCompta | Paie\u0007\tKilo | Exemple\tskipped\n`);
+  run([remettreUrl('a', KILO)]);
+  assert.ok(readFileSync(pipeFile(), 'utf8').split('\n').includes(`- [ ] ${KILO} | Kilo Exemple | Compta Paie`));
+});
+
+test('--dry-run: remettre, ecarter and remettre_url give would_apply and write nothing', () => {
+  evaluateRow4();
+  const before = [capFile(), pipeFile()].map((f) => readFileSync(f, 'utf8'));
+  const { results } = run([remettre('r', 4, '2026-11-27T10:00:00Z'), remettreUrl('u', KILO)], ['--dry-run']);
+  assert.deepEqual(results.map((r) => r.state), ['would_apply', 'would_apply']);
+  assert.deepEqual([capFile(), pipeFile()].map((f) => readFileSync(f, 'utf8')), before);
+});
+
+test('a throwing cap or pipeline writer rejects only its own requests', async () => {
+  const { applyRequests } = await import('../apply-requests.mjs');
+  const saved = process.env.CAREER_OPS_ROOT;
+  process.env.CAREER_OPS_ROOT = root();
+  evaluateRow4();
+  try {
+    const out = await applyRequests([remettre('r', 4, '2026-11-27T10:00:00Z'), remettreUrl('u', KILO), contacte('c', 1)], {
+      writeCapOffres: () => { throw new Error('disk full'); }, writePipeline: () => { throw new Error('read-only'); },
+    });
+    const by = Object.fromEntries(out.map((a) => [a.result.id, a.result]));
+    assert.match(by.r.reason, /cannot write data\/cap-offres\.json: disk full/);
+    assert.match(by.u.reason, /cannot write data\/pipeline\.md: read-only/);
+    assert.equal(by.c.state, 'applied');
+  } finally { if (saved === undefined) delete process.env.CAREER_OPS_ROOT; else process.env.CAREER_OPS_ROOT = saved; }
+});
+
+test('remettre_url finds a localized Pending section (En attente / Traitees)', () => {
+  const url = 'https://careers.hotel-exemple.test/offres/77';
+  writeFileSync(pipeFile(), '# Pipeline\n\n## En attente\n\n- [ ] https://a.exemple.test/1\n\n## Traitées\n\n- [x] https://d.exemple.test/4\n');
+  assert.equal(run([remettreUrl('a', url)]).results[0].state, 'applied');
+  assert.equal(readFileSync(pipeFile(), 'utf8'),
+    `# Pipeline\n\n## En attente\n\n- [ ] https://a.exemple.test/1\n- [ ] ${url}\n\n## Traitées\n\n- [x] https://d.exemple.test/4\n`);
+});
+
+test('remettre_url with no pending section lands just before the processed one', () => {
+  const url = 'https://careers.hotel-exemple.test/offres/77';
+  writeFileSync(pipeFile(), '# Pipeline\n\n## Processed\n\n- [x] https://d.exemple.test/4\n');
+  assert.equal(run([remettreUrl('a', url)]).results[0].state, 'applied');
+  assert.equal(readFileSync(pipeFile(), 'utf8'), `# Pipeline\n\n- [ ] ${url}\n\n## Processed\n\n- [x] https://d.exemple.test/4\n`);
+});
+
+test('remettre_url keeps CRLF and places the line in the Pending section', () => {
+  const url = 'https://careers.hotel-exemple.test/offres/77';
+  writeFileSync(pipeFile(), '# Pipeline\r\n\r\n## Pending\r\n\r\n- [ ] https://a.exemple.test/1\r\n\r\n## Processed\r\n\r\n- [x] https://d.exemple.test/4\r\n');
+  assert.equal(run([remettreUrl('a', url)]).results[0].state, 'applied');
+  assert.equal(readFileSync(pipeFile(), 'utf8'),
+    `# Pipeline\r\n\r\n## Pending\r\n\r\n- [ ] https://a.exemple.test/1\r\n- [ ] ${url}\r\n\r\n## Processed\r\n\r\n- [x] https://d.exemple.test/4\r\n`);
+});
+
+test('preparer is rejected for a row the morning sort set aside or left to check, accepted again once the candidate keeps it', () => {
+  evaluateRow4();
+  const setTri = (verdict, par = null) => writeFileSync(join(root(), 'data/cap-offres.json'), JSON.stringify({ schema: 1, items: {
+    4: { tri: { verdict, par_candidat: par ? { verdict: par, at: '2026-12-02T08:00:00Z' } : null } },
+  } }));
+  setTri('a_verifier');
+  const a = run([preparer('p1', 4)]).results[0];
+  assert.equal(a.state, 'rejected');
+  assert.equal(a.reason, "offre à vérifier : garde-la d'abord");
+  setTri('ecarte');
+  assert.equal(run([preparer('p2', 4)]).results[0].reason, "offre écartée : remets-la d'abord");
+  assert.equal(existsSync(prepFile()) && readPrep().items['4'] !== undefined, false);
+  setTri('ecarte', 'garde');
+  assert.equal(run([preparer('p3', 4)]).results[0].state, 'applied');
+});
+
+// ---- analyser / kit (Cap: « Analyser cette offre » and the form-kit answers) ----
+const anaFile = () => join(root(), 'data/cap-analyses.json');
+const readAna = () => JSON.parse(readFileSync(anaFile(), 'utf8'));
+const kitFile = () => join(root(), 'data/form-kit.json');
+const readKit = () => JSON.parse(readFileSync(kitFile(), 'utf8'));
+const analyser = (id, url, extra = {}) => req(id, { type: 'analyser', url, ...extra });
+const kit = (id, key, value, extra = {}) => req(id, { type: 'kit', key, value, ...extra });
+const NEW_URL = 'https://jobs.lima-exemple.test/offre/77';
+
+test('analyser writes cap-analyses en_attente, keyed by the request id', () => {
+  const { results } = run([analyser('an1', NEW_URL, { created_at: '2026-12-02T09:00:00Z' })]);
+  assert.deepEqual([results[0].state, results[0].reason], ['applied', null]);
+  assert.deepEqual(readAna(), { schema: 1, items: { an1: { url: NEW_URL, text: null, requested_at: '2026-12-02T09:00:00Z', state: 'en_attente', num: null, raison: null } } });
+});
+
+test('analyser keeps the pasted text; text over 20000 characters or with a control character is refused', () => {
+  const { results } = run([
+    analyser('t1', NEW_URL, { text: 'Poste\nde chef de projet\tà Lima' }),
+    analyser('t2', `${NEW_URL}2`, { text: 'x'.repeat(20001) }),
+    analyser('t3', `${NEW_URL}3`, { text: 'bad\u0007' }),
+    analyser('t4', `${NEW_URL}4`, { text: '' }),
+  ]);
+  assert.deepEqual(results.map((r) => r.state), ['applied', 'rejected', 'rejected', 'rejected']);
+  assert.equal(readAna().items.t1.text, 'Poste\nde chef de projet\tà Lima');
+  assert.deepEqual(Object.keys(readAna().items), ['t1']);
+});
+
+test('analyser refuses non-https and known urls', () => {
+  const { results } = run([
+    analyser('a', 'http://jobs.lima-exemple.test/offre/1'),
+    analyser('b', 'https://jobs.lima-exemple.test/offre 1'),
+    analyser('c', 'https://jobs.acme.fr/offres/product-manager-42?utm_source=x'), // report URL of row 1
+    analyser('d', `https://x.test/${'a'.repeat(500)}`),
+  ]);
+  assert.deepEqual(results.map((r) => r.reason), ['invalid url', 'invalid url', 'already in tracker', 'invalid url']);
+  assert.ok(results.every((r) => r.state === 'rejected'));
+  assert.equal(existsSync(anaFile()), false);
+});
+
+test('analyser refuses a URL already in the tracker rows (URL column)', () => {
+  writeFileSync(join(root(), 'data/applications.md'), '# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|------|---------|------|-------|--------|-----|--------|-------|-----|\n'
+    + `| 9 | 2026-11-20 | Lima | Chef de projet | 4.0/5 | Applied | ❌ | — | Fictional fixture | ${NEW_URL} |\n`);
+  assert.equal(run([analyser('a', NEW_URL)]).results[0].reason, 'already in tracker');
+});
+
+test('analyser refuses a URL already en_attente or en_cours, also twice in one run', () => {
+  const first = run([analyser('a', NEW_URL, { created_at: '2026-12-02T09:00:00Z' }), analyser('b', `${NEW_URL}?utm_source=x`, { created_at: '2026-12-02T09:01:00Z' })]);
+  assert.deepEqual(first.results.map((r) => [r.state, r.reason]), [['applied', null], ['rejected', 'already requested']]);
+  const doc = readAna(); doc.items.a.state = 'en_cours'; writeFileSync(anaFile(), JSON.stringify(doc));
+  assert.equal(run([analyser('c', NEW_URL)]).results[0].reason, 'already requested');
+  assert.deepEqual(Object.keys(readAna().items), ['a']);
+});
+
+test('analyser: a faite or refusee item does not block a new request', () => {
+  writeFileSync(anaFile(), JSON.stringify({ schema: 1, items: { old: { url: NEW_URL, text: null, requested_at: '2026-11-01T09:00:00Z', state: 'refusee', num: null, raison: 'fermée' } } }));
+  assert.equal(run([analyser('n', NEW_URL)]).results[0].state, 'applied');
+  assert.deepEqual(Object.keys(readAna().items).sort(), ['n', 'old']);
+});
+
+test('analyser with text revives texte_requis', () => {
+  writeFileSync(anaFile(), JSON.stringify({ schema: 1, items: { old: { url: NEW_URL, text: null, requested_at: '2026-12-01T09:00:00Z', state: 'texte_requis', num: null, raison: 'page illisible' } } }));
+  const { results } = run([analyser('n', NEW_URL, { text: 'Le texte collé', created_at: '2026-12-02T09:00:00Z' })]);
+  assert.deepEqual([results[0].state, results[0].reason], ['applied', null]);
+  const doc = readAna();
+  assert.deepEqual(Object.keys(doc.items), ['old']);
+  assert.equal(doc.items.old.state, 'en_attente');
+  assert.equal(doc.items.old.text, 'Le texte collé');
+  assert.equal(doc.items.old.raison, null);
+  // a repeat is now « already requested »
+  assert.equal(run([analyser('m', NEW_URL, { text: 'encore' })]).results[0].reason, 'already requested');
+});
+
+test('analyser on an unreadable cap-analyses.json is refused and the file is left as it is', () => {
+  writeFileSync(anaFile(), '{nope');
+  const { results } = run([analyser('a', NEW_URL), kit('k', 'notice', '1 mois')]);
+  assert.equal(results[0].state, 'rejected');
+  assert.match(results[0].reason, /cap-analyses\.json/);
+  assert.equal(results[1].state, 'applied');
+  assert.equal(readFileSync(anaFile(), 'utf8'), '{nope');
+});
+
+test('kit writes form-kit.json newest wins', () => {
+  const { results } = run([
+    kit('k2', 'notice', 'deux mois', { created_at: '2026-12-02T10:00:00Z' }),
+    kit('k1', 'notice', 'un mois', { created_at: '2026-12-02T09:00:00Z' }),
+    kit('k3', 'mobility', 'Île-de-France', { created_at: '2026-12-02T09:30:00Z' }),
+  ]);
+  assert.deepEqual(results.map((r) => r.state), ['applied', 'applied', 'applied']);
+  assert.deepEqual(readKit(), { schema: 1, values: { notice: 'deux mois', mobility: 'Île-de-France' } });
+  // a later run keeps the other keys
+  run([kit('k4', 'salary_sentence', 'Selon le poste', { created_at: '2026-12-03T09:00:00Z' })]);
+  assert.deepEqual(readKit(), { schema: 1, values: { notice: 'deux mois', mobility: 'Île-de-France', salary_sentence: 'Selon le poste' } });
+});
+
+test('kit refuses unknown key, empty, multi-line and over-long values', () => {
+  const { results } = run([
+    kit('a', 'email', 'x@y.test'), kit('b', 'notice', ''), kit('c', 'notice', 'a\nb'),
+    kit('d', 'notice', 'x'.repeat(301)), kit('e', 'notice', 42),
+  ]);
+  assert.ok(results.every((r) => r.state === 'rejected' && r.reason && r.applied_at === null));
+  assert.equal(existsSync(kitFile()), false);
+  assert.equal(run([kit('ok', 'notice', 'x'.repeat(300))]).results[0].state, 'applied');
+});
+
+test('kit on an unreadable form-kit.json is refused and the file is left as it is', () => {
+  writeFileSync(kitFile(), '[]');
+  assert.equal(run([kit('a', 'notice', '1 mois')]).results[0].state, 'rejected');
+  assert.equal(readFileSync(kitFile(), 'utf8'), '[]');
+});
+
+test('--dry-run: analyser and kit give would_apply and write nothing', () => {
+  const { results } = run([analyser('a', NEW_URL), kit('k', 'notice', '1 mois')], ['--dry-run']);
+  assert.deepEqual(results.map((r) => r.state), ['would_apply', 'would_apply']);
+  assert.equal(existsSync(anaFile()), false);
+  assert.equal(existsSync(kitFile()), false);
+});
+
+test('a throwing analyses or kit writer rejects only its own requests', async () => {
+  const { applyRequests } = await import('../apply-requests.mjs');
+  const prev = process.env.CAREER_OPS_ROOT; process.env.CAREER_OPS_ROOT = root();
+  try {
+    const out = await applyRequests([analyser('a', NEW_URL), kit('k', 'notice', '1 mois'), contacte('c', 1)], {
+      writeCapAnalyses: () => { throw new Error('disk full'); }, writeFormKit: () => { throw new Error('read-only'); },
+    });
+    const by = Object.fromEntries(out.map((o) => [o.result.id, o.result]));
+    assert.equal(by.a.state, 'rejected'); assert.match(by.a.reason, /disk full/);
+    assert.equal(by.k.state, 'rejected'); assert.match(by.k.reason, /read-only/);
+  } finally { if (prev === undefined) delete process.env.CAREER_OPS_ROOT; else process.env.CAREER_OPS_ROOT = prev; }
+});
+
+// ---- depanner / annuler_correction (Cap: ask for a repair, undo a code repair; both only noted, the session acts on waking) ----
+const corrFile = () => join(root(), 'data/corrections.json');
+const corr = (id, extra = {}) => ({ id, at: '2026-12-09T08:00:00Z', souci: 'routine_echec', cause: 'Cause fictive', type: 'code', etat: 'en_service', pr: 41, sha: 'abc1234', resume: 'Résumé fictif', rechute: false, ...extra });
+const depanner = (id, souci, extra = {}) => req(id, { type: 'depanner', souci, ...extra });
+const annuler = (id, cid, extra = {}) => req(id, { type: 'annuler_correction', id: cid, ...extra });
+const treeFiles = () => readdirSync(join(root(), 'data')).sort().join(',');
+const queueFile = () => join(root(), 'data/depannage-a-faire.json');
+const readQueue = () => JSON.parse(readFileSync(queueFile(), 'utf8'));
+
+test('apply-requests depanner validates souci', () => {
+  const before = treeFiles();
+  const { results } = run([
+    depanner('d1', 'routine_echec'),
+    depanner('d2', 'routine_absente'),
+    depanner('d3', 'donnees_anciennes'),
+    depanner('d4', 'outlook'),
+    depanner('d5', undefined),
+    depanner('d6', 'routine_echec; rm -rf'),
+    req('d7', { type: 'depanner', souci: ['routine_echec'] }),
+  ]);
+  assert.deepEqual(results.map((r) => r.state), ['applied', 'applied', 'applied', 'rejected', 'rejected', 'rejected', 'rejected']);
+  assert.ok(results.slice(0, 3).every((r) => r.reason === null && r.applied_at));
+  // only the dépannage queue is written (F1): the tracker and the other stores are not touched
+  assert.equal(treeFiles(), [...before.split(','), 'depannage-a-faire.json'].sort().join(','));
+  assert.deepEqual(readQueue().items.map((x) => [x.request_id, x.souci]), [['d1', 'routine_echec'], ['d2', 'routine_absente'], ['d3', 'donnees_anciennes']]);
+  rmSync(queueFile());
+  assert.deepEqual(run([depanner('x', 'routine_echec')], ['--dry-run']).results.map((r) => r.state), ['would_apply']);
+  assert.equal(existsSync(queueFile()), false, 'a dry run writes no queue');
+});
+
+test('annuler_correction only for code en_service', () => {
+  writeFileSync(corrFile(), JSON.stringify({ schema: 1, items: [
+    corr('c-code-00000001'),
+    corr('c-code-00000002', { etat: 'annulee' }),
+    corr('c-code-00000003', { etat: 'a_valider' }),
+    corr('c-data-00000001', { type: 'donnees' }),
+    corr('c-ext-000000001', { type: 'exterieur' }),
+    corr('c-code-00000004', { sha: null }),
+  ] }));
+  const before = readFileSync(corrFile(), 'utf8');
+  const { results } = run([
+    annuler('n1', 'c-code-00000001'),
+    annuler('n2', 'c-code-00000002'),
+    annuler('n3', 'c-code-00000003'),
+    annuler('n4', 'c-data-00000001'),
+    annuler('n5', 'c-ext-000000001'),
+    annuler('n9', 'c-code-00000004'),
+    annuler('n6', 'c-nulle-0000001'),
+    annuler('n7', 'pas un id'),
+    req('n8', { type: 'annuler_correction' }),
+  ]);
+  const by = Object.fromEntries(results.map((r) => [r.id, r]));
+  assert.deepEqual(results.map((r) => r.state), ['applied', 'rejected', 'rejected', 'rejected', 'rejected', 'rejected', 'rejected', 'rejected', 'rejected']);
+  for (const id of ['n2', 'n3', 'n4', 'n5']) assert.equal(by[id].reason, 'correction non annulable', id);
+  assert.equal(by.n9.reason, 'correction non annulable', 'no sha: nothing to revert (M2)');
+  assert.equal(by.n6.reason, 'correction introuvable');
+  assert.equal(readFileSync(corrFile(), 'utf8'), before); // read-only
+  assert.deepEqual(readQueue().items.map((x) => [x.request_id, x.type, x.id]), [['n1', 'annuler_correction', 'c-code-00000001']], 'only the applied one is queued');
+});
+
+test('dépannage queue (F1): an annuler_correction applied with no session wake waits in data/depannage-a-faire.json, once', () => {
+  writeFileSync(corrFile(), JSON.stringify({ schema: 1, items: [corr('c-code-00000001')] }));
+  // the routine applies the page's requests (step 2): nobody acts on them then, so they are queued for the Cap session
+  const first = run([annuler('a1', 'c-code-00000001', { created_at: '2026-12-10T07:10:00Z' })]);
+  assert.equal(first.results[0].state, 'applied');
+  assert.deepEqual(readQueue(), { schema: 1, items: [{ request_id: 'a1', type: 'annuler_correction', id: 'c-code-00000001', at: '2026-12-10T07:10:00.000Z' }] });
+  // the same request seen again (its write-back failed, so it is still pending): applied, not queued twice
+  const again = run([annuler('a1', 'c-code-00000001', { created_at: '2026-12-10T07:10:00Z' }), depanner('requests/d1', 'routine_echec')]);
+  assert.deepEqual(again.results.map((r) => r.state), ['applied', 'applied']);
+  assert.deepEqual(readQueue().items.map((x) => x.request_id), ['a1', 'd1']);
+});
+
+test('dépannage queue (F1): capped at 20, a request id that is not a plain name is refused, a damaged queue is refused and left as it is', () => {
+  const many = Array.from({ length: 21 }, (_, i) => depanner(`q${String(i).padStart(2, '0')}`, 'routine_echec'));
+  const { results } = run(many);
+  assert.deepEqual(results.slice(0, 20).map((r) => r.state), Array(20).fill('applied'));
+  assert.equal(results[20].state, 'rejected');
+  assert.equal(results[20].reason, 'file de dépannage pleine');
+  assert.equal(readQueue().items.length, 20);
+  rmSync(queueFile());
+  const odd = run([depanner('x y', 'routine_echec')]);
+  assert.equal(odd.results[0].state, 'rejected');
+  assert.equal(existsSync(queueFile()), false);
+  writeFileSync(queueFile(), '{nope');
+  const bad = run([depanner('d1', 'routine_echec'), req('k1', { type: 'kit', key: 'notice', value: 'Un mois' })]);
+  const by = Object.fromEntries(bad.results.map((r) => [r.id, r]));
+  assert.equal(by.d1.state, 'rejected');
+  assert.match(by.d1.reason, /depannage-a-faire\.json/);
+  assert.equal(by.k1.state, 'applied', 'the other requests are not held up');
+  assert.equal(readFileSync(queueFile(), 'utf8'), '{nope');
+});
+
+test('annuler_correction with no registry is not found; with an unreadable one it is refused and the file is left as it is', () => {
+  assert.equal(run([annuler('n1', 'c-code-00000001')]).results[0].reason, 'correction introuvable');
+  assert.equal(existsSync(corrFile()), false);
+  writeFileSync(corrFile(), '{nope');
+  const { results } = run([annuler('n2', 'c-code-00000001'), depanner('d1', 'routine_echec')]);
+  const by = Object.fromEntries(results.map((r) => [r.id, r]));
+  assert.equal(by.n2.state, 'rejected');
+  assert.match(by.n2.reason, /corrections\.json/);
+  assert.equal(by.d1.state, 'applied');
+  assert.equal(readFileSync(corrFile(), 'utf8'), '{nope');
+});

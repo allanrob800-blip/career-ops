@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Read-only CLI: which evaluated offers the Expert CV et lettre prepares today, and which dossiers await their letter.
 //   node extensions/agents/select-for-prep.mjs [--max 3]   → {"candidates":[…],"skipped":[…]}
+//   node extensions/agents/select-for-prep.mjs --session   → same shape: the Cap session's work, with no daily cap
 //   node extensions/agents/select-for-prep.mjs --letters   → {"letters":[num…]}
 // Status and score come from the tracker, legitimacy from each report's `**Legitimacy:** {tier}` line, dossier
 // states from data/dossiers.json. Never writes to disk.
@@ -13,6 +14,7 @@ import { isMainModule } from '../../lib/is-main-module.mjs';
 import { summarizeReport } from '../dashboard/lib/report-summary.mjs';
 import { readDossiers } from './lib/dossiers.mjs';
 import { readPrepRequests } from './lib/prep-requests.mjs';
+import { readCapOffres, effectiveVerdict } from './lib/cap-offres.mjs';
 import { isAggregatorUrl } from '../../url-key.mjs';
 
 export const MIN_SCORE = 4.0;
@@ -26,10 +28,12 @@ const parisDayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris',
 /** The Europe/Paris calendar day (YYYY-MM-DD) of a Date. */
 export const parisDay = (d) => parisDayFmt.format(d);
 
-// Dossiers whose prepared_at falls on the Paris day `today`: they already used part of today's cap.
+// Dossiers whose prepared_at falls on the Paris day `today`: they already used part of today's cap. Those prepared
+// on demand by the session (origin 'cap-session') do not count.
 function preparedOn(dossiers, today) {
   let n = 0;
   for (const d of Object.values(dossiers)) {
+    if (isObj(d) && d.origin === 'cap-session') continue;
     const t = isObj(d) && typeof d.prepared_at === 'string' ? Date.parse(d.prepared_at) : NaN;
     if (!Number.isNaN(t) && parisDay(new Date(t)) === today) n++;
   }
@@ -39,8 +43,11 @@ function preparedOn(dossiers, today) {
 // Why an Evaluated row is not prepared today, or null when it may be. Checks run in this order; the first that
 // fails is reported.
 // A requested row (the candidate pressed « Préparer le dossier ») skips the score floor only.
+// row.tri_verdict: the effective tri verdict ('garde' | 'a_verifier' | 'ecarte' | null), set by loadInput.
 export function exclusion(row, legitimacyByReport, dossiers, isRequested) {
   if (typeof row.score !== 'number' || Number.isNaN(row.score)) return 'no score';
+  // The morning sort (row.tri_verdict, from data/cap-offres.json) holds even for a requested row; null excludes nothing.
+  if (row.tri_verdict === 'ecarte' || row.tri_verdict === 'a_verifier') return `tri ${row.tri_verdict}`;
   if (!isRequested && row.score < MIN_SCORE) return `score below ${MIN_SCORE.toFixed(1)}`;
   const d = dossiers[String(row.num)];
   const state = isObj(d) ? d.state : null;
@@ -63,16 +70,18 @@ export function exclusion(row, legitimacyByReport, dossiers, isRequested) {
  * requested (optional): Map(tracker num → requested_at ISO). Those rows skip the 4.0 floor only (every other
  * exclusion applies), come first by requested_at then number, and still count against the daily cap. When given,
  * every candidate and skipped entry carries `requested: boolean`.
+ * session (optional, the Cap session): only the rows the candidate asked for are listed, the requested rows and those
+ * whose dossier is `a_refaire` (a retouche); no daily cap (`max` and `today` are ignored); every other rule holds.
  * rows: [{num, status, score: number|null, company, role, url, report_num: number|null}].
  * legitimacyByReport: Map(report_num → tier). Every Evaluated row left out is in `skipped` with its reason, by
  * number; rows of any other status are not listed at all (the daily routine reads this output).
  */
-export function selectForPrep({ rows, legitimacyByReport, store, max = DEFAULT_MAX, today, requested }) {
+export function selectForPrep({ rows, legitimacyByReport, store, max = DEFAULT_MAX, today, requested, session = false }) {
   if (!Number.isInteger(max) || max < 0) throw new TypeError('max must be a non-negative integer');
   if (today !== undefined && !(typeof today === 'string' && DAY.test(today))) throw new TypeError('today must be YYYY-MM-DD');
   const dossiers = isObj(store) && isObj(store.dossiers) ? store.dossiers : {};
   const doneToday = today === undefined ? 0 : preparedOn(dossiers, today);
-  const cap = Math.max(0, max - doneToday);
+  const cap = session ? Infinity : Math.max(0, max - doneToday);
   const legit = legitimacyByReport instanceof Map ? legitimacyByReport : new Map();
   const reqMap = requested instanceof Map ? requested : null;
   const reqAt = (num) => (reqMap?.has(num) ? Date.parse(reqMap.get(num)) : null);
@@ -81,6 +90,7 @@ export function selectForPrep({ rows, legitimacyByReport, store, max = DEFAULT_M
   const skipped = [];
   for (const row of rows ?? []) {
     if (row.status !== 'Evaluated') continue;
+    if (session && !reqMap?.has(row.num) && !(isObj(dossiers[String(row.num)]) && dossiers[String(row.num)].state === 'a_refaire')) continue;
     const reason = exclusion(row, legit, dossiers, reqMap?.has(row.num) === true);
     if (reason) skipped.push(flag(row.num, { num: row.num, reason }));
     else kept.push(row);
@@ -159,6 +169,7 @@ export function loadInput(root) {
   };
 
   const legitimacyByReport = new Map();
+  const capItems = readCapOffres(root).items;
   const rows = parsed.map((row) => {
     const reportNum = extractTrackerReportNumbers(row.report, row.notes)[0] ?? null;
     const rep = reportNum != null ? summaryOf(reportNum) : null;
@@ -174,23 +185,28 @@ export function loadInput(root) {
       role: row.role,
       url,
       report_num: rep ? reportNum : null,
+      tri_verdict: effectiveVerdict(capItems[String(row.num)]),
     };
   });
   return { rows, legitimacyByReport };
 }
 
-const USAGE = 'Usage: node extensions/agents/select-for-prep.mjs [--max N] [--letters | --why-missing]';
+const USAGE = 'Usage: node extensions/agents/select-for-prep.mjs [--max N | --session] [--letters | --why-missing]';
 
 function parseArgs(argv) {
-  const opts = { max: DEFAULT_MAX, letters: false, whyMissing: false };
+  const opts = { max: DEFAULT_MAX, letters: false, whyMissing: false, session: false };
+  let maxGiven = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--letters') opts.letters = true;
     else if (a === '--why-missing') opts.whyMissing = true;
-    else if (a === '--max' && /^\d+$/.test(argv[i + 1] ?? '')) opts.max = parseInt(argv[++i], 10);
+    else if (a === '--session') opts.session = true;
+    else if (a === '--max' && /^\d+$/.test(argv[i + 1] ?? '')) { opts.max = parseInt(argv[++i], 10); maxGiven = true; }
     else return null;
   }
-  return opts.letters && opts.whyMissing ? null : opts;
+  if (opts.letters && opts.whyMissing) return null;
+  if (opts.session && (maxGiven || opts.letters || opts.whyMissing)) return null;
+  return opts;
 }
 
 if (isMainModule(import.meta.url)) {
@@ -210,7 +226,7 @@ if (isMainModule(import.meta.url)) {
     : opts.whyMissing
     ? { why_missing: selectWhyMissing(store, trackerStatusByNum(read(resolveTrackerPath(root)))) }
     : selectForPrep({
-      ...loadInput(root), store, max: opts.max, today: parisDay(new Date()),
+      ...loadInput(root), store, max: opts.max, today: parisDay(new Date()), session: opts.session,
       requested: new Map(Object.entries(readPrepRequests(root).items).map(([n, v]) => [Number(n), v.requested_at])),
     });
   process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);

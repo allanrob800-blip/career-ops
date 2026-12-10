@@ -13,6 +13,13 @@
 // Only entries whose data.state is exactly "pending" are considered. They run in created_at order, then id.
 // The dossier requests of one run (why, retouche, valider, devalider, contacte) change one in-memory store, written once
 // at the end (not in --dry-run). preparer writes data/prep-requests.json and relance data/follow-ups.md, likewise once.
+// remettre / ecarter write data/cap-offres.json (par_candidat) and remettre_url adds a line to data/pipeline.md, likewise once.
+// analyser writes data/cap-analyses.json (the page's « Analyser cette offre », worked off by the Cap session) and kit
+// data/form-kit.json (answers shown in the form kit), likewise once.
+// depanner and annuler_correction are queued in data/depannage-a-faire.json (one item per request id, 20 at most), likewise
+// once: the Cap session handles the queue on its next wake, whoever applied the requests (the session or the routine).
+// annuler_correction reads data/corrections.json to refuse a correction that cannot be undone (not code, not en_service,
+// or no sha to revert).
 // Every non-dry-run pass also removes the recruiter contact of the dossiers whose row is Rejected, Discarded or SKIP.
 import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync, existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -24,9 +31,15 @@ import { getCareerOpsRoot, resolveTrackerPath } from '../../path-resolver.mjs';
 import { trackerStatusByNum } from '../../stats.mjs';
 import { parseTrackerRow, resolveColumns } from '../../tracker-parse.mjs';
 import { parseFollowups } from '../../followup-cadence.mjs';
+import { sectionKind } from '../../lib/pipeline-sections.mjs';
 import { parseDbLines } from './lib/db-lines.mjs';
 import { readDossiers, writeDossiers, setWhy, addRetouche, setValidated, clearValidated, setContacted, purgeContact, normalizeText } from '../agents/lib/dossiers.mjs';
+import { readCapOffresForWrite, writeCapOffres, itemOf, isoOrNull } from '../agents/lib/cap-offres.mjs';
+import { keyOf, scanIndex, pendingKeys } from './lib/cap-view.mjs';
 import { readPrepRequests, writePrepRequests } from '../agents/lib/prep-requests.mjs';
+import { readCapAnalyses, writeCapAnalyses } from '../agents/lib/cap-analyses.mjs';
+import { readCorrections } from '../agents/lib/corrections.mjs';
+import { readQueue, writeQueue, enqueue, REQUEST_ID } from '../agents/lib/depannage-queue.mjs';
 import { exclusion, loadInput } from '../agents/select-for-prep.mjs';
 
 const execFileP = promisify(execFile);
@@ -53,6 +66,16 @@ const PREPARED = new Set(['pret', 'a_verifier']);
 // Requests with no data beyond the ref.
 const REF_ONLY = new Set(['preparer', 'relance']);
 const TEXT_TYPES = new Set(['why', 'retouche']);
+// « Remettre » / « Écarter » (the candidate's verdict on an evaluated offer) and « Remettre dans la liste » (a posting
+// set aside at triage, by URL; no ref).
+const SORT_VERDICT = { remettre: 'garde', ecarter: 'ecarte' };
+const URL_MAX = 500;
+// « Analyser cette offre » (a posting URL, optionally the pasted text) and the form-kit answers entered in the page.
+const TEXT_MAX = 20000;
+const KIT_KEYS = ['notice', 'salary_sentence', 'mobility'];
+const KIT_VALUE_MAX = 300;
+const SOUCIS = ['routine_echec', 'routine_absente', 'donnees_anciennes'];
+const CORRECTION_ID = /^c-[a-z0-9-]{8,32}$/;
 const isDossierType = (type) => typeof type === 'string' && Object.hasOwn(DOSSIER_UPDATES, type);
 
 const short = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 300) || 'set-status failed';
@@ -62,11 +85,36 @@ const dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric',
 /** The Europe/Paris calendar day (YYYY-MM-DD) of an ISO timestamp. */
 export const parisDay = (iso) => dayFmt.format(new Date(Date.parse(iso)));
 
+// An https posting URL of at most 500 characters, with no control character, space or |, that has a posting key.
+function isPostingUrl(url) {
+  if (typeof url !== 'string' || url.length > URL_MAX || CONTROL_CHARS.test(url) || /[\s|]/.test(url)) return false;
+  let protocol = null;
+  try { protocol = new URL(url).protocol; } catch { /* not a URL */ }
+  return protocol === 'https:' && !!keyOf(url);
+}
+
 /** Returns an error string, or null when the request data is valid. */
 export function validate(data) {
   if (!isObj(data)) return 'missing or malformed data';
-  if (data.type !== 'status' && data.type !== 'note' && !isDossierType(data.type) && !REF_ONLY.has(data.type)) return 'unknown request type';
-  if (!Number.isInteger(data.ref) || data.ref <= 0) return 'ref must be a positive integer';
+  if (data.type !== 'status' && data.type !== 'note' && !isDossierType(data.type) && !REF_ONLY.has(data.type) && data.type !== 'remettre_url' && data.type !== 'analyser' && data.type !== 'kit' && data.type !== 'depanner' && data.type !== 'annuler_correction' && !Object.hasOwn(SORT_VERDICT, data.type)) return 'unknown request type';
+  if (data.type === 'depanner') {
+    if (typeof data.souci !== 'string' || !SOUCIS.includes(data.souci)) return 'souci must be routine_echec, routine_absente or donnees_anciennes';
+  } else if (data.type === 'annuler_correction') {
+    if (typeof data.id !== 'string' || !CORRECTION_ID.test(data.id)) return 'invalid correction id';
+  } else if (data.type === 'analyser') {
+    if (!isPostingUrl(data.url)) return 'invalid url';
+    if (data.text !== undefined && data.text !== null) {
+      if (typeof data.text !== 'string' || data.text.length < 1 || data.text.length > TEXT_MAX) return 'text must be 1 to 20000 characters';
+      if (/[\u0000-\u0008\u000B-\u001F\u007F]/.test(data.text)) return 'text contains control characters';
+    }
+  } else if (data.type === 'kit') {
+    if (!KIT_KEYS.includes(data.key)) return 'key must be notice, salary_sentence or mobility';
+    if (typeof data.value !== 'string' || data.value.trim().length < 1 || data.value.length > KIT_VALUE_MAX || CONTROL_CHARS.test(data.value)) {
+      return 'value must be 1 to 300 characters on one line';
+    }
+  } else if (data.type === 'remettre_url') {
+    if (!isPostingUrl(data.url)) return 'url must be an https URL of at most 500 characters, with no control character, space or |';
+  } else if (!Number.isInteger(data.ref) || data.ref <= 0) return 'ref must be a positive integer';
   if (typeof data.created_at !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(data.created_at) || Number.isNaN(Date.parse(data.created_at))) {
     return 'created_at is not a valid date';
   }
@@ -83,8 +131,10 @@ export function validate(data) {
     if (typeof data.prepared_at !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(data.prepared_at) || Number.isNaN(Date.parse(data.prepared_at))) {
       return 'prepared_at must be the ISO date of the dossier the page showed';
     }
-  } else if (isDossierType(data.type) || REF_ONLY.has(data.type)) {
-    // devalider, contacte, preparer, relance: nothing more to check
+  } else if (isDossierType(data.type) || REF_ONLY.has(data.type) || data.type === 'remettre_url' || data.type === 'analyser' || data.type === 'kit' || data.type === 'depanner' || data.type === 'annuler_correction') {
+    // devalider, contacte, preparer, relance, remettre_url: nothing more to check
+  } else if (Object.hasOwn(SORT_VERDICT, data.type)) {
+    if (!isoOrNull(data.created_at)) return 'created_at must be an ISO timestamp';
   } else if (data.type === 'status') {
     if (!CANONICAL_STATUSES.includes(data.to_status)) return 'to_status is not a canonical status';
     if (!CANONICAL_STATUSES.includes(data.from_status)) {
@@ -222,6 +272,8 @@ const PREP_REFUSAL = {
   'no score': 'offre sans note : la routine ne la préparera pas',
   'no evaluation report': "offre sans rapport d'évaluation : la routine ne la préparera pas",
   'legitimacy Suspicious': 'annonce jugée suspecte : la routine ne la préparera pas',
+  'tri ecarte': "offre écartée : remets-la d'abord",
+  'tri a_verifier': "offre à vérifier : garde-la d'abord",
   'unconfirmed at employer': "annonce non confirmée chez l'employeur : la routine ne la préparera pas",
 };
 const FOLLOWUPS_HEADER = '# Follow-ups\n\n| # | App# | Date | Company | Role | Channel | Contact | Notes |\n|---|------|------|---------|------|---------|---------|-------|\n';
@@ -278,6 +330,253 @@ function followupsSession(writeText = writeTextAtomic) {
   };
 }
 
+// « Remettre » / « Écarter » requests of one run: par_candidat of data/cap-offres.json, written once. The most recent
+// created_at wins (requests run in that order; an older request never overwrites a newer choice already stored).
+function capSession(writeReg = writeCapOffres) {
+  let root = null;
+  let reg = null;
+  let changed = false;
+  let readError = null;
+  return {
+    apply(data) {
+      if (readError) return readError;
+      if (!reg) {
+        try { root = getCareerOpsRoot(); reg = readCapOffresForWrite(root); } catch (e) {
+          readError = short(`cannot read data/cap-offres.json: ${e.message}`);
+          return readError;
+        }
+      }
+      const item = itemOf(reg, data.ref);
+      const cur = item.tri.par_candidat;
+      if (cur && Date.parse(cur.at) > Date.parse(data.created_at)) return null;
+      item.tri.par_candidat = { verdict: SORT_VERDICT[data.type], at: data.created_at };
+      changed = true;
+      return null;
+    },
+    save() {
+      if (!changed) return null;
+      try {
+        writeReg(root, reg);
+        return null;
+      } catch (e) {
+        return short(`cannot write data/cap-offres.json: ${e.message}`);
+      }
+    },
+  };
+}
+
+// The posting keys already in the tracker: the URL of its rows and the **URL:** of the reports they link.
+function trackedKeys(root) {
+  const tracked = new Set();
+  const content = trackerContent();
+  const colmap = resolveColumns(content.split('\n'));
+  for (const l of content.split('\n')) {
+    const row = parseTrackerRow(l, colmap);
+    const k = row && row.url ? keyOf(row.url) : null;
+    if (k) tracked.add(k);
+  }
+  for (const r of loadInput(root).rows) { const k = r.url ? keyOf(r.url) : null; if (k) tracked.add(k); }
+  return tracked;
+}
+
+const oneLineText = (v) => String(v ?? '').replace(/[\s\p{Cc}|]+/gu, ' ').trim().slice(0, 120);
+const ANY_HEADING = /^#{1,6}\s/;
+
+// « Remettre dans la liste » requests of one run: lines added to data/pipeline.md, written once.
+// A URL already Pending in the file (this run's lines included) is refused, so two identical requests add one line.
+function pipelineSession(writeText = writeTextAtomic) {
+  let file = null;
+  let eol = '\n';
+  let lines = null;
+  let changed = false;
+  let readError = null;
+  let discards = null;
+  let scan = null;
+  let tracked = null;
+  const load = () => {
+    if (readError || lines) return;
+    try {
+      const root = getCareerOpsRoot();
+      file = join(root, 'data', 'pipeline.md');
+      const text = existsSync(file) ? readFileSync(file, 'utf8') : '# Pipeline\n\n## Pending\n';
+      eol = text.includes('\r\n') ? '\r\n' : '\n';
+      lines = text.replace(/(\r?\n)+$/, '').split(/\r?\n/);
+      const read = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
+      discards = new Set(read(join(root, 'data', 'discard.log')).split(/\r?\n/)
+        .map((l) => l.split('\t')).filter((c) => c.length >= 3).map((c) => keyOf(c[1].trim())).filter(Boolean));
+      scan = scanIndex(read(join(root, 'data', 'scan-history.tsv')));
+      tracked = trackedKeys(root);
+    } catch (e) {
+      readError = short(`cannot read data/pipeline.md or its sources: ${e.message}`);
+    }
+  };
+  return {
+    /** Adds the line of one request: null, or the reason it was refused. */
+    apply(data) {
+      load();
+      if (readError) return readError;
+      const key = keyOf(data.url);
+      if (!discards.has(key)) return 'not in discard log';
+      if (tracked.has(key) || pendingKeys(lines.join('\n')).has(key)) return 'already in pipeline';
+      const s = scan.get(key);
+      const company = s ? oneLineText(s.company) : '';
+      const role = s ? oneLineText(s.title) : '';
+      const line = `- [ ] ${data.url}${company ? ` | ${company}${role ? ` | ${role}` : ''}` : ''}`;
+      // After the last pending line of the pending section (any language); else at its end; with no pending section,
+      // just before the processed one; else at the end of the file.
+      const start = lines.findIndex((l) => sectionKind(l) === 'pending');
+      let at = lines.length;
+      if (start >= 0) {
+        let end = lines.length;
+        for (let i = start + 1; i < lines.length; i++) if (ANY_HEADING.test(lines[i])) { end = i; break; }
+        let last = start;
+        for (let i = start + 1; i < end; i++) if (/^\s*-\s*\[ \]/.test(lines[i])) last = i;
+        if (last === start) for (let i = start + 1; i < end; i++) if (lines[i].trim()) last = i;
+        at = last + 1;
+      }
+      const processed = start < 0 ? lines.findIndex((l) => sectionKind(l) === 'processed') : -1;
+      if (processed >= 0) lines.splice(processed, 0, line, '');
+      else lines.splice(at, 0, line);
+      changed = true;
+      return null;
+    },
+    save() {
+      if (!changed) return null;
+      try {
+        writeText(file, `${lines.join(eol)}${eol}`);
+        return null;
+      } catch (e) {
+        return short(`cannot write data/pipeline.md: ${e.message}`);
+      }
+    },
+  };
+}
+
+const OPEN_ANALYSIS = new Set(['en_attente', 'en_cours']);
+
+// « Analyser cette offre » requests of one run: data/cap-analyses.json, keyed by the request id, written once.
+// A URL already asked for (en_attente / en_cours, this run's requests included) or already in the tracker is refused;
+// a texte_requis item asked again with a text goes back to en_attente with that text.
+function analysesSession(writeReg = writeCapAnalyses) {
+  let root = null;
+  let reg = null;
+  let tracked = null;
+  let changed = false;
+  let readError = null;
+  return {
+    apply(data, id) {
+      if (readError) return readError;
+      if (!reg) {
+        try { root = getCareerOpsRoot(); reg = readCapAnalyses(root); } catch (e) {
+          readError = short(`cannot read data/cap-analyses.json: ${e.message}`);
+          return readError;
+        }
+      }
+      if (!tracked) {
+        try { tracked = trackedKeys(root); } catch (e) { return short(`cannot read the tracker or reports: ${e.message}`); }
+      }
+      const key = keyOf(data.url);
+      if (tracked.has(key)) return 'already in tracker';
+      const same = Object.entries(reg.items).filter(([, it]) => keyOf(it.url) === key);
+      if (same.some(([, it]) => OPEN_ANALYSIS.has(it.state))) return 'already requested';
+      const text = typeof data.text === 'string' ? data.text : null;
+      const waiting = text ? same.find(([, it]) => it.state === 'texte_requis') : null;
+      if (waiting) {
+        Object.assign(waiting[1], { text, state: 'en_attente', raison: null });
+      } else {
+        reg.items[id] = { url: data.url, text, requested_at: data.created_at, state: 'en_attente', num: null, raison: null };
+      }
+      changed = true;
+      return null;
+    },
+    save() {
+      if (!changed) return null;
+      try {
+        writeReg(root, reg);
+        return null;
+      } catch (e) {
+        return short(`cannot write data/cap-analyses.json: ${e.message}`);
+      }
+    },
+  };
+}
+
+// Form-kit answers of one run: data/form-kit.json ({schema: 1, values}), written once. Requests run oldest first, so the
+// newest created_at wins per key.
+function kitSession(writeText = writeTextAtomic) {
+  let file = null;
+  let doc = null;
+  let changed = false;
+  let readError = null;
+  return {
+    apply(data) {
+      if (readError) return readError;
+      if (!doc) {
+        try {
+          file = join(getCareerOpsRoot(), 'data', 'form-kit.json');
+          doc = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { schema: 1, values: {} };
+          if (!isObj(doc) || doc.schema !== 1 || !isObj(doc.values)) throw new Error('not {schema: 1, values: {}}');
+        } catch (e) {
+          doc = null;
+          readError = short(`cannot read data/form-kit.json: ${e.message}`);
+          return readError;
+        }
+      }
+      doc.values[data.key] = data.value.trim();
+      changed = true;
+      return null;
+    },
+    save() {
+      if (!changed) return null;
+      try {
+        writeText(file, `${JSON.stringify(doc, null, 2)}\n`);
+        return null;
+      } catch (e) {
+        return short(`cannot write data/form-kit.json: ${e.message}`);
+      }
+    },
+  };
+}
+
+// « Faire réparer » / « Annuler » requests of one run: data/depannage-a-faire.json, written once. A request id already
+// queued is not queued again; a full queue (20) refuses the request; an unreadable queue refuses them all, untouched.
+function queueSession(writeQ = writeQueue) {
+  let root = null;
+  let doc = null;
+  let changed = false;
+  let readError = null;
+  return {
+    apply(data, id) {
+      const requestId = typeof id === 'string' ? docId(id) : '';
+      if (!REQUEST_ID.test(requestId)) return 'identifiant de demande illisible';
+      if (readError) return readError;
+      if (!doc) {
+        try { root = getCareerOpsRoot(); doc = readQueue(root); } catch (e) {
+          readError = short(`cannot read data/depannage-a-faire.json: ${e.message}`);
+          return readError;
+        }
+      }
+      const item = { request_id: requestId, type: data.type, at: new Date(Date.parse(data.created_at)).toISOString(),
+        ...(data.type === 'depanner' ? { souci: data.souci } : { id: data.id }) };
+      try {
+        if (enqueue(doc, item) === 'added') changed = true;
+      } catch (e) {
+        return e && e.code === 'QUEUE_FULL' ? 'file de dépannage pleine' : short(e.message);
+      }
+      return null;
+    },
+    save() {
+      if (!changed) return null;
+      try {
+        writeQ(root, doc);
+        return null;
+      } catch (e) {
+        return short(`cannot write data/depannage-a-faire.json: ${e.message}`);
+      }
+    },
+  };
+}
+
 // The tracker row of a ref: {status, company, role}, or null.
 function trackerRow(ref) {
   const content = trackerContent();
@@ -291,7 +590,7 @@ function trackerRow(ref) {
   return null;
 }
 
-async function applyOne(entry, dryRun, { dossiers, prep, followups }) {
+async function applyOne(entry, dryRun, { dossiers, prep, followups, cap, pipeline, analyses, kit, queue }) {
   const id = entry.id;
   const data = entry.data;
   const reject = (reason, seen) => ({ id, state: 'rejected', reason, applied_at: null, ...(seen ? { from_status_seen: seen } : {}) });
@@ -314,6 +613,37 @@ async function applyOne(entry, dryRun, { dossiers, prep, followups }) {
     try { unprepared = prep.unpreparable(data.ref); } catch (e) { unprepared = short(`cannot read the tracker or reports: ${e.message}`); }
     if (unprepared) return reject(unprepared);
     prep.apply(data);
+    return done();
+  }
+  if (Object.hasOwn(SORT_VERDICT, data.type)) {
+    const row = trackerRow(data.ref);
+    if (!row) return reject('row not found');
+    if (row.status !== 'Evaluated') return reject('only an evaluated offer can be sorted');
+    const refused = cap.apply(data);
+    if (refused) return reject(refused);
+    return done();
+  }
+  if (data.type === 'remettre_url') {
+    const refused = pipeline.apply(data);
+    if (refused) return reject(refused);
+    return done();
+  }
+  if (data.type === 'analyser' || data.type === 'kit') {
+    const refused = data.type === 'analyser' ? analyses.apply(data, id) : kit.apply(data);
+    if (refused) return reject(refused);
+    return done();
+  }
+  if (data.type === 'annuler_correction') {
+    let found;
+    try { found = readCorrections(getCareerOpsRoot()).items.find((c) => c.id === data.id); } catch (e) {
+      return reject(short(`cannot read data/corrections.json: ${e.message}`));
+    }
+    if (!found) return reject('correction introuvable');
+    if (found.type !== 'code' || found.etat !== 'en_service' || !found.sha) return reject('correction non annulable');
+  }
+  if (data.type === 'depanner' || data.type === 'annuler_correction') {
+    const refused = queue.apply(data, id);
+    if (refused) return reject(refused);
     return done();
   }
   if (data.type === 'relance') {
@@ -364,12 +694,12 @@ function byCreated(a, b) {
  * Pending entries only, oldest first. Returns the results in the order they were applied.
  * writeStore(root, store) writes the dossier store at the end of the run (default writeDossiers; injectable for tests).
  */
-export async function applyRequests(entries, { dryRun = false, writeStore = writeDossiers, writePrep = writePrepRequests, writeFollowups = writeTextAtomic } = {}) {
+export async function applyRequests(entries, { dryRun = false, writeStore = writeDossiers, writePrep = writePrepRequests, writeFollowups = writeTextAtomic, writeCapOffres: writeCap = writeCapOffres, writePipeline = writeTextAtomic, writeCapAnalyses: writeAnalyses = writeCapAnalyses, writeFormKit = writeTextAtomic, writeDepannageQueue = writeQueue } = {}) {
   const pending = (Array.isArray(entries) ? entries : [])
     .filter((e) => isObj(e) && isObj(e.data) && e.data.state === 'pending')
     .sort(byCreated);
-  const sessions = { dossiers: dossierSession(writeStore), prep: prepSession(writePrep), followups: followupsSession(writeFollowups) };
-  const sessionOf = (type) => (isDossierType(type) ? sessions.dossiers : type === 'preparer' ? sessions.prep : type === 'relance' ? sessions.followups : null);
+  const sessions = { dossiers: dossierSession(writeStore), prep: prepSession(writePrep), followups: followupsSession(writeFollowups), cap: capSession(writeCap), pipeline: pipelineSession(writePipeline), analyses: analysesSession(writeAnalyses), kit: kitSession(writeFormKit), queue: queueSession(writeDepannageQueue) };
+  const sessionOf = (type) => (isDossierType(type) ? sessions.dossiers : type === 'preparer' ? sessions.prep : type === 'relance' ? sessions.followups : Object.hasOwn(SORT_VERDICT, type) ? sessions.cap : type === 'remettre_url' ? sessions.pipeline : type === 'analyser' ? sessions.analyses : type === 'kit' ? sessions.kit : type === 'depanner' || type === 'annuler_correction' ? sessions.queue : null);
   const out = [];
   for (const entry of pending) out.push({ result: await applyOne(entry, dryRun, sessions), version: entry.version });
   if (!dryRun) {

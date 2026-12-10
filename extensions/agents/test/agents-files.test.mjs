@@ -86,8 +86,12 @@ const SPECIFIC = {
     // a row keyed on an aggregator URL.
     'liste d\'autres offres', 'compte comme non confirmée, jamais comme fermée', 'ajout délibéré',
     '{cellule Report existante telle quelle}', 'du premier rapport lié dans la cellule Report',
-    "la ligne reste indexée sur l'URL de l'agrégateur"],
+    "la ligne reste indexée sur l'URL de l'agrégateur",
+    // Task 9: the Cap tri fields, written with set-tri, never a verdict.
+    'node extensions/agents/cap-offres.mjs set-tri', '`cap_tri.familles`', '`autre`', '--terrain inconnu', 'ne fixes jamais le verdict',
+    'le nom de la commune seul'],
 };
+SPECIFIC.eclaireur.push('`modes/_brief.md`', 'la famille et le lieu');
 
 const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/u;
 const FR_PHONE = /\b0[1-9](?:[ .]?\d{2}){4}\b/;
@@ -136,6 +140,7 @@ for (const [name, model] of Object.entries(AGENTS)) {
 test('README: agents table, file contracts, routine, postule, Mac install, update survival', () => {
   const text = readFileSync(README, 'utf8');
   for (const name of Object.keys(AGENTS)) assert.ok(text.includes(`\`${name}\``), `agent ${name} listed`);
+  assert.ok(text.includes('data.geopf.fr') && !text.includes('api-adresse.data.gouv.fr'), 'geocoder host: Géoplateforme');
   for (const heading of ['## Les agents', '## Contrats de fichiers', '## Routine quotidienne', '## « postule »',
     '## Installation sur le Mac', '## Mises à jour de career-ops']) {
     assert.ok(text.includes(heading), `missing section: ${heading}`);
@@ -157,11 +162,27 @@ test('README: agents table, file contracts, routine, postule, Mac install, updat
     'select-for-prep.mjs --why-missing', '"why_by": "claude | candidat (facultatif)"',
     // Task 12: reliable routine and the new dossier fields
     'routine-state.mjs due-employer-queries', 'routine-state.mjs mark-employer-queries', 'aging.mjs', 'data/routine-state.json',
-    '"a_short"', '"source_choice"', '"contact"', '"text"', 'J+7']) {
+    '"a_short"', '"source_choice"', '"contact"', '"text"', 'J+7',
+    // Task 9: tri, offers to re-check, run status, one-time backfill, and the new data files.
+    'tri.mjs run', 'expirees.mjs list', 'routine-state.mjs mark-run', '5 bis', '5 ter', '7 bis', '`geocodage_echec`',
+    'cap-offres.mjs verifiee --num', 'set-status.mjs --row', '--note "offre fermée"', 'Rattrapage unique', 'tri.mjs run --backfill',
+    'data/cap-offres.json', 'data/geocache.json', '`last_run`',
+    // An offer put back from a triage discard is judged afresh after evaluation (final review M6).
+    'appuyer une seconde fois sur « Remettre »']) {
     assert.ok(text.includes(s), `missing: ${s}`);
   }
   assert.doesNotMatch(text, EMAIL);
   assert.doesNotMatch(text, FR_PHONE);
+});
+
+test('README 5 ter: posting URLs reach check-liveness through a file, never a shell command; how to read the result', () => {
+  const text = readFileSync(README, 'utf8');
+  assert.ok(!text.includes("check-liveness.mjs '<url>'"), 'no posting URL inside a shell command');
+  const step = text.slice(text.indexOf('**5 ter.'), text.indexOf('6. **Expert CV'));
+  for (const s of ['expirees.mjs list --urls-file', 'check-liveness.mjs --file', 'code de sortie 1', "n'est pas un Échec",
+    'par son URL', '`expired`', '`active`', '`uncertain`']) {
+    assert.ok(step.includes(s), `5 ter missing: ${s}`);
+  }
 });
 
 test('journal-de-bord skill: frontmatter, the shared-memory commands, no personal contact detail', () => {

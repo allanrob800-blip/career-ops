@@ -1,6 +1,8 @@
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readCapOffres } from '../../agents/lib/cap-offres.mjs';
+import { readRunStatus } from '../../agents/routine-state.mjs';
 
 export const FIXTURE_ROOT = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'root');
 
@@ -21,6 +23,9 @@ export function loadFixtureInput(now) {
     scanHistoryContent: existsSync(join(FIXTURE_ROOT, 'data/scan-history.tsv')) ? readFixture('data/scan-history.tsv') : '',
     reports,
     profileYaml: readFixture('config/profile.yml'),
+    capOffres: readCapOffres(FIXTURE_ROOT).items,
+    discardLogContent: readFixture('data/discard.log'),
+    routineState: readRunStatus(FIXTURE_ROOT),
     now,
   };
 }

@@ -115,7 +115,7 @@
     - `addCorrection(doc, item)` refuse un `id` en double ;
     - `setCorrection(doc, id, patch)`.
   - CLI `node extensions/agents/corrections.mjs add --file <json>` et `set --id <id> --etat <etat> [--sha <sha>] [--pr <n>]`. `add` lit l'entrée dans un fichier, pour que rien ne passe par la ligne de commande. Exit 1 sur un registre illisible.
-  - `snapshot.corrections` = les entrées dont `at` tombe dans les 7 derniers jours de Paris, les plus récentes d'abord, 20 au plus. Clé de méta.
+  - `snapshot.corrections` = les entrées dont `at` tombe dans les 7 derniers jours de Paris, les plus récentes d'abord, 20 au plus. Clé de méta. Chaque entrée porte `pr_url` : `https://github.com/<repo>/pull/<pr>` quand `pr` est rempli et que `data/dashboard.json` a un champ `repo` (`owner/name` : lettres, chiffres, `-`, `_`, `.`), sinon `null`.
   - Demandes :
     - `depanner` `{souci: 'routine_echec'|'routine_absente'|'donnees_anciennes'}` ;
     - `annuler_correction` `{id}`, acceptée seulement si l'entrée existe avec `type:'code'` et `etat:'en_service'`. Sinon refus : `correction introuvable` ou `correction non annulable`.
@@ -158,9 +158,7 @@
     - `bloquee` : « Bloquée » ;
     - `annulee` : « Annulée ».
 
-    « Annuler » apparaît seulement pour `type:'code'` et `etat:'en_service'`, et appelle `CapWake.after(CapData.requestAnnulerCorrection(id), bouton)`. Une correction `a_valider` avec un numéro de PR montre le lien « Voir la correction » vers `https://github.com/allanrob800-blip/career-ops/pull/<n>`, passé par `safeHref`.
-
-    Le dépôt public reçoit ce lien générique. Le propriétaire du dépôt vient de `snap.corrections[].pr_url`, que l'export construit, et non d'une valeur codée en dur : ajouter `pr_url` dans le snapshot de Task 2, ou le construire ici à partir d'un champ `repo` de `dashboard.json` (au choix du constructeur, à documenter).
+    « Annuler » apparaît seulement pour `type:'code'` et `etat:'en_service'`, et appelle `CapWake.after(CapData.requestAnnulerCorrection(id), bouton)`. Une correction qui a un `pr_url` montre le lien « Voir la correction », passé par `safeHref`.
 
 - [ ] **Step 1: Write the failing tests**
   - `repair button only for repairable soucis`

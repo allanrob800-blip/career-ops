@@ -187,6 +187,13 @@ test('validateDossier names the first problem', () => {
   assert.equal(validateDossier(dossier({ message: 'x'.repeat(1200) })), null);
 });
 
+test('origin must be routine or cap-session', () => {
+  assert.equal(validateDossier(dossier()), null);
+  assert.equal(validateDossier(dossier({ origin: 'routine' })), null);
+  assert.equal(validateDossier(dossier({ origin: 'cap-session' })), null);
+  for (const o of ['session', '', null, 3]) assert.match(validateDossier(dossier({ origin: o })), /origin/);
+});
+
 // ---- validated_at: the candidate's « Valider pour envoi » ----
 test('validateDossier: validated_at may be absent, null or an ISO date', () => {
   assert.equal(validateDossier(dossier()), null);

@@ -372,3 +372,23 @@ test('export CLI: absent or damaged Cap files give no tri, no discards and the d
   assert.deepEqual(r.ecartees_triage, []);
   assert.deepEqual(r.meta.routine, { at: null, echecs: [], heure: '07:00' });
 }));
+
+test('export puts data/cap-analyses.json in snapshot.analyses; an unreadable file is left out with a warning', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'export-ana-'));
+  try {
+    const root = join(tmp, 'root');
+    cpSync(FIXTURE_ROOT, root, { recursive: true });
+    const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: '' };
+    const go = () => spawnSync('node', ['extensions/dashboard/export.mjs', ...PIN], { cwd: REPO, env, encoding: 'utf8' });
+    const analyses = (r) => JSON.parse(r.stdout).docs.filter((d) => d.path.startsWith('snapshot/analyses-')).flatMap((d) => d.data.items);
+    writeFileSync(join(root, 'data', 'cap-analyses.json'), JSON.stringify({ schema: 1, items: { a: { url: 'https://jobs.lima-exemple.test/1', text: 'x', requested_at: '2026-11-26T09:00:00Z', state: 'en_attente', num: null, raison: null } } }));
+    const ok = go();
+    assert.equal(ok.status, 0);
+    assert.deepEqual(analyses(ok).map((x) => x.id), ['a']);
+    writeFileSync(join(root, 'data', 'cap-analyses.json'), '{nope');
+    const bad = go();
+    assert.equal(bad.status, 0);
+    assert.deepEqual(analyses(bad), []);
+    assert.match(bad.stderr, /cap-analyses\.json/);
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});

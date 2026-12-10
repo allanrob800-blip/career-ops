@@ -16,6 +16,7 @@ import { validateDossier, validateContact, isLinkedInProfileUrl } from '../../ag
 import { postedIndex, locationIndex, locationOf, pipelinePosted, postingAge, atsOf } from '../../agents/lib/posting-age.mjs';
 import { validateSheet } from '../../agents/check-strategy.mjs';
 import { effectiveVerdict } from '../../agents/lib/cap-offres.mjs';
+import { computeBilan } from './bilan.mjs';
 import { mergeDoublons, archive, triageDiscards } from './cap-view.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -256,14 +257,26 @@ function linkedinUrl(v) {
   return isLinkedInProfileUrl(u) ? u : null;
 }
 
-// snapshot.kit: [{key, label, value}], the facts the candidate retypes in application forms, read only from the
-// profile (candidate, cover_letter.notice_period_days, form_kit). An absent field is left out; an unreadable profile
-// gives [].
-function buildKit(profileYaml) {
+// data/form-kit.json ({schema:1, values:{notice?, salary_sentence?, mobility?}}): the answers entered in the page.
+// Absent or unreadable: {}.
+const FORM_KIT_KEYS = ['notice', 'salary_sentence', 'mobility'];
+function formKitValues(text) {
+  let doc = null;
+  try { doc = JSON.parse(String(text ?? '')); } catch { return {}; }
+  const v = isObj(doc) && isObj(doc.values) ? doc.values : {};
+  const out = {};
+  for (const key of FORM_KIT_KEYS) if (typeof v[key] === 'string') out[key] = v[key];
+  return out;
+}
+
+// snapshot.kit: [{key, label, value}], the facts the candidate retypes in application forms, read from the
+// profile (candidate, cover_letter.notice_period_days, form_kit) and, over it, data/form-kit.json. An absent field
+// is left out; an unreadable profile gives [].
+function buildKit(profileYaml, formKitJson) {
   const doc = profileDoc(profileYaml);
   if (!doc) return [];
   const c = isObj(doc.candidate) ? doc.candidate : {};
-  const k = isObj(doc.form_kit) ? doc.form_kit : {};
+  const k = { ...(isObj(doc.form_kit) ? doc.form_kit : {}), ...formKitValues(formKitJson) };
   const out = [];
   const add = (key, label, value) => { if (value) out.push({ key, label, value }); };
   const full = kitText(c.full_name);
@@ -290,6 +303,7 @@ function buildKit(profileYaml) {
   add('consent_offers', 'Consentement offres', kitText(consents.job_offers_email));
   add('salary_digits', 'Salaire (chiffres)', kitText(k.salary_digits));
   add('salary_sentence', 'Phrase salaire', kitText(k.salary_sentence));
+  add('mobility', 'Mobilité', kitText(k.mobility));
   return out;
 }
 
@@ -358,6 +372,18 @@ function followupsDue(trackerContent, followupsContent, statusLogContent, today)
   }
   due.sort((a, b) => (a.urgency === b.urgency ? 0 : a.urgency === 'urgent' ? -1 : 1) || a.num - b.num);
   return { due, byNum };
+}
+
+const ANALYSES_DAYS = 30;
+// snapshot.analyses: the « Analyser cette offre » requests of the last 30 days (data/cap-analyses.json), oldest first.
+// The pasted text stays in the registry.
+function analysesFor(items, now) {
+  if (!isObj(items)) return [];
+  const since = now.getTime() - ANALYSES_DAYS * 86400000;
+  return Object.entries(items)
+    .filter(([, it]) => isObj(it) && Date.parse(it.requested_at) >= since)
+    .map(([id, it]) => ({ id, url: it.url, state: it.state, num: it.num ?? null, raison: it.raison ?? null, requested_at: it.requested_at }))
+    .sort((a, b) => (a.requested_at === b.requested_at ? (a.id < b.id ? -1 : 1) : a.requested_at < b.requested_at ? -1 : 1));
 }
 
 export function buildSnapshot(input) {
@@ -478,7 +504,7 @@ export function buildSnapshot(input) {
     generation: now.toISOString(),
     generated_at: now.toISOString(),
     profile: { first_name: firstName(input.profileYaml) },
-    kit: buildKit(input.profileYaml),
+    kit: buildKit(input.profileYaml, input.formKitJson),
     apps: shown,
     offers: parsePipeline(input.pipelineContent),
     stats: computeTrackerStats(input.trackerContent),
@@ -488,6 +514,13 @@ export function buildSnapshot(input) {
     proposals,
     companies,
     ecartees_triage: ecarteesTriage,
+    analyses: analysesFor(input.capAnalyses, now),
     routine: routineFor(input.routineState, input.profileYaml),
+    bilan: computeBilan({
+      scanHistoryContent: input.scanHistoryContent,
+      trackerContent: input.trackerContent,
+      routineAt: isObj(input.routineState) && typeof input.routineState.at === 'string' ? input.routineState.at : null,
+      now,
+    }),
   };
 }

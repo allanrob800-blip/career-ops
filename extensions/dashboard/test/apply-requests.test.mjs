@@ -862,3 +862,133 @@ test('preparer is rejected for a row the morning sort set aside or left to check
   setTri('ecarte', 'garde');
   assert.equal(run([preparer('p3', 4)]).results[0].state, 'applied');
 });
+
+// ---- analyser / kit (Cap: « Analyser cette offre » and the form-kit answers) ----
+const anaFile = () => join(root(), 'data/cap-analyses.json');
+const readAna = () => JSON.parse(readFileSync(anaFile(), 'utf8'));
+const kitFile = () => join(root(), 'data/form-kit.json');
+const readKit = () => JSON.parse(readFileSync(kitFile(), 'utf8'));
+const analyser = (id, url, extra = {}) => req(id, { type: 'analyser', url, ...extra });
+const kit = (id, key, value, extra = {}) => req(id, { type: 'kit', key, value, ...extra });
+const NEW_URL = 'https://jobs.lima-exemple.test/offre/77';
+
+test('analyser writes cap-analyses en_attente, keyed by the request id', () => {
+  const { results } = run([analyser('an1', NEW_URL, { created_at: '2026-12-02T09:00:00Z' })]);
+  assert.deepEqual([results[0].state, results[0].reason], ['applied', null]);
+  assert.deepEqual(readAna(), { schema: 1, items: { an1: { url: NEW_URL, text: null, requested_at: '2026-12-02T09:00:00Z', state: 'en_attente', num: null, raison: null } } });
+});
+
+test('analyser keeps the pasted text; text over 20000 characters or with a control character is refused', () => {
+  const { results } = run([
+    analyser('t1', NEW_URL, { text: 'Poste\nde chef de projet\tà Lima' }),
+    analyser('t2', `${NEW_URL}2`, { text: 'x'.repeat(20001) }),
+    analyser('t3', `${NEW_URL}3`, { text: 'bad\u0007' }),
+    analyser('t4', `${NEW_URL}4`, { text: '' }),
+  ]);
+  assert.deepEqual(results.map((r) => r.state), ['applied', 'rejected', 'rejected', 'rejected']);
+  assert.equal(readAna().items.t1.text, 'Poste\nde chef de projet\tà Lima');
+  assert.deepEqual(Object.keys(readAna().items), ['t1']);
+});
+
+test('analyser refuses non-https and known urls', () => {
+  const { results } = run([
+    analyser('a', 'http://jobs.lima-exemple.test/offre/1'),
+    analyser('b', 'https://jobs.lima-exemple.test/offre 1'),
+    analyser('c', 'https://jobs.acme.fr/offres/product-manager-42?utm_source=x'), // report URL of row 1
+    analyser('d', `https://x.test/${'a'.repeat(500)}`),
+  ]);
+  assert.deepEqual(results.map((r) => r.reason), ['invalid url', 'invalid url', 'already in tracker', 'invalid url']);
+  assert.ok(results.every((r) => r.state === 'rejected'));
+  assert.equal(existsSync(anaFile()), false);
+});
+
+test('analyser refuses a URL already in the tracker rows (URL column)', () => {
+  writeFileSync(join(root(), 'data/applications.md'), '# Applications Tracker\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes | URL |\n|---|------|---------|------|-------|--------|-----|--------|-------|-----|\n'
+    + `| 9 | 2026-11-20 | Lima | Chef de projet | 4.0/5 | Applied | ❌ | — | Fictional fixture | ${NEW_URL} |\n`);
+  assert.equal(run([analyser('a', NEW_URL)]).results[0].reason, 'already in tracker');
+});
+
+test('analyser refuses a URL already en_attente or en_cours, also twice in one run', () => {
+  const first = run([analyser('a', NEW_URL, { created_at: '2026-12-02T09:00:00Z' }), analyser('b', `${NEW_URL}?utm_source=x`, { created_at: '2026-12-02T09:01:00Z' })]);
+  assert.deepEqual(first.results.map((r) => [r.state, r.reason]), [['applied', null], ['rejected', 'already requested']]);
+  const doc = readAna(); doc.items.a.state = 'en_cours'; writeFileSync(anaFile(), JSON.stringify(doc));
+  assert.equal(run([analyser('c', NEW_URL)]).results[0].reason, 'already requested');
+  assert.deepEqual(Object.keys(readAna().items), ['a']);
+});
+
+test('analyser: a faite or refusee item does not block a new request', () => {
+  writeFileSync(anaFile(), JSON.stringify({ schema: 1, items: { old: { url: NEW_URL, text: null, requested_at: '2026-11-01T09:00:00Z', state: 'refusee', num: null, raison: 'fermée' } } }));
+  assert.equal(run([analyser('n', NEW_URL)]).results[0].state, 'applied');
+  assert.deepEqual(Object.keys(readAna().items).sort(), ['n', 'old']);
+});
+
+test('analyser with text revives texte_requis', () => {
+  writeFileSync(anaFile(), JSON.stringify({ schema: 1, items: { old: { url: NEW_URL, text: null, requested_at: '2026-12-01T09:00:00Z', state: 'texte_requis', num: null, raison: 'page illisible' } } }));
+  const { results } = run([analyser('n', NEW_URL, { text: 'Le texte collé', created_at: '2026-12-02T09:00:00Z' })]);
+  assert.deepEqual([results[0].state, results[0].reason], ['applied', null]);
+  const doc = readAna();
+  assert.deepEqual(Object.keys(doc.items), ['old']);
+  assert.equal(doc.items.old.state, 'en_attente');
+  assert.equal(doc.items.old.text, 'Le texte collé');
+  assert.equal(doc.items.old.raison, null);
+  // a repeat is now « already requested »
+  assert.equal(run([analyser('m', NEW_URL, { text: 'encore' })]).results[0].reason, 'already requested');
+});
+
+test('analyser on an unreadable cap-analyses.json is refused and the file is left as it is', () => {
+  writeFileSync(anaFile(), '{nope');
+  const { results } = run([analyser('a', NEW_URL), kit('k', 'notice', '1 mois')]);
+  assert.equal(results[0].state, 'rejected');
+  assert.match(results[0].reason, /cap-analyses\.json/);
+  assert.equal(results[1].state, 'applied');
+  assert.equal(readFileSync(anaFile(), 'utf8'), '{nope');
+});
+
+test('kit writes form-kit.json newest wins', () => {
+  const { results } = run([
+    kit('k2', 'notice', 'deux mois', { created_at: '2026-12-02T10:00:00Z' }),
+    kit('k1', 'notice', 'un mois', { created_at: '2026-12-02T09:00:00Z' }),
+    kit('k3', 'mobility', 'Île-de-France', { created_at: '2026-12-02T09:30:00Z' }),
+  ]);
+  assert.deepEqual(results.map((r) => r.state), ['applied', 'applied', 'applied']);
+  assert.deepEqual(readKit(), { schema: 1, values: { notice: 'deux mois', mobility: 'Île-de-France' } });
+  // a later run keeps the other keys
+  run([kit('k4', 'salary_sentence', 'Selon le poste', { created_at: '2026-12-03T09:00:00Z' })]);
+  assert.deepEqual(readKit(), { schema: 1, values: { notice: 'deux mois', mobility: 'Île-de-France', salary_sentence: 'Selon le poste' } });
+});
+
+test('kit refuses unknown key, empty, multi-line and over-long values', () => {
+  const { results } = run([
+    kit('a', 'email', 'x@y.test'), kit('b', 'notice', ''), kit('c', 'notice', 'a\nb'),
+    kit('d', 'notice', 'x'.repeat(301)), kit('e', 'notice', 42),
+  ]);
+  assert.ok(results.every((r) => r.state === 'rejected' && r.reason && r.applied_at === null));
+  assert.equal(existsSync(kitFile()), false);
+  assert.equal(run([kit('ok', 'notice', 'x'.repeat(300))]).results[0].state, 'applied');
+});
+
+test('kit on an unreadable form-kit.json is refused and the file is left as it is', () => {
+  writeFileSync(kitFile(), '[]');
+  assert.equal(run([kit('a', 'notice', '1 mois')]).results[0].state, 'rejected');
+  assert.equal(readFileSync(kitFile(), 'utf8'), '[]');
+});
+
+test('--dry-run: analyser and kit give would_apply and write nothing', () => {
+  const { results } = run([analyser('a', NEW_URL), kit('k', 'notice', '1 mois')], ['--dry-run']);
+  assert.deepEqual(results.map((r) => r.state), ['would_apply', 'would_apply']);
+  assert.equal(existsSync(anaFile()), false);
+  assert.equal(existsSync(kitFile()), false);
+});
+
+test('a throwing analyses or kit writer rejects only its own requests', async () => {
+  const { applyRequests } = await import('../apply-requests.mjs');
+  const prev = process.env.CAREER_OPS_ROOT; process.env.CAREER_OPS_ROOT = root();
+  try {
+    const out = await applyRequests([analyser('a', NEW_URL), kit('k', 'notice', '1 mois'), contacte('c', 1)], {
+      writeCapAnalyses: () => { throw new Error('disk full'); }, writeFormKit: () => { throw new Error('read-only'); },
+    });
+    const by = Object.fromEntries(out.map((o) => [o.result.id, o.result]));
+    assert.equal(by.a.state, 'rejected'); assert.match(by.a.reason, /disk full/);
+    assert.equal(by.k.state, 'rejected'); assert.match(by.k.reason, /read-only/);
+  } finally { if (prev === undefined) delete process.env.CAREER_OPS_ROOT; else process.env.CAREER_OPS_ROOT = prev; }
+});

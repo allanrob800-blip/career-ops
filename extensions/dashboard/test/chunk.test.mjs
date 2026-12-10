@@ -186,3 +186,12 @@ test('toDocs: ecartees_triage gets its own parts like proposals; routine stays i
   assert.deepEqual(part.data.items, s.ecartees_triage);
   assert.ok(meta.parts.includes(part.path));
 });
+
+test('toDocs: analyses gets its own parts and is not in snapshot/meta', () => {
+  const s = { ...fakeSnapshot({ apps: 1 }), analyses: [{ id: 'a', url: 'https://jobs.exemple.test/1', state: 'faite', num: 4, raison: null, requested_at: '2026-11-26T06:00:00.000Z' }] };
+  const docs = toDocs(s);
+  assert.equal('analyses' in docs[0].data, false);
+  const part = docs.find((d) => d.path === 'snapshot/analyses-g20261127T100000000Z-0');
+  assert.deepEqual(part.data.items, s.analyses);
+  assert.ok(docs[0].data.parts.includes(part.path));
+});

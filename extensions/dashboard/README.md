@@ -1,6 +1,6 @@
 # Cap : tableau de bord de recherche d'emploi
 
-Cap est une page (artefact claude.ai) qui montre les données de career-ops sur téléphone et sur ordinateur : accueil (ce qu'il y a à faire aujourd'hui), offres (une liste, avec la fiche de chaque offre : décision, documents, kit de copier-coller, recruteur, suivi) et messages Outlook. Elle lit une base de l'artefact que Claude remplit au début de chaque session career-ops, et elle lit Outlook en direct, en lecture seule, par le connecteur Microsoft 365.
+Cap est une page (artefact claude.ai) qui montre les données de career-ops sur téléphone et sur ordinateur, en quatre onglets : Aujourd'hui, Offres, Candidatures et Documents (voir « Écrans »). Elle lit une base de l'artefact que Claude remplit au début de chaque session career-ops, et elle lit Outlook en direct, en lecture seule, par le connecteur Microsoft 365 (les réponses des recruteurs et les entretiens à venir).
 
 La page n'écrit jamais dans le tracker. Un changement de statut ou une note saisis sur la page deviennent une **demande** (`requests/<id>`), que Claude applique à la session suivante par `set-status.mjs`, le seul chemin d'écriture du tracker.
 
@@ -10,6 +10,17 @@ La page n'écrit jamais dans le tracker. Un changement de statut ou une note sai
 - `test/` : les tests, sur des données fictives (`test/fixtures/root`).
 
 Le slug de l'artefact n'est pas dans ce dépôt : il est dans la couche utilisateur, `{DATA_ROOT}/data/dashboard.json` (`{"slug": "…", "cv_assets": {…}}`, voir « CV des candidatures »).
+
+## Écrans
+
+Quatre onglets (`#aujourdhui`, `#offres`, `#candidatures`, `#documents` ; les anciens liens `#accueil`, `#suivi` et `#messages` mènent à Aujourd'hui ou à Candidatures) : barre d'onglets en bas sur téléphone, barre latérale à partir de 900 px.
+
+- **Aujourd'hui** : le bandeau des soucis, « Cette semaine » (si le bilan est dans l'instantané), deux chiffres (candidatures envoyées, relances à faire), le prochain entretien (Outlook), les réponses des recruteurs à confirmer et les meilleures offres.
+- **Offres** : le champ pour coller le lien d'une offre à analyser, puis les segments À décider, À vérifier et Écartées.
+- **Candidatures** : quatre chiffres, les relances à faire, les candidatures en cours et les terminées.
+- **Documents** : les CV et les lettres préparés, en grille, avec une visionneuse (Télécharger, Ouvrir l'offre).
+- **La fiche** : le volet d'une offre, ouvert depuis n'importe quel onglet (décision, dossier, kit de formulaire, recruteur, suivi, « Mettre à jour » le statut d'une candidature envoyée : entretien, refus, offre, abandon).
+- **Le réveil** : après chaque demande écrite dans `requests`, la page réveille la session Cap par un commentaire (capacité `comments`, voir « Capacités déclarées »). Sans réveil possible, la page dit « Ce sera fait à la routine de demain matin ».
 
 ## Synchronisation (au début de chaque session)
 
@@ -23,7 +34,7 @@ Claude fait les deux étapes dans cet ordre. Un seul `db_write` à la fois, et 2
 3. Lancer :
    `node extensions/dashboard/apply-requests.mjs --in <fichier>`
    Le script prend les demandes dont `state` vaut exactement `"pending"`, dans l'ordre de `created_at` puis de l'id. Une demande de statut porte `from_status`, le statut que la page voyait : le script le passe à `set-status.mjs --expect-status`, qui refuse si la ligne a changé depuis. La date de l'événement (`--on`) est le jour de `created_at` à Paris.
-   Douze types de demande :
+   Quatorze types de demande :
    - `status` et `note` passent par `set-status.mjs`, seul à écrire dans le tracker ;
    - `why` (réponse à « Pourquoi cette entreprise ? ») et `retouche` (correction demandée sur un dossier) n'écrivent que dans `{DATA_ROOT}/data/dossiers.json`, jamais dans le tracker. Forme : `{type, ref, text, created_at, state: "pending"}`, où `ref` est le n° du tracker. `why` remplit `letter.why` (et `letter.why_at` = `created_at`) ; `retouche` ajoute `{text, at, done_at: null}` aux retouches et repasse le dossier en `a_refaire`. Le texte est refusé s'il est vide, dépasse 500 caractères ou contient un caractère de contrôle (retour à la ligne compris) ; les espaces multiples sont réduits à un. Une candidature sans dossier donne le refus `no dossier for this application`.
    - `valider` (« Valider pour envoi ») et `devalider` (« Annuler la validation ») n'écrivent eux aussi que dans `data/dossiers.json`. Forme : `{type, ref, created_at, state: "pending"}`, sans texte ; `valider` porte en plus `prepared_at`, celui du dossier affiché sur la page. `valider` met `validated_at` = `created_at`, seulement sur un dossier `pret` (sinon le refus `dossier not ready`) dont `prepared_at` est encore celui-là (sinon le refus `dossier changed since you looked at it`) ; un dossier déjà validé garde sa première date. `devalider` remet `validated_at` à `null`. « postule » traite ensuite uniquement les dossiers validés, sans question (`extensions/agents/README.md` › « postule »).
@@ -32,7 +43,9 @@ Claude fait les deux étapes dans cet ordre. Un seul `db_write` à la fois, et 2
    - `relance` (« J'ai relancé ») ajoute une ligne à `data/follow-ups.md` (une seule par ligne du tracker et par jour de Paris), seulement pour une ligne envoyée (`Applied`, `Responded`, `Assessment`, `Interview`, sinon le refus `not sent yet`). Un `follow-ups.md` illisible refuse les demandes `relance` du passage ; les autres s'appliquent.
    - `remettre` (« Remettre ») et `ecarter` (« Écarter ») écrivent `par_candidat = {verdict: "garde" | "ecarte", at: created_at}` dans `data/cap-offres.json`, jamais dans le tracker. Forme : `{type, ref, created_at, state: "pending"}`. Refusées si la ligne n'est pas `Evaluated` (`only an evaluated offer can be sorted`) ou introuvable (`row not found`). Entre deux demandes, la plus récente par `created_at` l'emporte, même dans un seul passage ; une demande plus ancienne que le choix déjà enregistré est appliquée sans le modifier. Le choix du candidat résiste ensuite à un nouveau tri.
    - `remettre_url` (offre mise de côté au triage, remise par son URL) n'a pas de `ref` : `{type, url, created_at, state: "pending"}`. L'URL est en `https:`, 500 caractères au plus, sans caractère de contrôle, espace ni `|` (sinon refus de validation). Elle doit figurer dans `data/discard.log` (sinon `not in discard log`) et ne pas être déjà au tracker (une ligne dont l'URL, celle de la ligne ou de son rapport, a la même clé d'annonce) ni en attente dans `data/pipeline.md`, lignes `- [ ]` ou `- [!]` (sinon `already in pipeline`). Elle ajoute `- [ ] {url} | {company} | {role}` après la dernière ligne `- [ ]` de la section en attente (« Pending », « En attente », « Pendientes »… : les titres de `lib/pipeline-sections.mjs` ; à la fin de cette section si elle n'en a aucune) ; sans section en attente, juste avant la section des traitées ; sans aucune des deux, à la fin du fichier ; `company` et `role` viennent de `data/scan-history.tsv`, nettoyés (une ligne, ni `|` ni caractère de contrôle, 120 caractères au plus) ; sans eux la ligne est `- [ ] {url}`. Deux demandes identiques dans un passage : la première est appliquée, la seconde refusée (`already in pipeline`), la ligne apparaît une fois.
-   Toutes les demandes `why`, `retouche`, `valider`, `devalider` et `contacte` d'un passage modifient le même registre, écrit une seule fois à la fin ; `preparer`, `relance`, `remettre` / `ecarter` (`data/cap-offres.json`) et `remettre_url` (`data/pipeline.md`) ont de même leur fichier, écrit une fois, atomiquement, et jamais en `--dry-run`. Chaque passage (hors `--dry-run`) retire aussi le contact recruteur des dossiers dont la ligne est `Rejected`, `Discarded` ou `SKIP`.
+   - `analyser` (« Analyser cette offre » : un lien collé, et le texte de l'annonce s'il y en a un) n'a pas de `ref` : `{type, url, text?, created_at, state: "pending"}`. L'URL suit la règle de `remettre_url` ; le texte, facultatif, fait de 1 à 20 000 caractères, retours à la ligne et tabulations permis, sans autre caractère de contrôle. Elle ajoute `{url, text, requested_at, state: "en_attente", num: null, raison: null}` à `{DATA_ROOT}/data/cap-analyses.json`, sous l'id de la demande. Refusée si l'URL est déjà au tracker (`already in tracker`) ou déjà demandée et pas encore traitée (`already requested`) ; un élément `texte_requis` demandé de nouveau avec un texte repasse `en_attente` avec ce texte. La session Cap fait l'analyse (`extensions/agents/cap-session.md` › « Analyser un lien »), sinon la routine du lendemain.
+   - `kit` (une réponse du kit de formulaire tapée dans la page) : `{type, key, value, created_at, state: "pending"}`, `key` parmi `notice`, `salary_sentence`, `mobility`, `value` sur une ligne, 300 caractères au plus. Elle écrit `values[key]` dans `{DATA_ROOT}/data/form-kit.json` (`{schema: 1, values: {…}}`) ; la plus récente l'emporte.
+   Toutes les demandes `why`, `retouche`, `valider`, `devalider` et `contacte` d'un passage modifient le même registre, écrit une seule fois à la fin ; `preparer`, `relance`, `remettre` / `ecarter` (`data/cap-offres.json`), `remettre_url` (`data/pipeline.md`), `analyser` (`data/cap-analyses.json`) et `kit` (`data/form-kit.json`) ont de même leur fichier, écrit une fois, atomiquement, et jamais en `--dry-run`. Chaque passage (hors `--dry-run`) retire aussi le contact recruteur des dossiers dont la ligne est `Rejected`, `Discarded` ou `SKIP`.
 4. Il affiche `{"ops": […], "batches": [[…], …], "results": […]}`. Envoyer chaque élément de `batches` dans un `db_write {slug, ops: <batch>}`, dans l'ordre, en attendant 2 secondes entre deux appels. Chaque op est un `merge` des seuls champs de résultat (`state`, `reason`, `applied_at`, `from_status_seen`) avec `ifVersion` : le corps de la demande reste intact, et la page affiche le refus sur la ligne.
 5. Si un `db_write` est refusé pour une version (la demande a changé entre-temps), relire avec `db_query` et recommencer cette étape ; une demande déjà appliquée est idempotente côté tracker.
 
@@ -83,7 +96,7 @@ form_kit:
 
 ## CV des candidatures
 
-Chaque candidature peut montrer son CV adapté : la fiche de la candidature (ligne du tableau, ou `CapApp.openApp(num)`) a un bouton « Voir le CV », et la ligne porte une petite marque « CV ». Le CV s'affiche dans la fiche elle-même, page par page, en images (« ← Retour » ou Échap revient à la fiche).
+Chaque candidature peut montrer son CV adapté : la fiche de la candidature (ouverte depuis une ligne d'Offres, de Candidatures ou d'Aujourd'hui, ou par `CapApp.openApp(num)`) a un bouton « Voir le CV », et le CV de la fiche se voit aussi dans l'onglet Documents. Le CV s'affiche dans la fiche elle-même, page par page, en images (« ← Retour » ou Échap revient à la fiche).
 
 Pourquoi des images et pas le PDF : le cadre où claude.ai affiche la page refuse d'ouvrir un lien vers la page elle-même dans un nouvel onglet (« Impossible d'ouvrir ce lien ici. »), refuse les téléchargements lancés par la page, `<object>`, `<embed>` et `window.open`. Il accepte en revanche l'adresse `/_blob/<id>` d'un fichier de l'artefact (un *asset*) comme source d'une image. Le PDF n'est donc ni ouvrable ni téléchargeable depuis le tableau de bord ; la fiche le dit, et c'est Claude qui le fournit dans la session.
 
@@ -100,7 +113,9 @@ Quand Claude a envoyé un nouveau CV adapté pour une candidature :
 
 ## Publier la page
 
-Depuis les fichiers, avec `publish_files` : chaque fichier de `extensions/dashboard/page/` avec pour `as` son chemin sous `page/` (`index.html`, `css/app.css`, `js/data.js`, `js/screens/accueil.js`, …).
+Depuis les fichiers, avec `publish_files` : chaque fichier de `extensions/dashboard/page/` avec pour `as` son chemin sous `page/` (`index.html`, `css/app.css`, `js/data.js`, `js/screens/aujourdhui.js`, …). Les fichiers publiés, dans l'ordre des scripts d'`index.html` : `index.html`, `css/app.css`, `js/data.js`, `js/wake.js`, `js/match.js`, `js/ui.js`, `js/soucis.js`, `js/screens/aujourdhui.js`, `js/screens/offres.js`, `js/screens/fiche.js`, `js/screens/candidatures.js`, `js/screens/documents.js`, `js/outlook.js`, `js/app.js`. Un fichier nouveau va dans la liste à publier et dans la liste des scripts d'`index.html`.
+
+La page est publiée par la **session Cap** (`extensions/agents/cap-session.md`), ou surveillée par elle (`watch` sur le slug) : c'est ce qui la réveille quand la page lui envoie un commentaire.
 
 - Première publication : titre « Cap », icône « chart », sans slug. Enregistrer le slug obtenu dans `{DATA_ROOT}/data/dashboard.json`.
 - Republication : `get_artifact` pour la version en ligne, `list_files` pour garder les mêmes chemins, puis `publish_files` avec `slug`, `base_version` et les fichiers modifiés (mode `patch` par défaut ; `mode: "replace"` pour retirer un fichier disparu).
@@ -113,10 +128,13 @@ Avec `read_declaration` puis `declare_capabilities` (la déclaration est complè
 {"db":{"rules":[{"path":"snapshot","read":"owner","write":"owner"},{"path":"requests","read":"owner","write":"owner"},{"path":"handled","read":"owner","write":"owner"},{"path":"settings","read":"owner","write":"owner"}]},
  "mcp":{"servers":[{"server":"Microsoft 365","tools":["outlook_email_search","outlook_calendar_search"]}]},
  "assets":{},
- "downloads":true}
+ "downloads":true,
+ "comments":{}}
 ```
 
 `downloads: true` sert aux boutons de téléchargement de l'espace CV (« Télécharger le CV (PDF) », « Télécharger la lettre (PDF) ») ; sans lui, la page les masque. La page existante gagne cette capacité : déclarer d'abord, puis publier le code qui l'utilise.
+
+`comments: {}` sert au réveil de la session Cap : après chaque demande écrite dans `requests`, la page appelle `comments.sendToClaude({anchor, text})` avec le texte fixe `Cap : nouvelle demande <id de la demande>`, sans lien ni texte de la demande. La session relit la demande dans `requests` et répond dans le fil (`extensions/agents/cap-session.md`). Si `canSendToClaude()` ne répond pas `available`, ou si l'envoi échoue, la demande attend la routine du lendemain. Déclarer `comments` d'abord, puis publier le code qui l'utilise.
 
 `assets: {}` est là pour l'outil `upload_asset`, qui envoie les pages des CV (voir « CV des candidatures ») ; la page n'utilise pas cette capacité, elle affiche seulement des images `/_blob/<id>`.
 

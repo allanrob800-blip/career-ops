@@ -405,6 +405,24 @@ test('assemble (Cap): an ecartees_triage part lands in snapshot.ecartees_triage 
   } finally { await q.close(); }
 });
 
+test('assemble (Cap): an analyses part lands in snapshot.analyses (default [])', async () => {
+  const docs = gen('g1');
+  const item = { id: 'a', url: 'https://jobs.exemple.test/1', state: 'en_attente', num: null, raison: null, requested_at: '2026-11-26T06:00:00.000Z' };
+  docs['snapshot/analyses-g1-0'] = { generation: 'g1', items: [item] };
+  docs['snapshot/meta'].parts.push('snapshot/analyses-g1-0');
+  const p = await open(docs);
+  try {
+    await settle(p);
+    assert.deepEqual((await last(p)).snapshot.analyses, [item]);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  const q = await open(gen('g2'));
+  try {
+    await settle(q);
+    assert.deepEqual((await last(q)).snapshot.analyses, []);
+  } finally { await q.close(); }
+});
+
 // final wave F6: two requests in the same millisecond never tie on created_at, so the latest one wins
 test('created_at is strictly increasing within the page, even in the same millisecond; expectedStatus follows it', async () => {
   const p = await open(withApps(APPS));
@@ -489,7 +507,7 @@ test('requestValidate / requestUnvalidate write {type, ref, (prepared_at,) creat
   } finally { await p.close(); }
 });
 
-test('pendingOf(ref, type): the latest still-pending request of that type, this page\'s own included; {at} only', async () => {
+test('pendingOf(ref, type): the latest still-pending request of that type, this page\'s own included; {at, id}', async () => {
   const p = await open({ ...withApps(APPS),
     'requests/n1': { type: 'note', ref: 4, note: 'a', created_at: '2026-11-25T08:00:00Z', state: 'pending' },
     'requests/n2': { type: 'note', ref: 4, note: 'b', created_at: '2026-11-26T08:00:00Z', state: 'pending' },
@@ -505,9 +523,9 @@ test('pendingOf(ref, type): the latest still-pending request of that type, this 
         applied: CapData.pendingOf(5, 'note'), unknown: CapData.pendingOf(99, 'note'), bad: CapData.pendingOf('4', 'note') };
     });
     assert.equal(out.before, null);
-    assert.deepEqual(Object.keys(out.own), ['at']);
+    assert.deepEqual(Object.keys(out.own), ['at', 'id']);
     assert.match(out.own.at, /^\d{4}-\d\d-\d\dT/);
-    assert.deepEqual(out.four, { at: '2026-11-26T08:00:00Z' });
+    assert.deepEqual(out.four, { at: '2026-11-26T08:00:00Z', id: out.four.id });
     assert.equal(out.other, null);
     assert.equal(out.applied, null);
     assert.equal(out.unknown, null);
@@ -543,7 +561,7 @@ test('requestContacted / requestPrepare / requestRelance refuse a bad ref and wr
       assert.equal(r.state, 'pending');
       assert.ok(!Number.isNaN(Date.parse(r.created_at)));
     }
-    assert.deepEqual(out.pend, [['at'], ['at'], ['at']]);
+    assert.deepEqual(out.pend, [['at', 'id'], ['at', 'id'], ['at', 'id']]);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
@@ -586,6 +604,39 @@ test('saveVisit writes settings/visite {at}; the state carries visit and visit_l
     const s = await last(r);
     assert.equal(s.visit, null);
     assert.equal(s.visit_loaded, true);
+  } finally { await r.close(); }
+});
+
+test('visit_previous is the visit stored before this page session; saveVisit leaves it as it was', async () => {
+  const p = await open({ ...gen('g1'), 'settings/visite': { at: '2026-12-03T18:05:00.000Z' } });
+  try {
+    await settle(p);
+    let s = await last(p);
+    assert.deepEqual([s.visit_previous, s.visit_previous_loaded], [{ at: '2026-12-03T18:05:00.000Z' }, true]);
+    await p.page.evaluate(() => CapData.saveVisit('2026-12-04T07:30:00.000Z'));
+    await settle(p);
+    s = await last(p);
+    assert.deepEqual(s.visit, { at: '2026-12-04T07:30:00.000Z' });
+    assert.deepEqual(s.visit_previous, { at: '2026-12-03T18:05:00.000Z' });
+    // a write from elsewhere (another tab) changes visit, never visit_previous
+    await p.page.evaluate(async () => { await (await claude.use('db')).doc('settings/visite').set({ at: '2026-12-04T08:00:00.000Z' }); });
+    await settle(p);
+    s = await last(p);
+    assert.deepEqual([s.visit, s.visit_previous], [{ at: '2026-12-04T08:00:00.000Z' }, { at: '2026-12-03T18:05:00.000Z' }]);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  // no stored visit: null, known
+  const q = await open({ ...gen('g1') });
+  try {
+    await settle(q);
+    const s = await last(q);
+    assert.deepEqual([s.visit_previous, s.visit_previous_loaded], [null, true]);
+  } finally { await q.close(); }
+  // before the visit listener delivers: not known
+  const r = await openPage(browser, { url: server.url, manualStart: true, fake: { db: { docs: { ...gen('g1') }, latencyMs: 400 } } });
+  try {
+    const s = await r.page.evaluate(() => { CapData.start(() => {}); return CapData.getState(); });
+    assert.deepEqual([s.visit_previous, s.visit_previous_loaded], [null, false]);
   } finally { await r.close(); }
 });
 

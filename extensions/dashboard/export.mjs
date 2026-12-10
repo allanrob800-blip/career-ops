@@ -11,6 +11,7 @@ import { buildSnapshot, parseCvAssets } from './lib/snapshot.mjs';
 import { readDossiers, validateDossier } from '../agents/lib/dossiers.mjs';
 import { readPrepRequests } from '../agents/lib/prep-requests.mjs';
 import { readCapOffres } from '../agents/lib/cap-offres.mjs';
+import { readCapAnalyses } from '../agents/lib/cap-analyses.mjs';
 import { readRunStatus } from '../agents/routine-state.mjs';
 import { validateProposals, validateRelances } from '../agents/lib/suivi-files.mjs';
 import { toDocs, syncPlan, fitsInPart, metaFits } from './lib/chunk.mjs';
@@ -76,6 +77,14 @@ function dossiersAndSheets(root) {
   return { dossiers: store, strategies };
 }
 
+// data/cap-analyses.json: an unreadable registry leaves the analyses out of the snapshot, it does not stop the export.
+function capAnalysesItems(root) {
+  try { return readCapAnalyses(root).items; } catch (e) {
+    warn(`data/cap-analyses.json left out of the snapshot: ${e.message}`);
+    return {};
+  }
+}
+
 export function collectInput(now = new Date()) {
   const root = getCareerOpsRoot();
   const trackerPath = resolveTrackerPath(root);
@@ -114,8 +123,10 @@ export function collectInput(now = new Date()) {
     prepRequests: readPrepRequests(root).items,
     // Cap: the per-row tri registry, the triage discards and the last routine run (absent or invalid: nothing)
     capOffres: readCapOffres(root).items,
+    capAnalyses: capAnalysesItems(root),
     discardLogContent: read(join(root, 'data', 'discard.log')),
     routineState: readRunStatus(root),
+    formKitJson: read(join(root, 'data', 'form-kit.json')),
     now,
   };
 }

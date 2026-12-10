@@ -76,7 +76,7 @@
   // ---- in-page dialog (no alert/confirm/prompt) ----
   let current = null;
   const FOCUSABLE = 'a[href], button:not([disabled]), select, textarea, input, [tabindex]:not([tabindex="-1"])';
-  // Keeps Tab / Shift+Tab inside `box` (dialog, palette, « Plus » sheet). Returns true when it handled the key.
+  // Keeps Tab / Shift+Tab inside `box` (dialog, « Plus » sheet). Returns true when it handled the key.
   function trapTab(box, e) {
     if (e.key !== 'Tab') return false;
     const f = [...box.querySelectorAll(FOCUSABLE)].filter((n) => !n.closest('[hidden]') && n.getClientRects().length);
@@ -304,28 +304,11 @@
     return `<span class="badge age-badge${n > AGE_RED_DAYS ? ' badge-late' : ''}">${label}</span>`;
   }
 
-  // ---- the pieces of an application row and of its sheet (Offres rows, the sheet): CV mark, dossier badge, pending badges ----
-  const pendingFor = (state, num) => state.pending.filter((p) => p.ref === num && (p.state === 'pending' || p.state === 'rejected'));
-
-  const REQ_LABEL = {
-    note: 'note', why: 'pourquoi cette entreprise', retouche: 'retouche', valider: 'validation pour envoi', devalider: 'annulation de la validation',
-    contacte: 'contact effectué', preparer: 'préparation du dossier', relance: 'relance',
-  };
-  function pendingHtml(list) {
-    const { esc } = CapUI;
-    return list.map((p) => {
-      const what = p.type === 'status' ? `statut → ${statusLabel(p.to_status)}` : REQ_LABEL[p.type] || 'note';
-      if (p.state === 'rejected') return `<span class="badge badge-warn" title="${esc(p.reason || '')}">Demande refusée (${esc(what)})${p.reason ? ` : ${esc(p.reason)}` : ''}</span>`;
-      return `<span class="badge badge-pending"><i class="pulse" aria-hidden="true"></i>En attente de synchronisation <span class="badge-sub">(${esc(what)})</span></span>`;
-    }).join('');
-  }
-
   // The CV is shown as its page images (/_blob/<asset id>, PNG): the frame refuses PDF links, downloads, <object>,
   // <embed> and window.open, so cv_url (the PDF) is never linked. Only exact /_blob/<id> strings, at most 6 pages.
   const CV_MAX_PAGES = 6;
   const blobPages = (list) => (Array.isArray(list) ? list.map((v) => blobHref(v)).filter(Boolean).slice(0, CV_MAX_PAGES) : []);
   const cvPages = (a) => blobPages(a.cv_pages);
-  const cvMark = (a) => (cvPages(a).length ? '<span class="cv-mark" title="CV disponible">CV</span>' : '');
 
   // ---- the prepared dossier (apps[i].dossier, untrusted): only the expected shapes are kept ----
   const DOSSIER_STATES = { pret: ['Prête', 'badge-good'], a_verifier: ['À vérifier', 'badge-warn'], a_refaire: ['Retouche demandée', 'badge-pending'] };
@@ -395,31 +378,73 @@
   }
   // The status the row will have once the pending requests are applied, else its snapshot status.
   const expectedOf = (a) => (globalThis.CapData && CapData.expectedStatus && CapData.expectedStatus(a.num)) || a.status;
-  // The dossier badge; a ready dossier the candidate validated, of an application still Evaluated, says « Validée ».
-  function dossierBadge(d, a) {
-    if (!d) return '';
-    const [label, cls] = d.state === 'pret' && a && expectedOf(a) === 'Evaluated' && validationOf(a.num, d).on ? ['Validée', 'badge-good'] : DOSSIER_STATES[d.state];
-    return `<span class="badge ${cls} dossier-badge">${esc(label)}</span>`;
-  }
-
   // The sort (apps[i].tri, the effective verdict: the export already folds in the candidate's choice); null without one.
   const verdictOf = (a) => (a && isObj(a.tri) && typeof a.tri.verdict === 'string' ? a.tri.verdict : null);
   // A kept offer: Evaluated (pending requests counted) with the verdict « garde » or none.
   const isKept = (a, st = expectedOf(a)) => st === 'Evaluated' && (verdictOf(a) === null || verdictOf(a) === 'garde');
   const isValidated = (a) => { const d = dossierOf(a); return !!(d && validationOf(a.num, d).on); };
-  // « À décider », the same on Accueil (its figure) and Offres (its chip): kept, without a dossier validated for sending.
-  const isADecider = (a) => isKept(a) && !isValidated(a);
 
-  const rowParts = { contactOf, cvMark, dossierOf, dossierBadge, pendingFor, pendingHtml, validationOf, expectedOf, cvPages, isObj, txt, parisDay, verdictOf, isKept, isValidated, isADecider };
+  const rowParts = { contactOf, dossierOf, validationOf, expectedOf, cvPages, isObj, txt, parisDay, verdictOf, isKept, isValidated };
 
-  // ---- Suivi: an application sent (Speculative included, Rejected too: it shows only there), pending requests counted.
-  // The Suivi tab is shown once one row has one of these (app.js); Accueil's figures count their own sets.
+  // ---- Sent applications, pending requests counted: Speculative to Hired, Rejected, and a Discarded row that was sent
+  // (applied_on: an application given up). « Candidatures envoyées » on Aujourd'hui and every row of Candidatures.
   const SUIVI_STATUSES = new Set(['Speculative', 'Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected']);
-  const inSuivi = (a) => isObj(a) && Number.isInteger(a.num) && SUIVI_STATUSES.has(expectedOf(a));
+  const inSuivi = (a, st = isObj(a) ? expectedOf(a) : null) => isObj(a) && Number.isInteger(a.num)
+    && (SUIVI_STATUSES.has(st) || (st === 'Discarded' && !!isoDay(a.applied_on)));
+  // The applications of Candidatures, pending requests counted: { relancer, encours, terminees } (each [{a, st, f?}]),
+  // and the figures { envoyees, entretiens, refus, due }. relancer: a follow-up due (snapshot.followups_due) on a row
+  // still waiting (Applied to Interview); encours: Speculative to Offer; terminees: Rejected, Hired, a sent Discarded.
+  // Aujourd'hui's « candidatures envoyées » and « relances à faire » are envoyees and due.
+  const RELANCE_STATUSES = new Set(['Applied', 'Responded', 'Assessment', 'Interview']);
+  const ACTIVE_STATUSES = new Set(['Speculative', 'Applied', 'Responded', 'Assessment', 'Interview', 'Offer']);
+  function suivi(snap) {
+    const s = isObj(snap) ? snap : {};
+    const due = new Map();
+    for (const f of Array.isArray(s.followups_due) ? s.followups_due : []) if (isObj(f) && Number.isInteger(f.num)) due.set(f.num, f);
+    const m = { relancer: [], encours: [], terminees: [], envoyees: 0, entretiens: 0, refus: 0, due: 0 };
+    for (const a of Array.isArray(s.apps) ? s.apps : []) {
+      if (!isObj(a) || !Number.isInteger(a.num)) continue;
+      const st = expectedOf(a);
+      if (!inSuivi(a, st)) continue;
+      m.envoyees++;
+      if (st === 'Interview') m.entretiens++;
+      if (st === 'Rejected') m.refus++;
+      if (due.has(a.num) && RELANCE_STATUSES.has(st)) m.relancer.push({ a, st, f: due.get(a.num) });
+      else if (ACTIVE_STATUSES.has(st)) m.encours.push({ a, st });
+      else m.terminees.push({ a, st });
+    }
+    m.due = m.relancer.length;
+    return m;
+  }
+
+  // ---- the state line of a request asked from the page: one rule for the sheet, Offres and Candidatures ----
+  const REQ = { ASKED: 'Demandé', SENT: 'Envoyée à Claude', LATER: 'Ce sera fait à la routine de demain matin', BUSY: 'En cours' };
+  // apply-requests' refusals that are not already in French, in the page's words; any other reason is shown as written
+  const REFUSALS = {
+    'dossier not ready': 'dossier pas encore prêt', 'dossier changed since you looked at it': 'dossier modifié depuis',
+    'no dossier for this application': 'pas de dossier pour cette offre', 'no contact for this dossier': 'pas de contact pour ce dossier',
+    'dossier already prepared': 'dossier déjà prêt', 'only an evaluated offer can be prepared': 'offre déjà traitée',
+    'only an evaluated offer can be sorted': 'offre déjà traitée', 'row not found': 'offre introuvable',
+    'row not found or status unknown': 'offre introuvable', 'not sent yet': 'candidature pas encore envoyée',
+    'invalid url': 'lien invalide', 'already in tracker': 'déjà dans ta liste', 'already requested': 'analyse déjà demandée',
+    'already in pipeline': 'déjà en attente d\'analyse', 'not in discard log': 'offre introuvable parmi les écartées',
+  };
+  const refusal = (reason) => { const w = txt(reason); return (Object.hasOwn(REFUSALS, w) ? REFUSALS[w] : w) || 'raison non précisée'; };
+  // requestLine(r, woke, wake): r a request ({state, reason}); woke what CapWake answered for it on this page (true,
+  // false), undefined when not known (still waking, or asked before this page load); wake ctx.wake (CapWake.status()).
+  //   rejected → « Refusée : raison »; applied → « En cours »; woke → « Envoyée à Claude », not woke → « Ce sera fait à
+  //   la routine de demain matin »; not known → « Demandé », or the routine line when the page cannot wake Claude.
+  function requestLine(r, woke, wake) {
+    if (r && r.state === 'rejected') return `Refusée : ${refusal(r.reason)}`;
+    if (r && r.state === 'applied') return REQ.BUSY;
+    if (woke === true) return REQ.SENT;
+    if (woke === false) return REQ.LATER;
+    return typeof wake === 'string' && wake !== 'available' ? REQ.LATER : REQ.ASKED;
+  }
 
   const statusChip = (s) => `<span class="status s-${tone(s)}">${esc(statusLabel(s))}</span>`;
 
-  // ---- status proposals (snapshot.proposals, untrusted): Accueil « À confirmer » and the Suivi cards ----
+  // ---- status proposals (snapshot.proposals, untrusted): Aujourd'hui « À confirmer » and the Candidatures cards ----
   const PROPOSAL_ID = /^p-[0-9a-f]{16}$/;
   const settledProposals = new Set(); // confirmed or ignored on this page, hidden before the handled/ listener delivers
   // The well-formed proposals not handled yet, whose target is not already the expected status (unknown row: none).
@@ -436,8 +461,8 @@
     });
   }
   // One proposal row: [company], the move (from → to), the e-mail it comes from, « Confirmer » and « Ignorer ».
-  // `app` is its row of the snapshot (or undefined). The Suivi card leaves the company out (its title says it) and the
-  // ids (Accueil's rows keep theirs: the same proposal may be on both screens).
+  // `app` is its row of the snapshot (or undefined). The Candidatures card leaves the company out (its title says it) and the
+  // ids (Aujourd'hui's rows keep theirs: the same proposal may be on both screens).
   function proposalHtml(p, app, { company = true, ids = true } = {}) {
     const name = app && (txt(p.company) === '?' || !txt(p.company)) ? companyLabel(app) : txt(p.company) || 'Entreprise non précisée';
     const from = STATUSES.includes(p.from_status) ? p.from_status : app && app.status;
@@ -452,9 +477,14 @@
           <button type="button" class="btn btn-soft"${ids ? ` id="ignore-${esc(p.id)}"` : ''} data-ignore>Ignorer</button></div>
         <p class="req-err" role="alert" hidden></p></li>`;
   }
-  // « Confirmer »: a status request, then the proposal is marked handled. « Ignorer »: only marked handled.
-  // Resolves true once the proposal is done (the caller removes its row), false when nothing was written (the row stays,
-  // its buttons enabled again, with the reason) or a click is already in flight.
+  // « Confirmer »: a status request, Claude woken on it (CapWake.after, anchored on the button), then the proposal is
+  // marked handled. « Ignorer »: only marked handled. Resolves true once the proposal is done (the caller removes its
+  // row), false when nothing was written (the row stays, its buttons enabled again, with the reason) or a click is
+  // already in flight. Claude not woken: a notice says the routine will do it. The row waits for the wake (it anchors
+  // the comment) at most WAKE_WAIT_MS, then the wake goes on without it.
+  const LATER = 'Ce sera fait à la routine de demain matin.';
+  const WAKE_WAIT_MS = 4000;
+  const sayIfLater = (r) => { if (r && r.id && !r.woke) toast(LATER); };
   async function settleProposal(li, p, confirm) {
     if (!p || li.dataset.busy) return false;
     li.dataset.busy = '1';
@@ -464,8 +494,16 @@
     if (err) err.hidden = true;
     try {
       if (confirm) {
-        await CapData.requestStatus(p.ref, p.to_status);
+        const req = CapData.requestStatus(p.ref, p.to_status);
+        const wake = globalThis.CapWake ? CapWake.after(req, li.querySelector('[data-confirm]') || li) : null;
+        await req;
         settledProposals.add(p.id); // the request is written: the proposal is done even if marking it fails below
+        if (wake) {
+          let timer;
+          const first = await Promise.race([wake, new Promise((r) => { timer = setTimeout(() => r(null), WAKE_WAIT_MS); })]);
+          clearTimeout(timer);
+          if (first) sayIfLater(first); else wake.then(sayIfLater);
+        }
       }
       await CapData.markHandled(p.id);
       settledProposals.add(p.id);
@@ -482,7 +520,7 @@
   const proposals = { open: openProposals, html: proposalHtml, settle: settleProposal };
 
   // ---- Outlook interviews (CapOutlook state): the events from `today` to `days` days later, soonest first, as
-  // {e, t (start ms), day}. Accueil « Entretiens à venir » and the Suivi cards; [] while the calendar is not readable.
+  // {e, t (start ms), day}. Aujourd'hui « Entretiens à venir » and the Candidatures cards; [] while the calendar is not readable.
   function eventStart(e) {
     if (e && Number.isFinite(e.startMs)) return e.startMs; // CapOutlook resolves the {dateTime, timeZone} pair
     const t = Date.parse(e && e.start && typeof e.start.dateTime === 'string' ? e.start.dateTime : '');
@@ -499,14 +537,96 @@
       .sort((a, b) => a.t - b.t);
   }
 
-  // cross-screen requests: { openApp: 3 } for Offres (opens the sheet), { offerQuery: 'Acme' } for Offres, { offerChip:
-  // 'decider' } for Offres (that chip), { offerGroup: 'verifier' } for Offres (that group, unfolded),
-  // { suiviFilter: 'envoyees' | 'reponses' | 'refus' } for Suivi (Refus: that filter; the others: every card)
+  // ---- the native rows: company tile, row, group, pill, segmented control, chips. Each returns markup; every text
+  // goes through esc(), every link through the rules below. Screens delegate clicks on the data-* attributes. ----
+
+  // Tile colours: white initials on each keep at least 4.5:1.
+  const LOGO_COLORS = ['#1F6F8B', '#5E35B1', '#0B6E4F', '#C2185B', '#3949AB', '#00796B', '#455A64', '#B23C00', '#6D4C41', '#2D2D33'];
+  const LOGO_SKIP = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'l', 'd', 'et', 'en', 'the', 'of', 'and']);
+  // FNV-1a over the folded name: the same company gets the same colour on every load, whatever its case or spacing.
+  function hash32(s) {
+    let h = 0x811c9dc5;
+    for (const ch of s) { h ^= ch.codePointAt(0); h = Math.imul(h, 0x01000193) >>> 0; }
+    return h;
+  }
+  // logo(name) -> { initials, bg }. initials: two characters, upper case (« Acme Corp » → AC, « Société Générale » → SG,
+  // « HelloWork » → HW, « Delta » → DE), « ? » when the name has no letter or digit; bg: one of LOGO_COLORS.
+  function logo(name) {
+    const key = fold(name).replace(/\s+/g, ' ').trim();
+    const words = (String(name ?? '').match(/[\p{L}\p{N}]+/gu) || []);
+    const kept = words.filter((w) => !LOGO_SKIP.has(fold(w)));
+    const w = kept.length >= 2 ? kept : words;
+    let initials = '?';
+    if (w.length >= 2) initials = [...w[0]][0] + [...w[1]][0];
+    else if (w.length === 1) {
+      const c = [...w[0]];
+      const camel = c.findIndex((x, i) => i > 0 && /\p{Lu}/u.test(x) && /\p{Ll}/u.test(c[i - 1]));
+      initials = c[0] + (camel > 0 ? c[camel] : c[1] || '');
+    }
+    return { initials: initials.toUpperCase(), bg: LOGO_COLORS[hash32(key) % LOGO_COLORS.length] };
+  }
+
+  // pillHtml(text, tone) -> '<span class="pill pill-{tone}">text</span>'. tone: 'good' (a 4/5 score, good news),
+  // 'warn' (waits for an action), 'acc' (the accent), 'neutral' (the rest; also any unknown tone).
+  const PILL_TONES = new Set(['good', 'warn', 'neutral', 'acc']);
+  const pillHtml = (text, tone) => `<span class="pill pill-${PILL_TONES.has(tone) ? tone : 'neutral'}">${esc(text)}</span>`;
+
+  // Extra attributes a row may carry: id, title, role, aria-* and data-* only (no event handler, no href, no style).
+  const ATTR_NAME = /^(?:id|title|role|aria-[a-z]+|data-[a-z0-9-]+)$/;
+  const attrsHtml = (attrs) => Object.entries(attrs && typeof attrs === 'object' ? attrs : {})
+    .filter(([k, v]) => ATTR_NAME.test(k) && v != null && v !== false)
+    .map(([k, v]) => ` ${k}="${esc(v)}"`).join('');
+  const ROW_CHEV = '<svg class="row-chev" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 1l6 6-6 6"/></svg>';
+  // rowHtml({ logo, title, sub, pill, href, attrs }) -> '<li>…</li>', one row of a group (groupHtml).
+  //   logo:  a company name (string, its tile through logo()) or { initials, bg: '#rrggbb' }; absent: no tile.
+  //   title: the first line, plain text; sub: the grey second line, plain text, optional. Both cut with an ellipsis.
+  //   pill:  markup from pillHtml(), shown at the right; absent: a chevron instead.
+  //   href:  '#route' (same page) or an https:// link (new tab) → the row is an <a>; anything else is dropped.
+  //          Without href the row is a <button type="button">: give it attrs such as { 'data-open': num }.
+  //   attrs: extra attributes of the <a> / <button> (id, title, role, aria-*, data-*), values escaped.
+  function rowHtml({ logo: l, title, sub, pill, href, attrs } = {}) {
+    let tile = '';
+    if (typeof l === 'string') l = logo(l);
+    if (l && typeof l === 'object') {
+      const bg = typeof l.bg === 'string' && /^#[0-9a-f]{6}$/i.test(l.bg) ? l.bg : logo(l.initials).bg;
+      tile = `<span class="logo" style="--logo:${bg}" aria-hidden="true">${esc([...String(l.initials ?? '')].slice(0, 2).join(''))}</span>`;
+    }
+    const text = `<span class="row-text"><span class="row-title">${esc(title)}</span>${sub ? `<span class="row-sub">${esc(sub)}</span>` : ''}</span>`;
+    const inner = `${tile}${text}${pill || ROW_CHEV}`;
+    const local = typeof href === 'string' && /^#[A-Za-z0-9_-]*$/.test(href) ? href : null;
+    const ext = local ? null : safeHref(href);
+    if (local) return `<li><a class="row" href="${esc(local)}"${attrsHtml(attrs)}>${inner}</a></li>`;
+    if (ext) return `<li><a class="row" href="${esc(ext)}" target="_blank" rel="noopener noreferrer"${attrsHtml(attrs)}>${inner}</a></li>`;
+    return `<li><button type="button" class="row"${attrsHtml(attrs)}>${inner}</button></li>`;
+  }
+  // groupHtml(title, rowsHtml) -> a white rounded group of rows under its grey title (plain text, optional);
+  // '' when rowsHtml is empty: an empty group is never shown.
+  function groupHtml(title, rowsHtml) {
+    if (!rowsHtml) return '';
+    return `<section class="group">${title ? `<h2 class="group-title">${esc(title)}</h2>` : ''}<ul class="group-list">${rowsHtml}</ul></section>`;
+  }
+  // segHtml(name, items: [{ id, label, count? }], current, label?) -> a segmented control: one <button> per item with
+  // data-seg="{name}" data-id="{id}" and aria-pressed (true for current); count shown after the label when given;
+  // label is the group's aria-label.
+  function segHtml(name, items, current, label) {
+    const b = (it) => `<button type="button" data-seg="${esc(name)}" data-id="${esc(it.id)}" aria-pressed="${it.id === current}">${esc(it.label)}${it.count != null ? ` <span class="seg-n">${esc(fmtNum(it.count))}</span>` : ''}</button>`;
+    return `<div class="seg" role="group"${label ? ` aria-label="${esc(label)}"` : ''}>${(items || []).map(b).join('')}</div>`;
+  }
+  // chipsHtml(name, items: [{ id, label, count? }], current, label?) -> a row of chips, same shape as segHtml: one
+  // <button class="fchip"> per item with data-chips="{name}" data-id="{id}" and aria-pressed; scrolls sideways.
+  function chipsHtml(name, items, current, label) {
+    const b = (it) => `<button type="button" class="fchip" data-chips="${esc(name)}" data-id="${esc(it.id)}" aria-pressed="${it.id === current}">${esc(it.label)}${it.count != null ? `<span class="fchip-n">${esc(fmtNum(it.count))}</span>` : ''}</button>`;
+    return `<div class="chips scroll" role="group"${label ? ` aria-label="${esc(label)}"` : ''}>${(items || []).map(b).join('')}</div>`;
+  }
+
+  // cross-screen requests: { openApp: 3 } (app.js opens that application's sheet over the current tab, once the
+  // snapshot holds it)
   const intent = {};
 
   globalThis.CapUI = {
+    logo, rowHtml, groupHtml, pillHtml, segHtml, chipsHtml,
     esc, safeHref, blobHref, hostOf, fold, companyLabel, toast, dialog, closeDialog, trapTab, gate, rebuild, reduced, emptyBlock, incompleteNote, INCOMPLETE,
-    STATUSES, statusLabel, statusChip, tone, SENT, CLOSED, SUIVI_STATUSES, inSuivi, proposals, upcomingEvents,
+    STATUSES, statusLabel, statusChip, tone, SENT, CLOSED, inSuivi, suivi, proposals, upcomingEvents, REQ, REFUSALS, refusal, requestLine,
     today, parisHour, isoDay, addDays, daysBetween, fmtDay, fmtLong, fmtStamp, fmtNum, plural,
     ICON, cleanBullet, ageBadge, rowParts, intent, downloads, canDownload, downloadAsset, pdfName, copyText, COPY_FAILED, plainText, isLinkedInProfileUrl, isLinkedInSearchUrl,
   };

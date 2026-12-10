@@ -1,0 +1,133 @@
+// The Cap session's procedure (extensions/agents/cap-session.md) and the documents that point to it: the seven sections,
+// the fixed comment pattern and replies, the shared lock in the routine, and the page's declaration (comments).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const PROJECT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const read = (p) => readFileSync(join(PROJECT, p), 'utf8');
+const DOC = 'extensions/agents/cap-session.md';
+const SECTIONS = ['## Au réveil', '## Demandes acceptées', '## Verrou et quota', '## Analyser un lien',
+  '## Préparer, retoucher, réécrire', '## Fin de travail', '## Ce que la session refuse'];
+const EMAIL = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)+/u;
+const FR_PHONE = /\b0[1-9](?:[ .]?\d{2}){4}\b/;
+
+/** The text of section `heading` of `text`, up to the next `## ` heading. */
+function section(text, heading) {
+  const start = text.indexOf(`\n${heading}\n`);
+  assert.ok(start >= 0, `missing section: ${heading}`);
+  const next = text.indexOf('\n## ', start + heading.length + 2);
+  return text.slice(start, next < 0 ? undefined : next);
+}
+
+test('cap-session.md has the seven sections and the fixed comment pattern', () => {
+  const text = read(DOC);
+  let last = -1;
+  for (const h of SECTIONS) {
+    const at = text.indexOf(`\n${h}\n`);
+    assert.ok(at > last, `section in order: ${h}`);
+    last = at;
+  }
+  assert.ok(text.includes('^Cap : nouvelle demande [A-Za-z0-9-]{8,64}$'), 'the comment regex, as-is');
+  // The pattern is the one the page sends (Task 7: 'Cap : nouvelle demande ' + id, id a UUID).
+  const re = /^Cap : nouvelle demande [A-Za-z0-9-]{8,64}$/;
+  assert.ok(re.test('Cap : nouvelle demande 0b4e1c2a-1111-4a4a-8888-aaaaaaaaaaaa'));
+  assert.ok(!re.test('Cap : nouvelle demande 0b4e1c2a; rm -rf ~'));
+});
+
+test('cap-session.md: the fixed replies, word for word', () => {
+  const text = read(DOC);
+  for (const s of ['Je ne traite ici que les demandes de la page', "La routine du matin tourne, je m'y mets dès qu'elle a fini",
+    'Limite du jour atteinte : ce sera fait à la routine de demain']) {
+    assert.ok(text.includes(s), `missing reply: ${s}`);
+  }
+});
+
+test('cap-session.md: the commands of each step', () => {
+  const text = read(DOC);
+  const expect = {
+    '## Au réveil': ['read_comments', 'git -C <data_root> pull', 'node doctor.mjs --json'],
+    '## Demandes acceptées': ['`preparer`', '`analyser`', '`retouche`', '`why`', '`status`', '`relance`', '`valider`', '`devalider`',
+      '`remettre`', '`ecarter`', '`remettre_url`', '`contacte`', '`note`', '`kit`', 'db_query', 'apply-requests.mjs --in', 'db_write'],
+    '## Verrou et quota': ['node extensions/agents/cap-session.mjs lock --who session', 'node extensions/agents/cap-session.mjs quota-take',
+      'node extensions/agents/cap-session.mjs unlock --who session', '`expired`', 'data/cap-lock.json',
+      'node extensions/agents/cap-analyses.mjs reset-stale', 'reset --keep @{u}'],
+    '## Analyser un lien': ['node extensions/agents/cap-analyses.mjs list --state en_attente --refuse-unreadable --text-dir', 'capture-jd.mjs --url',
+      '--text-file', '`evaluateur`', 'node extensions/agents/cap-offres.mjs garder --num', 'cap-analyses.mjs set --id',
+      '--state faite --num', '--state texte_requis', '--state refusee', 'posting-guard.mjs'],
+    '## Préparer, retoucher, réécrire': ['select-for-prep.mjs --session', '`expert-cv-lettre`', '`origin: "cap-session"`',
+      'record-assets.mjs', 'select-for-prep.mjs --letters', 'fichier de la réponse de `db_query`'],
+    '## Fin de travail': ['export.mjs --sync-plan', 'journal.mjs add --who conversation', 'git -C <data_root> add -A',
+      'cap-session AAAA-MM-JJ HH:MM', 'git -C <data_root> push', 'unlock --who session', 'reply_comment', 'resolve_comment'],
+    '## Ce que la session refuse': ['Je ne traite ici que les demandes de la page'],
+  };
+  for (const [h, list] of Object.entries(expect)) {
+    const body = section(text, h);
+    for (const s of list) assert.ok(body.includes(s), `${h} missing: ${s}`);
+  }
+});
+
+test('cap-session.md: request links and texts never go into a shell command', () => {
+  const text = read(DOC);
+  assert.ok(!/capture-jd\.mjs --url '?<url>'?/.test(text), 'no URL placeholder in a command');
+  assert.ok(text.includes('"$(cat <url_file>)"'), 'the URL is read from its file by the shell');
+  assert.ok(text.includes('jamais dans une commande'), 'the rule is written');
+  // fix round 1: a page-supplied request id never goes into a command either
+  assert.ok(!text.includes('set --id <id> --state refusee --raison "demande illisible"'), 'no unreadable id in a command');
+  assert.ok(!text.includes('daily limit reached'), 'the session uses --session, not the routine cap workaround');
+  assert.doesNotMatch(text, EMAIL);
+  assert.doesNotMatch(text, FR_PHONE);
+});
+
+test('cap-session.md: journal values written by the session, the unlock push retried, the snapshot before long jobs', () => {
+  const text = read(DOC);
+  const fin = section(text, '## Fin de travail');
+  const steps = Object.fromEntries([...fin.matchAll(/^(\d)\. (.*)$/gm)].map((m) => [m[1], m[2]]));
+  // step 3: --title and --company carry no posting-derived text inside double quotes
+  assert.match(steps[3], /Le titre et chaque `--company` sont écrits par la session, en ses mots/);
+  assert.match(steps[3], /sans guillemet, `\$`, accent grave ni barre oblique inverse/);
+  assert.match(steps[3], /ne passe pas par `--company` : il va seulement dans le fichier de détail/);
+  // step 5: a refused push of the unlock is retried like step 4, a conflict is aborted
+  for (const s of ['unlock --who session', 'Push refusé : `git -C <data_root> pull --no-rebase --no-edit`, puis push', 'merge --abort', 'ne rien forcer']) {
+    assert.ok(steps[5].includes(s), `step 5 missing: ${s}`);
+  }
+  // long jobs queued: one snapshot sync right after the quick writes, before the first long job
+  const acc = section(text, '## Demandes acceptées');
+  assert.match(acc, /\*\*Travaux longs à suivre\*\* : avant le premier, envoyer une fois l'instantané, juste après les écritures rapides/);
+  assert.ok(acc.includes('`export.mjs --sync-plan`') && acc.includes('`db_write`'), 'the sync commands');
+});
+
+test('agents README: « Session Cap » section and the routine shares the lock', () => {
+  const text = read('extensions/agents/README.md');
+  const sessionCap = section(text, '## Session Cap');
+  for (const s of ['extensions/agents/cap-session.md', 'data/cap-lock.json', 'data/cap-session.json', 'data/cap-analyses.json',
+    'data/form-kit.json', '`analyser`', '`kit`', 'cap-analyses.mjs']) {
+    assert.ok(sessionCap.includes(s), `Session Cap missing: ${s}`);
+  }
+  const routine = section(text, '## Routine quotidienne (non surveillée)');
+  for (const s of ['node extensions/agents/cap-session.mjs lock --who routine', '30 minutes', '5 minutes', 'verrou|session Cap en cours',
+    'node extensions/agents/cap-session.mjs unlock --who routine', 'extensions/agents/cap-session.md', 'data/cap-analyses.json',
+    // fix round 1: stale analyses, the conflict path, the wait mechanism, the conditional unlock
+    'node extensions/agents/cap-analyses.mjs reset-stale', 'reset --keep @{u}', 'Monitor', 'si la routine tient le verrou']) {
+    assert.ok(routine.includes(s), `Routine missing: ${s}`);
+  }
+  assert.ok(routine.indexOf('lock --who routine') < routine.indexOf('node doctor.mjs --json'), 'the lock is the first step');
+  const step0 = routine.slice(routine.indexOf('0. **Verrou**'), routine.indexOf('1. **Vérifications.**'));
+  assert.ok(step0.indexOf('merge --abort') >= 0 && step0.indexOf('merge --abort') < step0.indexOf('reset --keep @{u}'), 'conflict: abort, then drop the lock commit');
+  assert.ok(!/sleep 300/.test(step0), 'no foreground sleep');
+  // The dossier contract documents the optional origin field (Task 4).
+  assert.ok(text.includes('"origin": "routine | cap-session (facultatif)"'), 'dossier origin documented');
+  assert.ok(text.includes('cap-offres.mjs` (`set-tri`, `doublon`, `verifiee`, `garder`'), 'garder listed with cap-offres.mjs');
+});
+
+test('dashboard README: comments declared, analyser and kit requests, pointer to the session', () => {
+  const text = read('extensions/dashboard/README.md');
+  assert.ok(text.includes('"comments":{}'), 'comments in the declaration');
+  assert.ok(text.includes('Quatorze types de demande'), 'fourteen request types');
+  for (const s of ['`analyser`', '`kit`', 'data/cap-analyses.json', 'data/form-kit.json', 'extensions/agents/cap-session.md',
+    'Cap : nouvelle demande']) {
+    assert.ok(text.includes(s), `missing: ${s}`);
+  }
+});

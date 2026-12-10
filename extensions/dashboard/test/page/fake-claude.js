@@ -20,6 +20,8 @@
  *   CollectionReference {id, path, doc(id?) (mints an id), add(data), where, orderBy, limit, get(), onSnapshot(next, error?)}
  *        QuerySnapshot {docs, size, empty, docChanges(), metadata}; docs ordered by id unless orderBy.
  *   window.__fake.db.latencyMs (optional) delays the FIRST delivery of every listener (setTimeout).
+ *   window.__fake.db.writeLatencyMs (optional) delays every set(): the body lands and the promise resolves that much
+ *        later; each landed set() is then logged in __calls as {ns:'db', fn:'doc.set.done', args:[path]} after its 'doc.set'.
  *   onSnapshot fires asynchronously (microtask, independent of timers) on subscribe, then only when a document
  *        under the listener's own path changes (a doc listener: that doc; a collection listener: its direct children).
  *   mcp (frozen; `claude.use('mcp')` is null when mode === 'null'). Only the server 'Microsoft 365' with the tools
@@ -48,6 +50,13 @@
  *        save({filename, data}) -> Promise<{status}> (fake.downloads.status, default 'saved'); in mode 'error' it
  *        REJECTS {code, message} with fake.downloads.code (default 'bad_request'). Every call is recorded in
  *        window.__downloads as {filename, blob: data instanceof Blob, type, size} (and in __calls).
+ *   comments (`claude.use('comments')`; window.__fake.comments = {can, fail, nullNs}), contract 0.2.99, see comments-api.md:
+ *        use() resolves null when fake.comments.nullNs is set (not served / not granted).
+ *        canSendToClaude() -> Promise<'available'|'writers_only'|'no_session'|'off'> (fake.comments.can, default 'available').
+ *        anchorFor(el) -> Promise<opaque Anchor> (throws a TypeError when el is not an Element).
+ *        sendToClaude({anchor|threadId, text}) -> Promise<{threadId, commentId}>; text <= 4 KiB, no control chars except \n \t
+ *        (else rejects {code:'invalid'}); fake.comments.fail = '<code>' rejects {code, message} (nothing posted).
+ *        Every call is logged in window.__calls as {ns:'comments', fn, args}; sent texts also in window.__sent.
  */
 (() => {
   const fake = (window.__fake = window.__fake || {});
@@ -132,7 +141,14 @@
     return Object.freeze({
       id: segs[segs.length - 1], path,
       async get() { rec('db', 'doc.get', [path]); return docSnap(path); },
-      async set(data) { rec('db', 'doc.set', [path, data]); let b; try { b = validBody(data); } catch (e) { return Promise.reject(e); } write('set', b); },
+      async set(data) {
+        rec('db', 'doc.set', [path, data]);
+        let b; try { b = validBody(data); } catch (e) { return Promise.reject(e); }
+        const lat = (fake.db && fake.db.writeLatencyMs) || 0; // optional: the write lands (and resolves) this much later
+        if (lat > 0) await new Promise((r) => setTimeout(r, lat));
+        write('set', b);
+        if (lat > 0) rec('db', 'doc.set.done', [path]); // the write has landed: the order against comments calls is testable
+      },
       async update(data) {
         rec('db', 'doc.update', [path, data]);
         let b; try { b = validBody(data); } catch (e) { return Promise.reject(e); }
@@ -272,6 +288,27 @@
       return { status: c.status || 'saved' };
     },
   });
+  // ---- comments ----
+  window.__sent = [];
+  const cmCfg = () => (fake.comments = fake.comments || {});
+  const ANCHOR = Symbol('anchor');
+  const comments = Object.freeze({
+    async canSendToClaude() { rec('comments', 'canSendToClaude', []); return cmCfg().can || 'available'; },
+    async anchorFor(el) {
+      rec('comments', 'anchorFor', [el && el.tagName ? el.tagName.toLowerCase() : null]);
+      if (!(el instanceof Element)) throw new TypeError('comments: anchorFor needs an Element');
+      return Object.freeze({ [ANCHOR]: true });
+    },
+    async sendToClaude(t) {
+      rec('comments', 'sendToClaude', [{ anchor: t && t.anchor ? '[anchor]' : undefined, threadId: t && t.threadId, text: t && t.text }]);
+      if (!isPlain(t) || typeof t.text !== 'string' || !(t.anchor ? t.anchor[ANCHOR] : t.threadId)) return fail('invalid', 'bad arguments');
+      if (bytes(t.text) > 4096 || /[\u0000-\u0008\u000B-\u001F\u007F]/.test(t.text)) return fail('invalid', 'bad text');
+      const code = cmCfg().fail;
+      if (code) return fail(code, `fake ${code}`);
+      window.__sent.push(t.text);
+      return { threadId: 'th' + window.__sent.length, commentId: 'c' + window.__sent.length };
+    },
+  });
   const user = Object.freeze({ id: async () => fake.user.id, can: () => true, canEdit: () => true, isOwner: () => true });
 
   window.claude = {
@@ -280,6 +317,7 @@
       if (name === 'db') return db;
       if (name === 'user') return user;
       if (name === 'mcp') return mcpCfg().mode === 'null' ? null : mcp;
+      if (name === 'comments') return cmCfg().nullNs ? null : comments;
       if (name === 'downloads') return (dlCfg().mode || 'null') === 'null' ? null : downloads;
       return null;
     },

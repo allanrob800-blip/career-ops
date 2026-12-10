@@ -6,14 +6,15 @@ let server, browser;
 before(async () => { server = await startServer(); browser = await launchBrowser(); });
 after(async () => { await browser?.close(); await server?.close(); });
 
-const SCREENS = ['accueil', 'offres', 'suivi'];
+const SCREENS = ['aujourdhui', 'offres', 'candidatures', 'documents'];
+const LABELS = ['Aujourd\'hui', 'Offres', 'Candidatures', 'Documents'];
 
 for (const [label, device] of [['iphone', 'iPhone 15 Pro Max'], ['desktop', { width: 1440, height: 900 }], ['narrow', { width: 360, height: 740 }], ['tablet', { width: 720, height: 900 }]]) {
   test(`smoke ${label}: title, nav visible, no horizontal scroll, no errors`, async () => {
     const p = await openPage(browser, { url: server.url, device });
     try {
       assert.equal(await p.page.title(), 'Cap');
-      if (label === 'iphone' || label === 'desktop') assert.ok(await p.page.locator('#nav').isVisible());
+      assert.ok(await p.page.locator('#nav').isVisible());
       const { sw, cw } = await p.page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth }));
       assert.ok(sw <= cw, `scrollWidth ${sw} > clientWidth ${cw}`);
       assert.deepEqual(p.errors, []);
@@ -21,10 +22,10 @@ for (const [label, device] of [['iphone', 'iPhone 15 Pro Max'], ['desktop', { wi
   });
 }
 
-test('routing: hash selects a tab, aria-current set (#suivi shows Accueil while nothing is sent)', async () => {
+test('routing: hash selects a tab, aria-current set; the four tabs are always shown', async () => {
   const p = await openPage(browser, { url: server.url, device: { width: 1440, height: 900 } });
   try {
-    for (const name of SCREENS.filter((n) => n !== 'suivi')) {
+    for (const name of SCREENS) {
       await p.page.evaluate((n) => { location.hash = n; }, name);
       await p.page.waitForFunction((n) => !document.getElementById(`screen-${n}`).hidden, name);
       const visible = await p.page.evaluate(() => [...document.querySelectorAll('[data-screen]')].filter((e) => !e.hidden).map((e) => e.dataset.screen));
@@ -32,22 +33,16 @@ test('routing: hash selects a tab, aria-current set (#suivi shows Accueil while 
       assert.equal(await p.page.locator('#nav [aria-current="page"]').getAttribute('href'), `#${name}`);
     }
     assert.deepEqual(await p.page.evaluate(() => CapApp.ROUTES), SCREENS);
-    // an empty base has sent nothing: the Suivi tab is hidden, and #suivi shows Accueil at #accueil
-    assert.deepEqual((await p.page.locator('#nav .nav-item:visible').allInnerTexts()).map((s) => s.trim()), ['Accueil', 'Offres']);
-    await p.page.evaluate(() => { location.hash = 'suivi'; });
-    await p.page.waitForFunction(() => location.hash === '#accueil' && !document.getElementById('screen-accueil').hidden);
-    assert.equal(await p.page.locator('#nav [aria-current="page"]').getAttribute('href'), '#accueil');
-    assert.equal(await p.page.evaluate(() => document.getElementById('screen-suivi').hidden), true);
+    assert.deepEqual((await p.page.locator('#nav .nav-item:visible').allInnerTexts()).map((s) => s.trim()), LABELS);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
 
-test('legacy hashes: #candidatures leads to offres, #messages to suivi (Accueil while nothing is sent); #planning, #analytique, #reglages and unknown ones to accueil; no error', async () => {
+test('legacy hashes: #accueil leads to aujourdhui, #suivi and #messages to candidatures; #planning, #analytique, #reglages and unknown ones to aujourdhui; no error', async () => {
   const p = await openPage(browser, { url: server.url, device: { width: 1440, height: 900 } });
   try {
-    // an empty base has sent nothing: #messages, like #suivi, shows Accueil
-    for (const [hash, want] of [['candidatures', 'offres'], ['messages', 'accueil'], ['planning', 'accueil'], ['analytique', 'accueil'], ['reglages', 'accueil'], ['nimportequoi', 'accueil']]) {
-      const from = want === 'offres' ? 'accueil' : 'offres';
+    for (const [hash, want] of [['accueil', 'aujourdhui'], ['suivi', 'candidatures'], ['messages', 'candidatures'], ['candidatures', 'candidatures'], ['planning', 'aujourdhui'], ['analytique', 'aujourdhui'], ['reglages', 'aujourdhui'], ['nimportequoi', 'aujourdhui']]) {
+      const from = want === 'offres' ? 'documents' : 'offres';
       await p.page.evaluate((h) => { location.hash = h; }, from);
       await p.page.waitForFunction((f) => !document.getElementById(`screen-${f}`).hidden, from);
       await p.page.evaluate((h) => { location.hash = h; }, hash);
@@ -55,24 +50,26 @@ test('legacy hashes: #candidatures leads to offres, #messages to suivi (Accueil 
       const visible = await p.page.evaluate(() => [...document.querySelectorAll('[data-screen]')].filter((e) => !e.hidden).map((e) => e.dataset.screen));
       assert.deepEqual(visible, [want], `#${hash}`);
       assert.equal(await p.page.evaluate(() => CapApp.currentRoute()), want);
+      assert.equal(await p.page.evaluate(() => location.hash), `#${want}`, `#${hash} rewritten`);
     }
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
   // a page opened straight on an old link
-  for (const [hash, want] of [['candidatures', 'offres'], ['messages', 'accueil'], ['reglages', 'accueil']]) {
+  for (const [hash, want] of [['accueil', 'aujourdhui'], ['suivi', 'candidatures'], ['messages', 'candidatures'], ['reglages', 'aujourdhui']]) {
     const q = await openPage(browser, { url: server.url, hash, device: { width: 1440, height: 900 } });
     try {
       await q.page.waitForFunction((n) => !document.getElementById(`screen-${n}`).hidden, want);
+      assert.equal(await q.page.evaluate(() => location.hash), `#${want}`);
       assert.deepEqual(q.errors, []);
     } finally { await q.close(); }
   }
 });
 
-test('mobile: tab bar shows its tabs (Suivi hidden while nothing is sent) and no « Plus » button, touch targets >= 44px', async () => {
+test('mobile: tab bar shows its four tabs and no « Plus » button, touch targets >= 44px', async () => {
   const p = await openPage(browser, { url: server.url, device: 'iPhone 15 Pro Max' });
   try {
     const labels = await p.page.locator('#nav a:visible, #nav button:visible').allInnerTexts();
-    assert.deepEqual(labels.map((s) => s.trim()), ['Accueil', 'Offres']);
+    assert.deepEqual(labels.map((s) => s.trim()), LABELS);
     assert.equal(await p.page.locator('#more-btn, #more-sheet').count(), 0);
     for (const b of await p.page.locator('#nav a:visible, #nav button:visible').all()) {
       const box = await b.boundingBox();
@@ -82,11 +79,11 @@ test('mobile: tab bar shows its tabs (Suivi hidden while nothing is sent) and no
   } finally { await p.close(); }
 });
 
-test('a stored accent « bleu » and reduced motion are still applied at load, with no settings screen', async () => {
-  const p = await openPage(browser, { url: server.url, device: { width: 1440, height: 900 }, fake: { db: { docs: { 'settings/prefs': { accent: 'bleu', reduced_motion: true } } }, mcp: { mode: 'null' } } });
+test('a stored « réduire les animations » is applied at load, with no settings screen and one accent', async () => {
+  const p = await openPage(browser, { url: server.url, device: { width: 1440, height: 900 }, fake: { db: { docs: { 'settings/prefs': { accent: 'corail', reduced_motion: true } } }, mcp: { mode: 'null' } } });
   try {
-    await p.page.waitForFunction(() => document.documentElement.dataset.accent === 'bleu');
-    assert.equal(await p.page.evaluate(() => document.documentElement.dataset.motion), 'reduce');
+    await p.page.waitForFunction(() => document.documentElement.dataset.motion === 'reduce');
+    assert.equal(await p.page.evaluate(() => document.documentElement.dataset.accent), undefined, 'a stored accent no longer changes the page');
     assert.equal(await p.page.locator('#screen-reglages').count(), 0);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }

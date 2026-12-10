@@ -129,7 +129,7 @@ test('empty database: every screen shows its French empty state, no console erro
   try {
     const expect = { aujourdhui: /Rien à afficher/, offres: /Aucune offre/, candidatures: /Aucune candidature/, documents: /Aucun document/ };
     for (const s of EVERY) {
-      await go(p, s, 'gate-empty');
+      await go(p, s, s === 'offres' ? 'offres' : 'gate-empty'); // Offres keeps its paste field (offres.test.mjs)
       const e = p.page.locator(`${body(s)} .empty`);
       assert.ok(await e.isVisible(), s);
       assert.match(await e.innerText(), expect[s]);

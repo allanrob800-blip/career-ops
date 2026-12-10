@@ -5,7 +5,7 @@
  *   2. the links being analysed: snapshot.analyses and the `analyser` requests, matched by URL (never by request id:
  *      an item waiting for its text keeps its first id): « Analyse en cours », « Colle le texte de l'annonce » (a small
  *      sheet sends the text), « Refusée : raison »;
- *   3. the segments À décider / À vérifier / Écartées with their counts (CapUI.rowParts: isADecider, verdictOf;
+ *   3. the segments À décider / À vérifier / Écartées with their counts (CapUI.rowParts: isKept, verdictOf;
  *      Écartées also holds the closed rows and snapshot.ecartees_triage);
  *   4. À décider: the sort chips (« Meilleure note », « Plus récentes », « Dossier prêt »), « Nouvelles depuis hier »
  *      (first seen in the last 24 h or since the visit stored before this page session), then « Toutes ».
@@ -29,9 +29,9 @@
   // apply-requests' refusals of an `analyser` request, in the page's words; any other reason is shown as written
   const REFUSALS = { 'invalid url': 'lien invalide', 'already in tracker': 'déjà dans ta liste', 'already requested': 'analyse déjà demandée' };
   const wide = globalThis.matchMedia ? matchMedia('(min-width: 900px)') : { matches: false };
-  const { isObj, txt, dossierOf, expectedOf, verdictOf, isADecider } = CapUI.rowParts;
-  const ui = { seg: 'decider', sort: 'score', textOpen: false, busy: false, justSent: false };
-  const said = new Map(); // a row acted on here ('n<num>' | 'u<url key>') -> what was said (ASKED, then SENT or LATER)
+  const { isObj, txt, dossierOf, expectedOf, verdictOf, isKept, isValidated } = CapUI.rowParts;
+  const ui = { seg: 'decider', sort: 'score', textOpen: false, busy: false, justSent: false, refocus: null };
+  const said = new Map(); // a row acted on here ('n<num>' | 'u<url key>') -> {text (ASKED, then SENT or LATER), id of its request}
   const asked = new Map(); // url key -> {id, url, at}: analyses asked here, before the listener has them
   let lastState = null;
 
@@ -55,7 +55,7 @@
     const v = verdictOf(a);
     if (v === 'a_verifier') return { seg: 'verifier' };
     if (v === 'ecarte') return { seg: 'ecartees' };
-    return isADecider(a) ? { seg: 'decider' } : null;
+    return isKept(a, st) ? { seg: 'decider' } : null; // validated or not: a kept offer is decided here
   }
   function reasonOf(a, place) {
     if (place.closed) return a.offre_fermee === true ? 'Offre fermée' : 'Refusée par toi';
@@ -64,16 +64,17 @@
   }
   const DOSSIER_RANK = { pret: 0, a_verifier: 1, a_refaire: 2 };
   const DOSSIER_STATE = { pret: 'dossier prêt', a_verifier: 'dossier à vérifier', a_refaire: 'retouche demandée' };
-  // The short state of an À décider row and its rank for « Dossier prêt ».
+  // The short state of an À décider row and its rank for « Dossier prêt »: a ready dossier (validated for sending or
+  // not) first, then one to check, a retouche, a dossier asked for, none.
   function dossierState(a) {
     const d = dossierOf(a);
-    if (d) return { label: DOSSIER_STATE[d.state], rank: DOSSIER_RANK[d.state] };
+    if (d) return { label: isValidated(a) ? 'validée' : DOSSIER_STATE[d.state], rank: DOSSIER_RANK[d.state] };
     const asking = (globalThis.CapData && CapData.pendingOf && CapData.pendingOf(a.num, 'preparer')) || a.prep_requested_at;
     return asking ? { label: 'dossier demandé', rank: 3 } : { label: '', rank: 4 };
   }
 
   function items(state) {
-    const snap = state.snapshot;
+    const snap = state.snapshot || {};
     const out = [];
     for (const a of Array.isArray(snap.apps) ? snap.apps : []) {
       if (!isObj(a) || !Number.isInteger(a.num)) continue;
@@ -125,7 +126,7 @@
   // One entry per link (urlKey): the snapshot's item, then the requests in their order (a pending one, or one
   // applied after the snapshot was made, means « en cours »; a refusal counts only for a link with nothing else).
   function analysesOf(state) {
-    const snap = state.snapshot;
+    const snap = state.snapshot || {};
     const map = new Map();
     const list = (Array.isArray(snap.analyses) ? snap.analyses : []).filter((x) => isObj(x) && ANALYSE_STATES.has(x.state))
       .sort((x, y) => str(x.requested_at).localeCompare(str(y.requested_at)));
@@ -182,12 +183,13 @@
       ? CapUI.rowHtml({ logo: it.logo, title: it.title, sub: it.sub, href: it.url, attrs: { 'data-url': it.url } })
       : appRow(it, shown);
     if (it.closed) return row;
-    const done = said.get(it.key) || (askedSort(it, state) ? ASKED : '');
+    const done = (said.get(it.key) || {}).text || (askedSort(it, state) ? ASKED : '');
     const btn = (act, label) => `<button type="button" class="btn btn-soft" data-act="${act}">${label}</button>`;
     const acts = done ? `<span class="acts-done" role="status" tabindex="-1">${esc(done)}</span>`
       : it.seg === 'verifier' ? btn('remettre', 'Garder') + btn('ecarter', 'Écarter') : btn(it.triage ? 'remettre_url' : 'remettre', 'Remettre');
     const target = it.triage ? `data-url="${esc(it.url)}"` : `data-num="${esc(it.num)}"`;
-    return row.replace(/^<li>/, `<li class="row-acts" ${target} data-key="${esc(it.key)}">`).replace(/<\/li>$/, `<div class="acts">${acts}</div></li>`);
+    // function replacers: a « $& » in a link must not be read as a replacement pattern
+    return row.replace(/^<li>/, () => `<li class="row-acts" ${target} data-key="${esc(it.key)}">`).replace(/<\/li>$/, () => `<div class="acts">${acts}</div></li>`);
   }
   // A sort request already pending for this row (the page's own included).
   function askedSort(it, state) {
@@ -249,30 +251,69 @@
   // ---- render ----
   const SKELETON = `<div class="offres-split" id="offres-split"><div class="offres-main" id="offres-main">${PASTE}<div class="offres-list" id="offres-list"></div></div>
     <aside class="offres-pane" id="offres-pane" aria-label="Fiche de l'offre"></aside></div>`;
+  // The paste field shows whenever a request can be written: a snapshot, or an empty db (no snapshot yet). Loading,
+  // unavailable and a cut-short sync keep the shared gate.
   function render(root, state) {
-    if (!CapUI.gate(root, state, EMPTY)) return;
     lastState = state;
+    const blank = !!state && state.status === 'empty' && !state.snapshot;
+    if (!blank && !CapUI.gate(root, state, EMPTY)) return;
     if (!root.querySelector('#offres-split')) {
       root.innerHTML = SKELETON;
       root.dataset.view = 'offres';
       root.dataset.sig = '';
       if (globalThis.CapFiche && CapFiche.mount) CapFiche.mount(root.querySelector('#offres-pane'));
     }
+    forgetRefused(state);
     const all = items(state);
     const analyses = analysesOf(state);
     const shown = globalThis.CapFiche && CapFiche.shown ? CapFiche.shown() : null;
     const list = root.querySelector('#offres-list');
-    const sig = JSON.stringify([state.snapshot.generation, state.pending.map((p) => p.id + p.state), ui.seg, ui.sort, shown,
-      [...said], [...asked.keys()], state.visit_previous && state.visit_previous.at]);
-    CapUI.rebuild(list, 'offres-list', sig, () => { list.innerHTML = listHtml(state, all, analyses); });
+    const sig = JSON.stringify([state.snapshot && state.snapshot.generation, state.pending.map((p) => p.id + p.state), ui.seg, ui.sort, shown,
+      [...said].map(([k, v]) => [k, v.text]), [...asked.keys()], state.visit_previous && state.visit_previous.at, blank]);
+    const again = focusToken(list); // CapUI.rebuild restores focus by id only: rows and their actions have none
+    const built = CapUI.rebuild(list, 'offres-list', sig, () => {
+      list.innerHTML = blank && !all.length && !analyses.length ? CapUI.emptyBlock(...EMPTY) : listHtml(state, all, analyses);
+    });
+    if (built) restoreFocus(list, ui.refocus || again);
     bind(root);
+  }
+
+  // The element that has the focus in the list, as a selector that finds its twin after a rebuild: an action (or what
+  // replaced it) by its row's key, a row by its number or its link, a segment or a chip by its id.
+  const sel = (attr, v) => `[${attr}="${CSS.escape(String(v))}"]`;
+  function focusToken(list) {
+    const a = document.activeElement;
+    if (!a || !list.contains(a)) return null;
+    const li = a.closest('li.row-acts');
+    if (li && a.closest('.acts')) return `li.row-acts${sel('data-key', li.dataset.key)} .acts > *`;
+    if (a.dataset.open) return `.row${sel('data-open', a.dataset.open)}`;
+    if (a.dataset.url) return `.row${sel('data-url', a.dataset.url)}`;
+    if (a.dataset.seg) return `[data-seg]${sel('data-id', a.dataset.id)}`;
+    if (a.dataset.chips) return `[data-chips]${sel('data-id', a.dataset.id)}`;
+    return null;
+  }
+  // Puts the focus back on `selector` when the rebuild left it nowhere (on <body>, or on a node no longer there).
+  function restoreFocus(list, selector) {
+    ui.refocus = null;
+    if (!selector) return;
+    const a = document.activeElement;
+    if (a && a !== document.body && a.isConnected) return;
+    const el = list.querySelector(selector);
+    if (el) el.focus();
+  }
+  // An action whose request came back refused: its row shows its buttons again (CapUI.rowParts' badge says why elsewhere).
+  function forgetRefused(state) {
+    for (const [k, v] of said) {
+      if (v.id && state.pending.some((p) => p.id === v.id && p.state === 'rejected')) said.delete(k);
+    }
   }
   const repaint = () => { if (globalThis.CapApp) CapApp.setContext({}); };
 
   // ---- the paste field ----
   function knownKeys(state) {
     const keys = new Set();
-    for (const a of Array.isArray(state.snapshot.apps) ? state.snapshot.apps : []) {
+    const apps = state.snapshot && Array.isArray(state.snapshot.apps) ? state.snapshot.apps : [];
+    for (const a of apps) {
       if (!isObj(a)) continue;
       for (const u of [a.url, ...(Array.isArray(a.sources) ? a.sources.map((s) => isObj(s) && s.url) : [])]) { const k = urlKey(u); if (k) keys.add(k); }
     }
@@ -352,6 +393,12 @@
         const { id } = await req;
         asked.set(x.key, { id, url: x.url, at: new Date().toISOString() });
         dlg.close();
+        // the row it came from becomes « Analyse en cours » (same link): the focus goes there, now or after the rebuild
+        const row = `.row${sel('data-url', x.url)}`;
+        const list = document.querySelector('#offres-list');
+        const a = document.activeElement;
+        if (list && (!a || a === document.body || !a.isConnected)) { const el = list.querySelector(row); if (el) el.focus(); }
+        ui.refocus = row;
         repaint();
         const w = wake ? await wake : null;
         CapUI.toast(w && w.woke ? SENT : LATER);
@@ -376,8 +423,11 @@
     const num = Number(li.dataset.num);
     const req = kind === 'remettre_url' ? CapData.requestRemettreUrl(li.dataset.url) : kind === 'ecarter' ? CapData.requestEcarter(num) : CapData.requestRemettre(num);
     const wake = globalThis.CapWake ? CapWake.after(req, btn) : null;
+    const here = `li.row-acts${sel('data-key', key)} .acts > *`;
+    ui.refocus = here; // a rebuild while the buttons are disabled must not drop the focus
+    let id = null;
     const showDone = (text) => {
-      said.set(key, text);
+      said.set(key, { text, id });
       const cur = [...root.querySelectorAll('li.row-acts')].find((x) => x.dataset.key === key);
       const acts = cur && cur.querySelector('.acts');
       if (!acts) return;
@@ -385,7 +435,8 @@
       acts.innerHTML = `<span class="acts-done" role="status" tabindex="-1">${esc(text)}</span>`;
       if (hadFocus) acts.firstChild.focus();
     };
-    try { await req; } catch (e) {
+    try { ({ id } = await req); } catch (e) {
+      ui.refocus = null;
       delete li.dataset.busy;
       buttons.forEach((b) => { b.disabled = false; });
       CapUI.toast((e && e.message) || 'La demande n\'a pas pu être enregistrée.', 'error');
@@ -394,6 +445,7 @@
     showDone(ASKED);
     const w = wake ? await wake : null;
     showDone(w && w.woke ? SENT : LATER);
+    if (document.activeElement && document.activeElement.closest && document.activeElement.closest('.acts')) ui.refocus = here;
     repaint();
   }
 

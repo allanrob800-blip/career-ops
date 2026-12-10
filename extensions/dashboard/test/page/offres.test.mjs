@@ -327,6 +327,9 @@ test('texte requis sheet sends text', async () => {
     await p.page.locator('#toasts .toast', { hasText: 'Envoyée à Claude' }).waitFor();
     // the row now reads « Analyse en cours » (the pending request wins over the snapshot's texte_requis)
     await p.page.locator('#offres-analyses [data-url="https://emplois.exemple.test/annonce/3"][data-state=en_cours]').waitFor();
+    // the focus goes back to that link's row, rebuilt as « Analyse en cours »
+    await settle(p);
+    assert.deepEqual(await p.page.evaluate(() => [document.activeElement?.dataset.url, document.activeElement?.dataset.state]), ['https://emplois.exemple.test/annonce/3', 'en_cours']);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
@@ -339,6 +342,9 @@ test('verifier and ecartees actions write one request each and say whether Claud
     await row10.getByRole('button', { name: 'Garder' }).dblclick();
     await row10.locator('.acts-done', { hasText: 'Envoyée à Claude' }).waitFor();
     assert.equal(await row10.locator('button[data-act]').count(), 0);
+    // the focus stays on what replaced the button, through the rebuilds the new request causes
+    await settle(p);
+    assert.deepEqual(await p.page.evaluate(() => [document.activeElement?.className, document.activeElement?.closest('li.row-acts')?.dataset.key]), ['acts-done', 'n10']);
     const row15 = actRow(p, '[data-num="15"]');
     await row15.getByRole('button', { name: 'Écarter' }).click();
     await row15.locator('.acts-done', { hasText: 'Envoyée à Claude' }).waitFor();
@@ -428,6 +434,8 @@ test('split view at 1280px', async () => {
     // no horizontal overflow
     const sw = await p.page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.ok(sw <= 0, `overflow ${sw}`);
+    await p.page.evaluate(() => { document.activeElement?.blur(); scrollTo(0, 0); });
+    await settle(p);
     await shot(p, 'offres-1280-split');
     await p.page.locator('#paste-more').click();
     await shot(p, 'offres-1280-paste-open');
@@ -480,6 +488,68 @@ test('empty segments say so; an empty snapshot keeps the paste field', async () 
     assert.deepEqual(await texts(p.page.locator(`${B} [data-seg=offres-seg]`)), ['À décider 0', 'À vérifier 0', 'Écartées 0']);
     assert.match(await p.page.locator(`${B} .empty-inline`).innerText(), /Aucune offre à décider/);
     assert.ok(await p.page.locator('#paste-url').isVisible());
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('a validated offer not sent yet stays in À décider, « validée », first under « Dossier prêt »', async () => {
+  const docs = offresDocs();
+  const d1 = appsPart(docs).items.find((a) => a.num === 1).dossier;
+  appsPart(docs).items.push({ num: 25, company: 'Omicron Exemple', role: 'Chargée de mission', commune: 'Ville-Témoin', status: 'Evaluated', score: 3.2,
+    tri: kept(SORT_AT), first_seen_at: '2026-11-19T06:00:00.000Z', date: '2026-11-19', dossier: { ...d1, validated_at: '2026-11-26T09:00:00Z' } });
+  const p = await open({ docs });
+  try {
+    assert.deepEqual(await texts(p.page.locator(`${B} [data-seg=offres-seg]`)), ['À décider 6', 'À vérifier 2', 'Écartées 7']);
+    assert.equal(await p.page.locator(`${B} [data-open="25"] .row-sub`).innerText(), 'Omicron Exemple, Ville-Témoin · validée');
+    assert.deepEqual(await rowNums(p, '#offres-all'), [1, 25, 22]);
+    await sortChip(p, 'dossier').click();
+    assert.deepEqual(await rowNums(p, '#offres-all'), [1, 25, 22]); // both ready dossiers first, then by score
+    await sortChip(p, 'recent').click();
+    assert.deepEqual(await rowNums(p, '#offres-all'), [1, 25, 22]);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('an empty db (no snapshot yet) still shows the paste field, which writes the link', async () => {
+  const p = await open({ docs: {} });
+  try {
+    assert.match(await p.page.locator(`${B} .empty`).innerText(), /Aucune offre/);
+    assert.ok(await p.page.locator('#paste-url').isVisible());
+    assert.equal(await p.page.locator(`${B} [data-seg]`).count(), 0);
+    await p.page.locator('#paste-url').fill('http://jobs.exemple.test/offre/40');
+    await p.page.locator('#paste-go').click();
+    await p.page.locator('#paste-msg.is-error', { hasText: 'https://' }).waitFor();
+    await p.page.locator('#paste-url').fill('https://jobs.exemple.test/offre/40');
+    await p.page.locator('#paste-go').click();
+    await p.page.waitForFunction(() => /Envoyée à Claude/.test(document.querySelector('#paste-msg')?.textContent || ''));
+    const rs = (await reqs(p)).filter((r) => r.type === 'analyser');
+    assert.deepEqual(rs.map((r) => [r.url, r.state]), [['https://jobs.exemple.test/offre/40', 'pending']]);
+    await p.page.locator('#offres-analyses [data-state=en_cours]').waitFor();
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('a refused sort request gives the row its buttons back; a « $& » in a link stays as written', async () => {
+  const odd = 'https://jobs.kilo-exemple.test/offre/12?a=$&b=$1';
+  const docs = offresDocs();
+  docs[Object.keys(docs).find((k) => k.startsWith('snapshot/ecartees_triage-'))].items[1].url = odd;
+  const p = await open({ docs });
+  try {
+    await seg(p, 'ecartees').click();
+    const kilo = actRow(p, `[data-url="${odd}"]`);
+    assert.equal(await kilo.count(), 1);
+    assert.equal(await kilo.locator('a.row').getAttribute('data-url'), odd);
+    // Claude refuses « Remettre » of row 9: « Envoyée à Claude » gives way to the button again
+    const row9 = actRow(p, '[data-num="9"]');
+    await row9.getByRole('button', { name: 'Remettre' }).click();
+    await row9.locator('.acts-done', { hasText: 'Envoyée à Claude' }).waitFor();
+    await p.page.evaluate(async () => {
+      const db = await claude.use('db');
+      const [id] = Object.entries(window.__fake.db.docs).find(([k, v]) => k.startsWith('requests/') && v.type === 'remettre' && v.ref === 9);
+      await db.collection('requests').doc(id.slice(9)).set({ ...window.__fake.db.docs[id], state: 'rejected', reason: 'row not found', applied_at: '2026-11-27T09:30:00.000Z' });
+    });
+    await row9.getByRole('button', { name: 'Remettre' }).waitFor();
+    assert.equal(await row9.locator('.acts-done').count(), 0);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });

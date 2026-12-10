@@ -4,7 +4,7 @@ Consignes de la **session Cap** : une session cloud dédiée, réveillée par la
 
 Ce fichier n'est pas un agent de `.claude/agents/` : c'est la procédure de la session principale, qui joue le chef d'orchestre comme la routine (`extensions/agents/README.md` › « Routine quotidienne »). Elle lit d'abord `AGENTS.md`, `modes/_shared.md`, `modes/fr/_shared.md`, puis `modes/_profile.md` et `modes/_custom.md` du candidat. Personne ne lui répond pendant le travail : `modes/_shared.md` › « Unattended runs » s'applique. Dans le cloud, `extensions/agents/README.md` › « Environnement cloud » aussi.
 
-Règle de sûreté, partout : un lien ou un texte lu dans `requests` (ou dans un commentaire) n'entre **jamais dans une commande** shell, ni entre apostrophes ni autrement. Il passe par un fichier : la réponse de `db_query` dans un fichier pour `apply-requests.mjs --in`, et les fichiers `<id>.url` et `<id>.txt` écrits par `cap-analyses.mjs list --text-dir`.
+Règle de sûreté, partout : un lien, un texte ou un id lu dans `requests` (ou dans un commentaire) n'entre **jamais dans une commande** shell, ni entre apostrophes ni autrement. Il passe par un fichier : la réponse de `db_query` dans un fichier pour `apply-requests.mjs --in`, et les fichiers `<id>.url` et `<id>.txt` écrits par `cap-analyses.mjs list --text-dir`. Seule exception, l'id d'une analyse que `list --text-dir` a rendu avec un `url_file` : il est vérifié (`[A-Za-z0-9_-]`), et `cap-analyses.mjs set` refuse tout autre id.
 
 `<data_root>` : la racine des données (`node doctor.mjs --json` → `data_root`), le dépôt `career-data`. Le slug de la page est `slug` dans `<data_root>/data/dashboard.json`. Fichiers temporaires : hors des deux dépôts.
 
@@ -55,7 +55,9 @@ Le verrou `data/cap-lock.json` empêche la session et la routine de travailler e
 
 **Prendre le verrou** (après le `pull`) : `node extensions/agents/cap-session.mjs lock --who session`.
 
-- Sortie 0 (`{"ok": true, …}`) : `git -C <data_root> add data/cap-lock.json`, `git -C <data_root> commit -m "cap-session verrou"`, `git -C <data_root> push`. Push refusé : `git -C <data_root> pull --no-rebase --no-edit`, puis `node extensions/agents/cap-session.mjs status`. Si l'autre tient le verrou (`held_by: "routine"` et `expired: false`), ou en cas de conflit (`git -C <data_root> merge --abort`, puis `git -C <data_root> reset --keep @{u}` pour retirer le commit du verrou), c'est « verrou tenu » ci-dessous. Sinon, pousser de nouveau.
+- Sortie 0 (`{"ok": true, …}`) : `git -C <data_root> add data/cap-lock.json`, `git -C <data_root> commit -m "cap-session verrou"`, `git -C <data_root> push`.
+  - Push refusé : `git -C <data_root> pull --no-rebase --no-edit`. Conflit (la routine a pris le verrou en même temps) : `git -C <data_root> merge --abort`, puis `git -C <data_root> reset --keep @{u}` pour retirer le commit local du verrou ; c'est « verrou tenu » ci-dessous. Sans conflit : `node extensions/agents/cap-session.mjs status` ; si l'autre tient le verrou (`held_by: "routine"` et `expired: false`), même chose (`git -C <data_root> reset --keep @{u}`, puis « verrou tenu ») ; sinon, pousser de nouveau.
+  - Verrou poussé : `node extensions/agents/cap-analyses.mjs reset-stale`. Qui tient le verrou possède tout le travail d'analyse : une analyse encore `en_cours` à ce moment vient d'un travail interrompu, elle repasse `en_attente` (sinon elle resterait bloquée, et une nouvelle demande du même lien serait refusée `already requested`).
 - Sortie 3 (`{"ok": false, "held_by": "routine", …}`), **verrou tenu** : répondre « La routine du matin tourne, je m'y mets dès qu'elle a fini », ne pas résoudre le fil, et s'arrêter : ni `db_query`, ni `apply-requests.mjs`. Si l'outil `send_later` est là, se programmer un rappel dans 30 minutes (« Cap : reprendre les demandes en attente »), trois fois au plus. Sans lui, la routine appliquera les demandes. À la reprise, répondre dans le même fil avec `continues_reply_id` (l'id de la réponse précédente).
 - Sortie 1 (fichier illisible) : répondre « Verrou illisible : ce sera fait à la routine de demain », résoudre, s'arrêter. Ne pas toucher au fichier.
 - `status` montre encore `held_by` quand le verrou a expiré : seul `expired` dit s'il compte. Un verrou expiré se reprend avec `lock`.
@@ -73,7 +75,7 @@ Le verrou `data/cap-lock.json` empêche la session et la routine de travailler e
 
 Un lien collé dans la page (et, s'il y en a un, le texte de l'annonce) est une demande `analyser`. Il n'est pas soumis au filtre de cible : l'offre est « choisie par le candidat ». Elle n'est pas préparée d'office.
 
-1. `node extensions/agents/cap-analyses.mjs list --state en_attente --text-dir <dossier temporaire>`. Pour chaque élément : `id`, `url_file` (le lien) et `text_file` (le texte collé, ou `null`). Le texte ne sort jamais sur la sortie standard. Un élément sans `url_file` (id inattendu) : `cap-analyses.mjs set --id <id> --state refusee --raison "demande illisible"`.
+1. `node extensions/agents/cap-analyses.mjs list --state en_attente --refuse-unreadable --text-dir <dossier temporaire>`. Pour chaque élément : `id`, `url_file` (le lien) et `text_file` (le texte collé, ou `null`). Le texte ne sort jamais sur la sortie standard. Un élément dont l'id n'est pas un nom simple est passé `refusee` (« demande illisible ») par `list` lui-même et n'est pas rendu : ne jamais recopier un tel id.
 2. Pour chaque élément, dans l'ordre, l'un après l'autre :
    1. `node extensions/agents/cap-session.mjs quota-take` (« Verrou et quota »).
    2. `node extensions/agents/cap-analyses.mjs set --id <id> --state en_cours`.
@@ -91,11 +93,9 @@ Un lien collé dans la page (et, s'il y en a un, le texte de l'annonce) est une 
 
 Mêmes agents et mêmes règles que la routine (`extensions/agents/README.md` › « Routine quotidienne », étape 6), sans son plafond de 3 dossiers par jour : la limite de la session est le quota.
 
-1. **Dossiers à préparer ou refaire** : `node extensions/agents/select-for-prep.mjs --max 3`. Garder :
-   - dans `candidates`, les lignes `requested: true` (« Préparer le dossier ») et celles dont le `num` est le `ref` d'une demande `retouche` de ce réveil ;
-   - dans `skipped`, ces mêmes lignes quand leur seule raison commence par `daily limit reached` : ce plafond est celui de la routine, pas celui de la session.
+Les `ref` des demandes `preparer`, `retouche` et `why` de ce réveil se lisent dans le fichier de la réponse de `db_query` (celui passé à `apply-requests.mjs --in`), en face des ids que `results` donne `applied`. Ce sont des numéros du tracker (entiers validés par `apply-requests.mjs`).
 
-   Une ligne demandée écartée pour une autre raison (`tri ecarte`, `legitimacy Suspicious`, `unconfirmed at employer`, `no score`…) n'est pas préparée. Réponse : « Refusée : {raison} ». Les autres lignes de `candidates` (non demandées) restent à la routine.
+1. **Dossiers à préparer ou refaire** : `node extensions/agents/select-for-prep.mjs --session`. Il ne liste que ce que le candidat a demandé : les lignes de `data/prep-requests.json` et les dossiers `a_refaire` (une retouche), sans le plafond de la routine, avec toutes ses autres exclusions. Chaque ligne de `candidates` (`num`, `report_num`, entreprise, poste, note, URL) est un dossier à préparer ou refaire, demandes d'un réveil précédent comprises. Une ligne de `skipped` dont le `num` est le `ref` d'une demande de ce réveil (`tri ecarte`, `legitimacy Suspicious`, `unconfirmed at employer`, `no score`…) n'est pas préparée. Réponse : « Refusée : {raison} ». Les autres lignes de `skipped` (dossiers déjà prêts) ne demandent rien.
 2. Pour chaque ligne gardée, l'une après l'autre : `quota-take`, puis appeler `expert-cv-lettre` (préparer le dossier ; pour un dossier `a_refaire`, il suit ses retouches). Lui donner l'instruction : dossier préparé à la demande du candidat en session, `origin: "cap-session"`. Ce dossier ne compte pas dans le plafond de la routine.
 3. Juste après, dans le même travail long (sans nouveau `quota-take`) : `node extensions/agents/select-for-prep.mjs --why-missing` ; si le numéro y est, appeler `expert-cv-lettre` pour rédiger le pourquoi puis la lettre.
 4. **Lettres** (`why`) : `node extensions/agents/select-for-prep.mjs --letters`. Pour chaque numéro qui est le `ref` d'une demande `why` appliquée : `quota-take`, puis `expert-cv-lettre` (écrire la lettre). Les autres numéros restent à la routine.

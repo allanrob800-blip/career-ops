@@ -146,3 +146,50 @@ test('cap-analyses CLI list --text-dir writes no file for an id that is not a pl
     assert.ok(!existsSync(join(r, 'evil.url')));
   });
 });
+
+// Fix round 1: a request id is page data, so a non-plain id never reaches a command; a crashed job never stays en_cours.
+test('cap-analyses CLI set refuses an id that is not a plain name', () => {
+  const doc = { schema: 1, items: { 'a;b$(x)': item() } };
+  withRoot(JSON.stringify(doc), (r) => {
+    const res = cli(r, ['set', '--id', 'a;b$(x)', '--state', 'refusee']);
+    assert.equal(res.code, 1);
+    assert.match(res.out.error, /--id/);
+    assert.equal(readCapAnalyses(r).items['a;b$(x)'].state, 'en_attente');
+  });
+});
+
+test('cap-analyses CLI list --refuse-unreadable sets refusee on items whose id is not a plain name', () => {
+  const doc = { schema: 1, items: { '../evil': item({ requested_at: '2026-12-01T07:00:00Z' }), 'ok-id-1234': item({ url: 'https://example.org/jobs/2' }) } };
+  withRoot(JSON.stringify(doc), (r) => {
+    const res = cli(r, ['list', '--state', 'en_attente', '--refuse-unreadable']);
+    assert.equal(res.code, 0);
+    assert.deepEqual(res.out.items.map((i) => i.id), ['ok-id-1234']);
+    assert.deepEqual(res.out.refused_unreadable, 1);
+    const reg = readCapAnalyses(r);
+    assert.deepEqual([reg.items['../evil'].state, reg.items['../evil'].raison], ['refusee', 'demande illisible']);
+    assert.equal(reg.items['ok-id-1234'].state, 'en_attente');
+    // without the flag, nothing is written
+    const before = readFileSync(join(r, 'data', 'cap-analyses.json'), 'utf8');
+    assert.equal(cli(r, ['list']).code, 0);
+    assert.equal(readFileSync(join(r, 'data', 'cap-analyses.json'), 'utf8'), before);
+  });
+});
+
+test('cap-analyses CLI reset-stale puts every en_cours item back to en_attente', () => {
+  const doc = { schema: 1, items: {
+    'id-a-1234': item({ state: 'en_cours' }), 'id-b-1234': item({ state: 'faite', num: 4 }), 'id-c-1234': item({ state: 'en_cours', raison: 'x' }),
+  } };
+  withRoot(JSON.stringify(doc), (r) => {
+    const res = cli(r, ['reset-stale']);
+    assert.deepEqual([res.code, res.out], [0, { ok: true, reset: ['id-a-1234', 'id-c-1234'] }]);
+    const reg = readCapAnalyses(r);
+    assert.deepEqual(['id-a-1234', 'id-b-1234', 'id-c-1234'].map((id) => reg.items[id].state), ['en_attente', 'faite', 'en_attente']);
+    assert.equal(reg.items['id-c-1234'].raison, 'x');
+    const before = readFileSync(join(r, 'data', 'cap-analyses.json'), 'utf8');
+    assert.deepEqual(cli(r, ['reset-stale']).out, { ok: true, reset: [] });
+    assert.equal(readFileSync(join(r, 'data', 'cap-analyses.json'), 'utf8'), before, 'nothing to reset: no write');
+    assert.equal(cli(r, ['reset-stale', '--now', 'x']).code, 1);
+  });
+  withRoot(null, (r) => assert.deepEqual(cli(r, ['reset-stale']).out, { ok: true, reset: [] }));
+  withRoot('{nope', (r) => assert.equal(cli(r, ['reset-stale']).code, 1));
+});

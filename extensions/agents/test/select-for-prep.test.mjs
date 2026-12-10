@@ -403,3 +403,33 @@ test('session dossiers do not use the routine cap', () => {
   const r2 = selectForPrep({ rows: [row(1, { score: 4.2 }), row(2, { score: 4.1 })], legitimacyByReport: new Map(), store: st2, max: 3, today: '2026-12-03' });
   assert.deepEqual(r2.candidates.map(pick), [1]);
 });
+
+// --- --session: the Cap session's work (controller ruling R10) ---
+test('selectForPrep session: only requested and a_refaire rows, no daily cap, same exclusions', () => {
+  const now = '2026-12-03T10:00:00Z';
+  const st = store({ 7: { prepared_at: now }, 8: { prepared_at: now }, 9: { prepared_at: now }, 4: { state: 'a_refaire' }, 5: { state: 'pret' } });
+  const rows = [row(1, { score: 4.8 }), row(2, { score: 3.6 }), row(3, { score: 3.9 }), row(4, { score: 4.2 }), row(5, { score: 3.5 }), row(6, { score: 4.1 })];
+  const legit = new Map([[6, 'Suspicious']]);
+  const requested = req([2, '2026-12-03T08:00:00Z'], [3, '2026-12-03T09:00:00Z'], [5, '2026-12-01T08:00:00Z'], [6, '2026-12-03T07:00:00Z']);
+  const routine = selectForPrep({ rows, legitimacyByReport: legit, store: st, max: 3, today: '2026-12-03', requested });
+  assert.deepEqual(routine.candidates, [], 'the routine cap is used up');
+  const r = selectForPrep({ rows, legitimacyByReport: legit, store: st, max: 3, today: '2026-12-03', requested, session: true });
+  assert.deepEqual(r.candidates.map(pick), [2, 3, 4], 'requested by requested_at, then the retouche; 1 is not asked for');
+  assert.deepEqual(r.candidates[0], { num: 2, report_num: 2, company: row(2).company, role: row(2).role, score: 3.6, url: row(2).url, requested: true });
+  assert.equal(r.candidates[2].requested, false);
+  assert.deepEqual(r.skipped, [{ num: 5, reason: 'dossier ready (pret)', requested: true }, { num: 6, reason: 'legitimacy Suspicious', requested: true }]);
+});
+
+test('CLI --session lists the requested rows with no cap; it refuses --max, --letters and --why-missing', () => withRoot((root) => {
+  edit(join(root, 'data', 'applications.md'), '| 4.6/5 | Evaluated |', '| 3.6/5 | Evaluated |');
+  writeFileSync(join(root, 'data', 'prep-requests.json'), JSON.stringify({ schema: 1, items: { 1: { requested_at: '2026-12-03T08:00:00Z' } } }));
+  const out = JSON.parse(run(['--session'], root));
+  assert.deepEqual(out.candidates, [{
+    num: 1, report_num: 1, company: 'Altair Conseil', role: 'Chef de projet data', score: 3.6,
+    url: 'https://jobs.altair-conseil.example/offres/chef-de-projet-data', requested: true,
+  }]);
+  assert.ok(out.skipped.every((s) => s.requested === true), 'unrequested rows are not listed');
+  for (const args of [['--session', '--max', '3'], ['--session', '--letters'], ['--session', '--why-missing']]) {
+    assert.throws(() => run(args, root), (e) => e.status === 1, args.join(' '));
+  }
+}));

@@ -52,12 +52,13 @@ test('cap-session.md: the commands of each step', () => {
     '## Demandes acceptées': ['`preparer`', '`analyser`', '`retouche`', '`why`', '`status`', '`relance`', '`valider`', '`devalider`',
       '`remettre`', '`ecarter`', '`remettre_url`', '`contacte`', '`note`', '`kit`', 'db_query', 'apply-requests.mjs --in', 'db_write'],
     '## Verrou et quota': ['node extensions/agents/cap-session.mjs lock --who session', 'node extensions/agents/cap-session.mjs quota-take',
-      'node extensions/agents/cap-session.mjs unlock --who session', '`expired`', 'data/cap-lock.json'],
-    '## Analyser un lien': ['node extensions/agents/cap-analyses.mjs list --state en_attente --text-dir', 'capture-jd.mjs --url',
+      'node extensions/agents/cap-session.mjs unlock --who session', '`expired`', 'data/cap-lock.json',
+      'node extensions/agents/cap-analyses.mjs reset-stale', 'reset --keep @{u}'],
+    '## Analyser un lien': ['node extensions/agents/cap-analyses.mjs list --state en_attente --refuse-unreadable --text-dir', 'capture-jd.mjs --url',
       '--text-file', '`evaluateur`', 'node extensions/agents/cap-offres.mjs garder --num', 'cap-analyses.mjs set --id',
       '--state faite --num', '--state texte_requis', '--state refusee', 'posting-guard.mjs'],
-    '## Préparer, retoucher, réécrire': ['select-for-prep.mjs --max 3', '`requested: true`', '`expert-cv-lettre`', '`origin: "cap-session"`',
-      'record-assets.mjs', 'select-for-prep.mjs --letters'],
+    '## Préparer, retoucher, réécrire': ['select-for-prep.mjs --session', '`expert-cv-lettre`', '`origin: "cap-session"`',
+      'record-assets.mjs', 'select-for-prep.mjs --letters', 'fichier de la réponse de `db_query`'],
     '## Fin de travail': ['export.mjs --sync-plan', 'journal.mjs add --who conversation', 'git -C <data_root> add -A',
       'cap-session AAAA-MM-JJ HH:MM', 'git -C <data_root> push', 'unlock --who session', 'reply_comment', 'resolve_comment'],
     '## Ce que la session refuse': ['Je ne traite ici que les demandes de la page'],
@@ -73,6 +74,9 @@ test('cap-session.md: request links and texts never go into a shell command', ()
   assert.ok(!/capture-jd\.mjs --url '?<url>'?/.test(text), 'no URL placeholder in a command');
   assert.ok(text.includes('"$(cat <url_file>)"'), 'the URL is read from its file by the shell');
   assert.ok(text.includes('jamais dans une commande'), 'the rule is written');
+  // fix round 1: a page-supplied request id never goes into a command either
+  assert.ok(!text.includes('set --id <id> --state refusee --raison "demande illisible"'), 'no unreadable id in a command');
+  assert.ok(!text.includes('daily limit reached'), 'the session uses --session, not the routine cap workaround');
   assert.doesNotMatch(text, EMAIL);
   assert.doesNotMatch(text, FR_PHONE);
 });
@@ -86,10 +90,15 @@ test('agents README: « Session Cap » section and the routine shares the lock',
   }
   const routine = section(text, '## Routine quotidienne (non surveillée)');
   for (const s of ['node extensions/agents/cap-session.mjs lock --who routine', '30 minutes', '5 minutes', 'verrou|session Cap en cours',
-    'node extensions/agents/cap-session.mjs unlock --who routine', 'extensions/agents/cap-session.md', 'data/cap-analyses.json']) {
+    'node extensions/agents/cap-session.mjs unlock --who routine', 'extensions/agents/cap-session.md', 'data/cap-analyses.json',
+    // fix round 1: stale analyses, the conflict path, the wait mechanism, the conditional unlock
+    'node extensions/agents/cap-analyses.mjs reset-stale', 'reset --keep @{u}', 'Monitor', 'si la routine tient le verrou']) {
     assert.ok(routine.includes(s), `Routine missing: ${s}`);
   }
   assert.ok(routine.indexOf('lock --who routine') < routine.indexOf('node doctor.mjs --json'), 'the lock is the first step');
+  const step0 = routine.slice(routine.indexOf('0. **Verrou**'), routine.indexOf('1. **Vérifications.**'));
+  assert.ok(step0.indexOf('merge --abort') >= 0 && step0.indexOf('merge --abort') < step0.indexOf('reset --keep @{u}'), 'conflict: abort, then drop the lock commit');
+  assert.ok(!/sleep 300/.test(step0), 'no foreground sleep');
   // The dossier contract documents the optional origin field (Task 4).
   assert.ok(text.includes('"origin": "routine | cap-session (facultatif)"'), 'dossier origin documented');
   assert.ok(text.includes('cap-offres.mjs` (`set-tri`, `doublon`, `verifiee`, `garder`'), 'garder listed with cap-offres.mjs');

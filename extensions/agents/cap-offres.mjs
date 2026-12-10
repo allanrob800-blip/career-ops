@@ -4,11 +4,12 @@
 //   set-tri --num N --famille <nom|autre> [--metier T] [--commune C] --terrain oui|non|inconnu
 //   doublon --num N --of M
 //   verifiee --num N [--at ISO]
+//   garder --num N [--at ISO]      the candidate's choice (an offer they asked to analyse): par_candidat = {verdict: 'garde', at}
 import { getCareerOpsRoot } from '../../path-resolver.mjs';
 import { isMainModule } from '../../lib/is-main-module.mjs';
 import { readCapOffresForWrite, writeCapOffres, itemOf, cleanText, isoOrNull, MAX_TEXT } from './lib/cap-offres.mjs';
 
-const FLAGS = { 'set-tri': ['num', 'famille', 'metier', 'commune', 'terrain'], doublon: ['num', 'of'], verifiee: ['num', 'at'] };
+const FLAGS = { 'set-tri': ['num', 'famille', 'metier', 'commune', 'terrain'], doublon: ['num', 'of'], verifiee: ['num', 'at'], garder: ['num', 'at'] };
 const TERRAIN = ['oui', 'non', 'inconnu'];
 
 function parseFlags(cmd, args) {
@@ -32,7 +33,7 @@ function optText(v, name) {
 }
 
 export function runCommand(root, cmd, args) {
-  if (!FLAGS[cmd]) throw new Error('usage: set-tri|doublon|verifiee (see header of cap-offres.mjs)');
+  if (!FLAGS[cmd]) throw new Error('usage: set-tri|doublon|verifiee|garder (see header of cap-offres.mjs)');
   const f = parseFlags(cmd, args);
   const num = posInt(f.num, 'num');
   const reg = readCapOffresForWrite(root);
@@ -52,7 +53,8 @@ export function runCommand(root, cmd, args) {
       at = isoOrNull(f.at);
       if (at === null) throw new Error('--at must be an ISO date');
     }
-    item.verifiee_at = at;
+    if (cmd === 'garder') item.tri.par_candidat = { verdict: 'garde', at };
+    else item.verifiee_at = at;
   }
   writeCapOffres(root, reg);
 }

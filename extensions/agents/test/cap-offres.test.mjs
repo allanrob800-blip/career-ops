@@ -123,3 +123,31 @@ test('CLI refuses to write over a damaged registry: exit 1, clear error, file un
     assert.equal(readFileSync(capOffresPath(r), 'utf8'), '{"schema": 1, "items": {"4": {');
   }
 }));
+
+test('cap-offres garder sets par_candidat garde', () => {
+  const tri = { famille: 'autre', metier: null, commune: null, terrain_region: 'non', verdict: 'ecarte', raison: 'hors famille', at: '2026-12-03T06:00:00.000Z', par_candidat: { verdict: 'ecarte', at: '2026-12-03T07:00:00.000Z' } };
+  withRoot({ schema: 1, items: { 12: { first_seen_at: null, tri, doublon_de: null, verifiee_at: null } } }, (r) => {
+    const res = run(r, ['garder', '--num', '12', '--at', '2026-12-10T09:00:00.000Z']);
+    assert.deepEqual([res.code, res.out], [0, { ok: true }]);
+    const t = readCapOffres(r).items['12'].tri;
+    assert.deepEqual(t.par_candidat, { verdict: 'garde', at: '2026-12-10T09:00:00.000Z' });
+    assert.deepEqual([t.famille, t.verdict, t.raison], ['autre', 'ecarte', 'hors famille']);
+    assert.equal(effectiveVerdict(readCapOffres(r).items['12']), 'garde');
+  });
+  withRoot(null, (r) => {
+    assert.equal(run(r, ['garder', '--num', '7']).code, 0);
+    const p = readCapOffres(r).items['7'].tri.par_candidat;
+    assert.equal(p.verdict, 'garde');
+    assert.ok(!Number.isNaN(Date.parse(p.at)));
+    for (const args of [['garder'], ['garder', '--num', '0'], ['garder', '--num', '7', '--at', 'hier'], ['garder', '--num', '7', '--of', '3']]) {
+      const res = run(r, args);
+      assert.equal(res.code, 1, args.join(' '));
+      assert.equal(res.out.ok, false);
+    }
+  });
+  withRoot('{"schema": 1, "items": {"4": {', (r) => {
+    const res = run(r, ['garder', '--num', '5']);
+    assert.equal(res.code, 1);
+    assert.match(res.out.error, /data\/cap-offres\.json/);
+  });
+});

@@ -805,3 +805,24 @@ test('followups_due: an absorbed row has no follow-up of its own', () => {
   assert.deepEqual(s.followups_due.map((f) => f.num), [5, 6]);
   assert.deepEqual(s.apps.find((a) => a.num === 5).sources.map((x) => x.num), [5, 2]);
 });
+
+test('snapshot meta carries bilan and kit mobility from form-kit.json', () => {
+  const input = { ...loadFixtureInput(NOW), formKitJson: '{"schema":1,"values":{"mobility":"Prêt à déménager"}}' };
+  const s = buildSnapshot(input);
+  assert.equal(typeof s.bilan, 'object');
+  assert.ok(s.bilan.semaine);
+  assert.deepEqual(s.kit.find((k) => k.key === 'mobility'), { key: 'mobility', label: 'Mobilité', value: 'Prêt à déménager' });
+});
+
+test('form-kit.json values replace profile form_kit for notice and salary_sentence', () => {
+  const input = { ...loadFixtureInput(NOW), formKitJson: '{"schema":1,"values":{"notice":"2 mois","salary_sentence":"Selon profil"}}' };
+  const kit = buildSnapshot(input).kit;
+  assert.equal(kit.find((k) => k.key === 'notice').value, '2 mois');
+  assert.equal(kit.find((k) => k.key === 'salary_sentence').value, 'Selon profil');
+});
+
+test('unreadable form-kit.json is ignored', () => {
+  const s = buildSnapshot({ ...loadFixtureInput(NOW), formKitJson: '{' });
+  assert.ok(!s.kit.some((k) => k.key === 'mobility'));
+  assert.ok(!buildSnapshot({ ...loadFixtureInput(NOW), formKitJson: null }).kit.some((k) => k.key === 'mobility'));
+});

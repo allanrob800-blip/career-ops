@@ -116,6 +116,7 @@ export function collectInput(now = new Date()) {
     capOffres: readCapOffres(root).items,
     discardLogContent: read(join(root, 'data', 'discard.log')),
     routineState: readRunStatus(root),
+    formKitJson: read(join(root, 'data', 'form-kit.json')),
     now,
   };
 }

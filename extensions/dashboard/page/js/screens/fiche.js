@@ -455,16 +455,39 @@
   }
 
   // ---- the page viewer: one image per page, as wide as the sheet; « Télécharger » where the host saves files ----
-  function viewHtml(kind, a, pages) {
+  // `extra`: more buttons for the bar (Documents adds « Ouvrir l'offre »); `hidden`: false when the view is the whole dialog.
+  function viewHtml(kind, a, pages, extra = '', hidden = true) {
     const v = VIEWS[kind];
     const n = pages.length;
-    return `<div class="cv-view" data-view="${kind}" hidden>
+    return `<div class="cv-view" data-view="${kind}"${hidden ? ' hidden' : ''}>
       <div class="cv-bar"><button type="button" class="btn btn-soft cv-back">${CHEV}<span>Retour</span></button>
-        ${CapUI.blobHref(v.url(a)) ? `<button type="button" class="btn btn-soft" data-act="download" data-dl="${kind}" hidden>${CapUI.ICON.download}<span>Télécharger</span></button>` : ''}</div>
+        <span class="cv-bar-acts">${CapUI.blobHref(v.url(a)) ? `<button type="button" class="btn btn-soft" data-act="download" data-dl="${kind}" hidden>${CapUI.ICON.download}<span>Télécharger</span></button>` : ''}${extra}</span></div>
       ${v.stale(a) ? `<p class="cv-stale small">${kind === 'cv' ? 'Ce CV a été modifié depuis.' : 'Cette lettre a été modifiée depuis.'}</p>` : ''}
       <div class="cv-pages">${pages.map((src, i) => `<figure class="cv-page"><img src="${esc(src)}" alt="${v.label} — page ${i + 1} sur ${n}" width="1240" height="1754" loading="lazy" decoding="async"></figure>`).join('')}</div></div>`;
   }
   const CV_MISSING = 'Page indisponible.';
+  // A viewer's own wiring: a page that fails to load keeps its place as a message (error does not bubble: capture
+  // phase), « Télécharger » appears only where the host can save files.
+  function wireView(view) {
+    view.addEventListener('error', (e) => {
+      const img = e.target;
+      if (!(img instanceof HTMLImageElement) || !img.closest('.cv-page')) return;
+      const msg = document.createElement('p');
+      msg.className = 'cv-missing';
+      msg.textContent = CV_MISSING;
+      img.replaceWith(msg);
+    }, true);
+    const dl = view.querySelector('[data-act=download]');
+    if (dl) CapUI.downloads().then((ns) => { if (!ns) dl.remove(); else dl.hidden = false; });
+    return view;
+  }
+  // Saves the PDF of `kind` for application `a`; removes the button where the host cannot save files.
+  async function downloadView(kind, a, b) {
+    const v = VIEWS[kind];
+    if (!a || !v) return;
+    const res = await CapUI.downloadAsset(v.url(a), CapUI.pdfName(v.prefix, String(a.company ?? '')));
+    if (res === 'unavailable') b.remove();
+  }
 
   // Builds the live sheet object inside `container` ({el: the dialog or the pane block, scroller}).
   function makeSheet(kind, num, el, scroller) {
@@ -478,18 +501,7 @@
       let view = sh.views[k];
       if (!view) {
         sh.root.insertAdjacentHTML('beforeend', viewHtml(k, a, pages));
-        view = sh.views[k] = sh.root.querySelector(`.cv-view[data-view="${k}"]`);
-        // error does not bubble: listen in the capture phase; the page keeps its place in the stack, as a message
-        view.addEventListener('error', (e) => {
-          const img = e.target;
-          if (!(img instanceof HTMLImageElement) || !img.closest('.cv-page')) return;
-          const msg = document.createElement('p');
-          msg.className = 'cv-missing';
-          msg.textContent = CV_MISSING;
-          img.replaceWith(msg);
-        }, true);
-        const dl = view.querySelector('[data-act=download]');
-        if (dl) CapUI.downloads().then((ns) => { if (!ns) dl.remove(); else dl.hidden = false; });
+        view = sh.views[k] = wireView(sh.root.querySelector(`.cv-view[data-view="${k}"]`));
       }
       sh.scrollBack = sh.scroller.scrollTop;
       main.hidden = true;
@@ -511,13 +523,7 @@
       if (opener) opener.focus();
       return true;
     };
-    sh.download = async (b) => {
-      const a = sh.a;
-      const v = VIEWS[b.dataset.dl];
-      if (!a || !v) return;
-      const res = await CapUI.downloadAsset(v.url(a), CapUI.pdfName(v.prefix, String(a.company ?? '')));
-      if (res === 'unavailable') b.remove();
-    };
+    sh.download = (b) => downloadView(b.dataset.dl, sh.a, b);
     // a thumbnail that cannot load stays a blank page (error does not bubble: capture phase)
     sh.root.addEventListener('error', (e) => { if (e.target instanceof HTMLImageElement && e.target.closest('.thumb')) e.target.remove(); }, true);
     sh.root.addEventListener('click', (e) => onClick(sh, e));
@@ -574,11 +580,35 @@
     return true;
   }
 
+  // ---- the same viewer on its own, for Documents: viewer(kind, a, { offer }) opens the pages of `a`'s CV ('cv') or letter
+  // ('letter') in a full-screen dialog (#doc-viewer) with « Retour », « Télécharger » and, when `offer` is true,
+  // « Ouvrir l'offre » (closes the viewer, then the sheet of `a`). Returns false when there is nothing to show. ----
+  function viewer(kind, a, { offer = false } = {}) {
+    const v = VIEWS[kind];
+    const pages = a && v ? v.pages(a) : [];
+    if (!pages.length) return false;
+    const extra = offer ? `<button type="button" class="btn btn-soft" data-act="offer">${esc('Ouvrir l\'offre')}</button>` : '';
+    const dlg = CapUI.dialog({ id: 'doc-viewer', title: `${v.label} ${a.company ?? ''}`.trim(), html: viewHtml(kind, a, pages, extra, false) });
+    dlg.el.querySelector('.dlg-head').remove();
+    dlg.el.classList.add('dlg-fiche', 'is-cv');
+    wireView(dlg.el.querySelector('.cv-view'));
+    dlg.el.addEventListener('click', (e) => {
+      if (e.target.closest('.cv-back')) { dlg.close(); return; }
+      const b = e.target.closest('[data-act]');
+      if (!b) return;
+      if (b.dataset.act === 'download') downloadView(kind, a, b);
+      else if (b.dataset.act === 'offer') { dlg.close(); if (globalThis.CapApp) CapApp.openApp(a.num); }
+    });
+    dlg.el.querySelector('.cv-back').focus();
+    return true;
+  }
+
   // app.js hands it the state on every paint (refresh) and asks it to open an application's sheet (open, a dialog);
   // Offres gives it the pane of its split view (mount) and shows a row there (show; shown() is the row shown, or null).
   globalThis.CapFiche = {
     refresh(state) { current = state; if (detail && !detail.root.isConnected) detail = null; repaint(); },
     open: openDetail,
+    viewer,
     mount,
     show,
     shown: () => (pane && pane.sheet && pane.el.isConnected && pane.sheet.root.isConnected ? pane.sheet.num : null),

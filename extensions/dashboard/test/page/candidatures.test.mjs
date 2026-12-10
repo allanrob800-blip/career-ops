@@ -28,13 +28,13 @@ function candDocs() {
   );
   return docs;
 }
-async function open({ docs = candDocs(), device = PHONE, comments, ...rest } = {}) {
+async function open({ docs = candDocs(), device = PHONE, comments, hash = 'candidatures', ...rest } = {}) {
   const fake = { db: { docs: structuredClone(docs) }, mcp: { mode: 'ok', emails: EMAILS, events: EVENTS }, ...(comments ? { comments } : {}) };
-  const p = await openPage(browser, { url: server.url, now: NOW, reducedMotion: true, device, fake, hash: 'candidatures', init: CLIPBOARD, ...rest });
+  const p = await openPage(browser, { url: server.url, now: NOW, reducedMotion: true, device, fake, hash, init: CLIPBOARD, ...rest });
   // the sheet shows the first page of the CV (/_blob/<id>): served as a 1x1 PNG
   await p.context.route(/\/_blob\//, (route) => route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from(PNG_1PX, 'base64') }));
   p.page.setDefaultTimeout(5000);
-  await p.page.waitForFunction(() => document.querySelector('#screen-candidatures .screen-body')?.dataset.view === 'candidatures');
+  await p.page.waitForFunction((h) => document.querySelector(`#screen-${h} .screen-body`)?.dataset.view === h, hash);
   return p;
 }
 const PNG_1PX = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
@@ -90,13 +90,12 @@ test('relance flow copies text then writes relance', async () => {
     await toast(p, 'Copié');
     assert.match((await copied(p))[0], /^Bonjour,\n\nJe me permets/);
     assert.deepEqual(await reqs(p), [], 'copying writes nothing');
-    await box.locator('[data-act=relanced]').click();
+    // a double tap: two real clicks, one request and one wake
+    await box.locator('[data-act=relanced]').dblclick();
     await li.locator('.acts-done').filter({ hasText: 'Envoyée à Claude' }).waitFor();
     assert.deepEqual((await reqs(p)).map((r) => [r.type, r.ref]), [['relance', 2]]);
     assert.equal((await sent(p)).length, 1);
     assert.equal(await li.locator('.relance-box').count(), 0);
-    // a double tap does not write twice
-    assert.equal((await reqs(p)).length, 1);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
@@ -180,6 +179,51 @@ test('split view at 1280px', async () => {
     assert.ok(sw <= 0, `overflow ${sw}`);
     await p.page.evaluate(() => { document.activeElement?.blur(); scrollTo(0, 0); });
     await shot(p, 'cand-1280');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('Offres, Candidatures, Offres: one pane at a time, no stale sheet or duplicate id', async () => {
+  const p = await open({ device: DESKTOP, hash: 'offres' });
+  try {
+    await p.page.locator('#screen-offres [data-open="1"]').click();
+    await p.page.locator('#offres-pane #app-pane [data-sec=head]').waitFor();
+    await p.page.evaluate(() => { location.hash = 'candidatures'; });
+    await p.page.locator('#cand-pane').waitFor();
+    await p.page.waitForFunction(() => document.querySelector('#screen-candidatures .screen-body')?.dataset.view === 'candidatures');
+    assert.equal(await p.page.locator('#offres-pane').evaluate((e) => e.innerHTML), '', 'the pane left behind is emptied');
+    assert.match(await p.page.locator('#cand-pane').innerText(), /Choisis une candidature/);
+    await p.page.locator(`${B} [data-open="3"]`).click();
+    await p.page.locator('#cand-pane #app-pane [data-sec=head]').waitFor();
+    assert.equal(await p.page.locator('#app-pane').count(), 1);
+    assert.equal(await p.page.locator('#app-pane-title').count(), 1);
+    const named = await p.page.evaluate(() => { const r = document.querySelector('#app-pane'); return document.getElementById(r.getAttribute('aria-labelledby')).textContent; });
+    assert.match(named, /Engineering Manager/); // the title of this sheet, not of the one Offres showed
+    // back to Offres: it takes the pane again, with its own empty text, and no duplicate id
+    await p.page.evaluate(() => { location.hash = 'offres'; });
+    await p.page.waitForFunction(() => /Choisis une offre/.test(document.querySelector('#offres-pane')?.textContent || ''));
+    assert.equal(await p.page.locator('#cand-pane').evaluate((e) => e.innerHTML), '');
+    assert.equal(await p.page.locator('#app-pane').count(), 0);
+    await p.page.locator('#screen-offres [data-open="1"]').click();
+    await p.page.locator('#offres-pane #app-pane [data-sec=head]').waitFor();
+    assert.equal(await p.page.locator('#app-pane').count(), 1);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('a repaint keeps the open sheet in the candidatures pane and what is typed in it', async () => {
+  const p = await open({ device: DESKTOP });
+  try {
+    const pane = p.page.locator('#cand-pane');
+    await p.page.locator(`${B} [data-open="4"]`).click();
+    await pane.locator('[data-sec=head]').waitFor();
+    await pane.locator('.form-row[data-fill=mobility]').click();
+    await pane.getByLabel('Mobilité').fill('à garder');
+    await p.page.evaluate(() => CapData.requestNote(2, 'une note'));
+    await settle(p);
+    assert.equal(await pane.getByLabel('Mobilité').inputValue(), 'à garder');
+    assert.match(await pane.locator('.fiche-co').innerText(), /Delta Labs/);
+    assert.equal(await p.page.locator(`${B} [data-open="4"]`).getAttribute('aria-current'), 'true');
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });

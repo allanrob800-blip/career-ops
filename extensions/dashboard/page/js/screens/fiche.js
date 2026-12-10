@@ -552,6 +552,7 @@
   function mount(el, empty) {
     if (!(el instanceof Element)) return;
     if (pane && pane.el === el) return;
+    if (pane) pane.el.innerHTML = ''; // the pane left behind keeps no sheet (its ids would double those of the new one)
     pane = { el, sheet: null, empty: typeof empty === 'string' && empty ? empty : PANE_EMPTY };
     paneEmpty();
     // Escape inside the pane leaves the page viewer (the dialog has its own handler)

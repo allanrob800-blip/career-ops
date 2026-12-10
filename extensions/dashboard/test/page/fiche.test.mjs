@@ -568,6 +568,33 @@ test('desktop panel mount', async () => {
   } finally { await p.close(); }
 });
 
+test('mount(el, emptyText): its own empty text, idempotent for one element, the pane left behind is emptied', async () => {
+  const p = await open({ device: { width: 1280, height: 800 }, hash: 'aujourdhui' });
+  try {
+    const r = await p.page.evaluate(() => {
+      const mk = () => { const e = document.createElement('aside'); document.body.appendChild(e); return e; };
+      const a = mk(), b = mk();
+      CapFiche.mount(a, 'Choisis un truc.');
+      const first = a.textContent;
+      a.innerHTML = '<p>kept</p>';
+      CapFiche.mount(a, 'Autre texte'); // same element: nothing changes
+      const same = a.innerHTML;
+      CapFiche.show(2);
+      const sheetIn = !!a.querySelector('#app-pane');
+      CapFiche.mount(b);
+      return { first, same, sheetIn, aAfter: a.innerHTML, bText: b.textContent, shown: CapFiche.shown(), ids: document.querySelectorAll('#app-pane').length };
+    });
+    assert.equal(r.first, 'Choisis un truc.');
+    assert.equal(r.same, '<p>kept</p>');
+    assert.equal(r.sheetIn, true, 'show puts the sheet in the mounted pane');
+    assert.equal(r.aAfter, '');
+    assert.equal(r.bText, 'Choisis une offre dans la liste.');
+    assert.equal(r.shown, null);
+    assert.equal(r.ids, 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
 test('an open sheet shows no candidate name, email, phone or LinkedIn', async () => {
   const kit = Object.fromEntries(meta(DOCS).kit.map((k) => [k.key, k.value]));
   const secrets = [kit.first_name, kit.last_name, kit.email, kit.phone, kit.phone_intl, kit.linkedin, 'linkedin.com/in/camille-test'];

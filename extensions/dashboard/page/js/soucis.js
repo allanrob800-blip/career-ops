@@ -3,8 +3,8 @@
  *
  *   CapSoucis.list(state, ctx, now) -> [{ gravite: 1 | 2 | 3, titre, action }], the most serious first (1), then in
  *   the order below. Synchronous and pure: everything it reads is passed in.
- *     state: CapData's state ({ snapshot, pending, visit });
- *     ctx:   { outlook: CapOutlook state, wake: CapWake.status() result, since: the visit read when the page opened };
+ *     state: CapData's state ({ snapshot, pending, visit_previous, visit_previous_loaded });
+ *     ctx:   { outlook: CapOutlook state, wake: CapWake.status() result, since?: an ISO date overriding visit_previous };
  *            a value not known yet (undefined) gives no souci;
  *     now:   ms since the epoch (or a Date).
  *
@@ -14,7 +14,8 @@
  *   - the snapshot is older than 26 hours, gravite 1;
  *   - Outlook's calendar is unavailable or refused (not a passing error), gravite 3;
  *   - the page cannot wake Claude (ctx.wake other than 'available'), gravite 2;
- *   - a request refused since the last visit (ctx.since, else state.visit.at; no visit: every refusal), gravite 2.
+ *   - a request refused since the visit stored before this page session (state.visit_previous, CapData; none stored:
+ *     every refusal; not known yet: none, so nothing flickers in), gravite 2.
  */
 (() => {
   'use strict';
@@ -81,8 +82,10 @@
 
     if (typeof c.wake === 'string' && c.wake !== 'available') add(2, TITLES.reveil, ACTIONS.reveil);
 
-    const since = msOf(Object.hasOwn(c, 'since') ? c.since : isObj(state) && isObj(state.visit) ? state.visit.at : null);
-    const refused = (isObj(state) && Array.isArray(state.pending) ? state.pending : [])
+    const own = Object.hasOwn(c, 'since');
+    const known = own || (isObj(state) && state.visit_previous_loaded === true);
+    const since = msOf(own ? c.since : known && isObj(state.visit_previous) ? state.visit_previous.at : null);
+    const refused = (known && isObj(state) && Array.isArray(state.pending) ? state.pending : [])
       .filter((p) => isObj(p) && p.state === 'rejected')
       .map((p) => ({ p, at: msOf(p.applied_at) }))
       .filter((x) => since === null || (x.at !== null && x.at > since))

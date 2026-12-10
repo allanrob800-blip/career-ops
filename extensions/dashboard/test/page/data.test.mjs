@@ -607,6 +607,39 @@ test('saveVisit writes settings/visite {at}; the state carries visit and visit_l
   } finally { await r.close(); }
 });
 
+test('visit_previous is the visit stored before this page session; saveVisit leaves it as it was', async () => {
+  const p = await open({ ...gen('g1'), 'settings/visite': { at: '2026-12-03T18:05:00.000Z' } });
+  try {
+    await settle(p);
+    let s = await last(p);
+    assert.deepEqual([s.visit_previous, s.visit_previous_loaded], [{ at: '2026-12-03T18:05:00.000Z' }, true]);
+    await p.page.evaluate(() => CapData.saveVisit('2026-12-04T07:30:00.000Z'));
+    await settle(p);
+    s = await last(p);
+    assert.deepEqual(s.visit, { at: '2026-12-04T07:30:00.000Z' });
+    assert.deepEqual(s.visit_previous, { at: '2026-12-03T18:05:00.000Z' });
+    // a write from elsewhere (another tab) changes visit, never visit_previous
+    await p.page.evaluate(async () => { await (await claude.use('db')).doc('settings/visite').set({ at: '2026-12-04T08:00:00.000Z' }); });
+    await settle(p);
+    s = await last(p);
+    assert.deepEqual([s.visit, s.visit_previous], [{ at: '2026-12-04T08:00:00.000Z' }, { at: '2026-12-03T18:05:00.000Z' }]);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  // no stored visit: null, known
+  const q = await open({ ...gen('g1') });
+  try {
+    await settle(q);
+    const s = await last(q);
+    assert.deepEqual([s.visit_previous, s.visit_previous_loaded], [null, true]);
+  } finally { await q.close(); }
+  // before the visit listener delivers: not known
+  const r = await openPage(browser, { url: server.url, manualStart: true, fake: { db: { docs: { ...gen('g1') }, latencyMs: 400 } } });
+  try {
+    const s = await r.page.evaluate(() => { CapData.start(() => {}); return CapData.getState(); });
+    assert.deepEqual([s.visit_previous, s.visit_previous_loaded], [null, false]);
+  } finally { await r.close(); }
+});
+
 test('requestRemettre / requestEcarter: two close calls give one request; the other verdict is a new one; bad refs refused', async () => {
   const p = await open({ ...gen('g1', 3) });
   try {

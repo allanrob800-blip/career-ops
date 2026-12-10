@@ -36,6 +36,10 @@
   let prefsSeen = false; // the prefs listener has delivered: `prefs` is the stored value, not a default
   let visitCur = null; // the last visit recorded ({at}), or null
   let visitSeen = false; // the visit listener has delivered (or failed): `visit` is the stored value
+  // The visit stored before this page session: the first value the listener delivers, kept as is afterwards (this
+  // page's saveVisit and later deliveries change `visit`, never this). The reference of « since the last visit ».
+  let visitPrev = null;
+  let visitPrevSeen = false;
 
   const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
   const str = (v) => (typeof v === 'string' ? v : null);
@@ -107,9 +111,12 @@
       // what the stored meta alone tells (Outlook can start from its companies when no snapshot is complete)
       meta: isObj(meta) ? { generated_at: str(meta.generated_at), companies: Array.isArray(meta.companies) ? meta.companies : [] } : null,
       prefs_loaded: prefsSeen || failed,
-      // the last visit (settings/visite), for the morning screen; visit_loaded once the stored value is known
+      // the last visit recorded (settings/visite, this page's own write included); visit_loaded once it is known
       visit: visitCur ? { ...visitCur } : null,
       visit_loaded: visitSeen || failed,
+      // the visit stored before this page session opened (« since the last visit »); visit_previous_loaded once known
+      visit_previous: visitPrev ? { ...visitPrev } : null,
+      visit_previous_loaded: visitPrevSeen || failed,
       synced_at: kept ? str(kept.generated_at) : null,
       stale: failed && !!kept,
     };
@@ -158,7 +165,11 @@
     listen('requests', (n, e) => db.collection('requests').onSnapshot(n, e), (qs) => { reqDocs = bodies(qs); for (const id of reqDocs.keys()) ownReqs.delete(id); });
     listen('handled', (n, e) => db.collection('handled').onSnapshot(n, e), (qs) => { handledBodies = bodies(qs); });
     listen('prefs', (n, e) => db.doc('settings/prefs').onSnapshot(n, e), (s) => { prefsBody = s.exists ? s.data() : null; prefsCur = normPrefs(prefsBody); prefsSeen = true; });
-    listen('visit', (n, e) => db.doc('settings/visite').onSnapshot(n, e), (s) => { visitCur = normVisit(s.exists ? s.data() : null); visitSeen = true; });
+    listen('visit', (n, e) => db.doc('settings/visite').onSnapshot(n, e), (s) => {
+      visitCur = normVisit(s.exists ? s.data() : null);
+      visitSeen = true;
+      if (!visitPrevSeen) { visitPrev = visitCur; visitPrevSeen = true; }
+    });
   }
 
   function start(cb) {
@@ -463,10 +474,12 @@
     }));
   }
 
-  // The last visit, written when the candidate leaves the morning screen: settings/visite = {at}.
+  // Records a visit: settings/visite = {at} (Aujourd'hui, once per page session). A write before the stored visit is
+  // known fixes visit_previous to what is known then (null).
   function saveVisit(at) {
     if (!isoAt(at)) return Promise.reject(new Error('Date de visite invalide'));
     return getDb().then((d) => serial('settings/visite', async () => {
+      if (!visitPrevSeen) { visitPrev = visitCur; visitPrevSeen = true; }
       await writeWithRetry(() => d.doc('settings/visite').set({ at }));
       visitCur = { at };
       emit();

@@ -73,21 +73,25 @@ test('soucis orders by gravite and words titles exactly', async () => {
         { id: 'b', type: 'note', ref: 3, state: 'rejected', reason: 'trop ancien', applied_at: '2026-11-26T06:20:00.000Z', created_at: '2026-11-25T18:00:00.000Z' },
         { id: 'c', type: 'note', ref: 4, state: 'applied', reason: '', applied_at: '2026-11-27T06:20:00.000Z', created_at: '2026-11-26T18:00:00.000Z' },
       ];
-      const visit = { at: '2026-11-26T20:00:00.000Z' };
-      const all = CapSoucis.list({ snapshot: snap(yesterday, '2026-11-26T06:30:00.000Z'), pending, visit },
+      // the visit stored before this page session (CapData's visit_previous), known
+      const visit = { visit_previous: { at: '2026-11-26T20:00:00.000Z' }, visit_previous_loaded: true };
+      const all = CapSoucis.list({ snapshot: snap(yesterday, '2026-11-26T06:30:00.000Z'), pending, ...visit },
         { outlook: { calendar: { status: 'unavailable', reason: 'Outlook n\'est pas accessible depuis cet appareil.', code: null } }, wake: 'no_session' }, now);
       // a run this morning with a failure, everything else fine: one souci
-      const morning = CapSoucis.list({ snapshot: snap({ at: '2026-11-27T06:12:00.000Z', echecs: [{ etape: 'Indeed', cause: 'limite de débit' }, { etape: 'Suivi', cause: 'autre' }], heure: '07:00' }), pending: [pending[2]], visit },
+      const morning = CapSoucis.list({ snapshot: snap({ at: '2026-11-27T06:12:00.000Z', echecs: [{ etape: 'Indeed', cause: 'limite de débit' }, { etape: 'Suivi', cause: 'autre' }], heure: '07:00' }), pending: [pending[2]], ...visit },
         { outlook: { calendar: { status: 'ok' } }, wake: 'available' }, now);
       // before the routine's hour + 1 h, yesterday's run is not « n'a pas tourné », and its failures are not « ce matin »
-      const early = CapSoucis.list({ snapshot: snap(yesterday), pending: [], visit }, { wake: 'available' }, Date.parse('2026-11-27T07:59:00+01:00'));
-      const onTime = CapSoucis.list({ snapshot: snap(yesterday), pending: [], visit }, {}, Date.parse('2026-11-27T08:00:00+01:00')).map((s) => s.titre);
-      // an old snapshot without routine nor visit: no routine souci, every rejected request counts; a transient Outlook error is no souci
-      const old = CapSoucis.list({ snapshot: { generated_at: '2026-11-27T09:00:00.000Z' }, pending, visit: null }, { outlook: { calendar: { status: 'error', code: 'upstream_error' } } }, now);
-      // ctx.since (the visit read when the page opened) wins over state.visit; an approval request is a souci
-      const since = CapSoucis.list({ snapshot: { generated_at: '2026-11-27T09:00:00.000Z' }, pending, visit: { at: '2026-11-27T09:00:00.000Z' } },
+      const early = CapSoucis.list({ snapshot: snap(yesterday), pending: [], ...visit }, { wake: 'available' }, Date.parse('2026-11-27T07:59:00+01:00'));
+      const onTime = CapSoucis.list({ snapshot: snap(yesterday), pending: [], ...visit }, {}, Date.parse('2026-11-27T08:00:00+01:00')).map((s) => s.titre);
+      // an old snapshot without routine, no visit ever stored: no routine souci, every rejected request counts; a transient Outlook error is no souci
+      const old = CapSoucis.list({ snapshot: { generated_at: '2026-11-27T09:00:00.000Z' }, pending, visit_previous: null, visit_previous_loaded: true }, { outlook: { calendar: { status: 'error', code: 'upstream_error' } } }, now);
+      // the visit not known yet: no refusal at all (no flicker); the current visit (just rewritten) is never the reference
+      const unknown = CapSoucis.list({ snapshot: { generated_at: '2026-11-27T09:00:00.000Z' }, pending, visit: null, visit_previous: null, visit_previous_loaded: false }, {}, now);
+      const rewritten = CapSoucis.list({ snapshot: { generated_at: '2026-11-27T09:00:00.000Z' }, pending, visit: { at: '2026-11-27T09:00:00.000Z' }, ...visit }, {}, now).map((s) => s.action);
+      // ctx.since wins over visit_previous; an approval request is a souci
+      const since = CapSoucis.list({ snapshot: { generated_at: '2026-11-27T09:00:00.000Z' }, pending, ...visit },
         { since: '2026-11-25T00:00:00.000Z', outlook: { calendar: { status: 'error', code: 'approval_required', canAuthorize: true } } }, now);
-      return { all, morning, early, onTime, old, since: since.map((s) => [s.gravite, s.titre]) };
+      return { all, morning, early, onTime, old, unknown, rewritten, since: since.map((s) => [s.gravite, s.titre]) };
     });
     assert.deepEqual(out.all.map((s) => [s.gravite, s.titre]), [
       [1, 'La routine n\'a pas tourné ce matin'],
@@ -103,6 +107,8 @@ test('soucis orders by gravite and words titles exactly', async () => {
     assert.deepEqual(out.early, []);
     assert.deepEqual(out.onTime, ['La routine n\'a pas tourné ce matin']);
     assert.deepEqual(out.old.map((s) => [s.titre, s.action]), [['Une demande a été refusée', 'statut déjà changé'], ['Une demande a été refusée', 'trop ancien']]);
+    assert.deepEqual(out.unknown, []);
+    assert.deepEqual(out.rewritten, ['statut déjà changé']);
     assert.deepEqual(out.since, [[2, 'Une demande a été refusée'], [2, 'Une demande a été refusée'], [3, 'Outlook n\'est pas connecté']]);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
@@ -215,6 +221,31 @@ test('confirm proposal writes status request and handled', async () => {
     assert.deepEqual(await q.page.evaluate(() => window.__sent), []);
     assert.deepEqual(q.errors, []);
   } finally { await q.close(); }
+});
+
+test('a request refused since the stored visit shows in the banner, and stays after the visit is recorded', async () => {
+  const docs = todayDocs({ proposals: [] });
+  docs['settings/visite'] = { at: '2026-11-27T05:00:00.000Z' }; // 06:00 in Paris, before the routine applied the requests
+  docs['requests/r-new'] = { type: 'status', ref: 2, from_status: 'Applied', to_status: 'Interview', created_at: '2026-11-26T18:00:00.000Z', state: 'rejected', reason: 'statut déjà changé', applied_at: '2026-11-27T06:20:00.000Z' };
+  docs['requests/r-old'] = { type: 'note', ref: 3, note: 'x', created_at: '2026-11-26T03:00:00.000Z', state: 'rejected', reason: 'trop ancien', applied_at: '2026-11-27T04:00:00.000Z' };
+  const p = await open({ docs });
+  try {
+    const banner = p.page.locator('#today-banner');
+    await banner.waitFor();
+    // the page records this visit (its fixed clock: 10:00 in Paris), which repaints
+    await p.page.waitForFunction(() => window.__fake.db.docs['settings/visite'].at === '2026-11-27T09:00:00.000Z');
+    await p.page.waitForFunction(() => CapData.getState().visit.at === '2026-11-27T09:00:00.000Z');
+    await settle(p);
+    assert.equal(await banner.locator('.banner-title').innerText(), 'Une demande a été refusée');
+    assert.equal(await banner.locator('.banner-action').innerText(), 'statut déjà changé');
+    assert.equal(await banner.locator('.banner-more').count(), 0, 'the older refusal, before the stored visit, is not a souci');
+    assert.doesNotMatch(await banner.innerText(), /trop ancien/);
+    // a later state change (Outlook refetch) repaints: still there
+    await p.page.evaluate(() => window.__mcpRefetch());
+    await settle(p);
+    assert.equal(await banner.locator('.banner-action').innerText(), 'statut déjà changé');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
 });
 
 test('no banner when all is well', async () => {

@@ -7,8 +7,8 @@
  *   5. « Réponses des recruteurs »: the open status proposals, « Confirmer » / « Ignorer » (CapUI.proposals);
  *   6. « Meilleures offres du moment »: the 3 best kept offers, by score; a row opens the offer's sheet.
  * From 900px, two columns: banner, answers and interview on the left; week, figures and offers on the right.
- * The first paint with content records the visit (settings/visite); the soucis count refusals since the visit read
- * before it. Classic script. */
+ * The first paint with content, once the stored visit is known, records this visit (settings/visite); the soucis count
+ * refusals since the visit stored before this page session (CapData's visit_previous). Classic script. */
 (() => {
   'use strict';
   const Screens = (globalThis.Screens = globalThis.Screens || {});
@@ -19,7 +19,7 @@
   const WARN_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.5"/></svg>';
   const wide = globalThis.matchMedia ? matchMedia('(min-width: 900px)') : { matches: false };
   const { isObj, txt, isKept } = CapUI.rowParts;
-  const ui = { bannerOpen: false, since: undefined, proposals: new Map() };
+  const ui = { bannerOpen: false, visited: false, proposals: new Map() };
 
   // ---- the blocks: markup, '' when empty ----
   function bannerHtml(soucis) {
@@ -120,10 +120,10 @@
       <ul class="group-list">${rows}</ul></section>`;
   }
 
-  // ---- the visit: read once (the reference of « refused since the last visit »), then this one is recorded ----
+  // ---- this visit, recorded once the stored one is known (CapData keeps that one as visit_previous) ----
   function recordVisit(state) {
-    if (ui.since !== undefined || !state.visit_loaded || !globalThis.CapData) return;
-    ui.since = state.visit && typeof state.visit.at === 'string' ? state.visit.at : null;
+    if (ui.visited || !state.visit_previous_loaded || !globalThis.CapData) return;
+    ui.visited = true;
     try { Promise.resolve(CapData.saveVisit(new Date().toISOString())).catch(() => {}); } catch { /* the next page load tries again */ }
   }
 
@@ -132,7 +132,7 @@
     recordVisit(state);
     const snap = state.snapshot;
     const apps = (Array.isArray(snap.apps) ? snap.apps : []).filter((a) => isObj(a) && Number.isInteger(a.num));
-    const soucis = globalThis.CapSoucis ? CapSoucis.list(state, ui.since === undefined ? ctx : { ...ctx, since: ui.since }, Date.now()) : [];
+    const soucis = globalThis.CapSoucis ? CapSoucis.list(state, ctx, Date.now()) : [];
     const proposals = CapUI.proposals.open(snap);
     const b = {
       banner: bannerHtml(soucis), week: weekHtml(snap), figures: figuresHtml(snap, apps), interview: interviewHtml(ctx),

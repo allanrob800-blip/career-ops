@@ -6,6 +6,8 @@
  * kit: the fixed fields and the offer's answers to copy by hand (plain text); contact: the recruiter (LinkedIn link only on an exact LinkedIn host),
  * the invitation note and the message to copy, « J'ai contacté »; suivi: status, next follow-up, « J'ai envoyé », « Préparer le dossier »,
  * « J'ai relancé », the follow-up text to copy, the history, and the status and note requests under « Autre changement ».
+ * Two places for the same sheet: a dialog (open, from any tab and on a phone) and, from 900px, the pane next to the
+ * Offres list (mount, show). Only one of them holds a sheet at a time (their ids would repeat). Task 10 rewrites it.
  */
 (() => {
   'use strict';
@@ -411,11 +413,54 @@
       ${CapUI.canDownload() === true ? '' : NO_PDF}</div>`;
   }
 
+  // The pending requests of the open sheet (dialog) and of the sheet shown in the pane, refreshed in place.
   function refreshDetail(state) {
-    if (!detail || !detail.dlg.el.isConnected) { detail = null; return; }
-    const box = detail.dlg.el.querySelector('#detail-pending');
-    const html = pendingHtml(pendingFor(state, detail.num));
-    if (box.innerHTML !== html) box.innerHTML = html;
+    const fill = (el, num) => {
+      const box = el.querySelector('#detail-pending');
+      const html = pendingHtml(pendingFor(state, num));
+      if (box && box.innerHTML !== html) box.innerHTML = html;
+    };
+    if (detail && !detail.dlg.el.isConnected) detail = null;
+    if (detail) fill(detail.dlg.el, detail.num);
+    if (pane && pane.sheet && pane.sheet.el.isConnected) fill(pane.sheet.el, pane.num);
+  }
+
+  // ---- the pane of the split view (Offres from 900px): the same sheet, in a column next to the list ----
+  // Until Task 10 rewrites the sheet. mount(el) gives the pane its element (a new element starts empty); show(num)
+  // fills it with that application's sheet (kept as is when it already shows it, so a field being typed survives).
+  let pane = null; // { el, num, sheet: {el, body} | null }
+  const PANE_EMPTY = '<div class="pane-empty"><p>Choisis une offre dans la liste.</p></div>';
+  function paneEmpty() {
+    if (!pane) return;
+    pane.num = null;
+    pane.sheet = null;
+    pane.el.innerHTML = PANE_EMPTY;
+  }
+  function mount(el) {
+    if (!(el instanceof Element)) return;
+    if (pane && pane.el === el) return;
+    pane = { el, num: null, sheet: null };
+    paneEmpty();
+  }
+  function show(num) {
+    if (!pane || !pane.el.isConnected) return false;
+    if (pane.num === num && pane.sheet && pane.el.contains(pane.sheet.el)) return true;
+    const st = current;
+    const a = st && st.snapshot && (st.snapshot.apps || []).find((x) => x.num === num);
+    if (!a) return false;
+    if (detail) CapUI.closeDialog(); // one sheet at a time: the dialog's ids would repeat the pane's
+    const title = CapUI.companyLabel(a);
+    pane.el.innerHTML = `<div class="fiche-pane" id="app-pane" role="region" aria-labelledby="app-pane-title">
+      <div class="dlg-panel pane-panel"><header class="dlg-head pane-head"><h2 class="dlg-title pane-title" id="app-pane-title"></h2></header>
+      <div class="dlg-body">${detailHtml(a, st.snapshot, st)}</div></div></div>`;
+    const el = pane.el.querySelector('.fiche-pane');
+    el.querySelector('.pane-title').textContent = title;
+    pane.num = num;
+    pane.sheet = { el, body: el.querySelector('.dlg-body') };
+    refreshDetail(st);
+    bindSheet(pane.sheet, a, num, title);
+    pane.el.scrollTop = 0;
+    return true;
   }
 
   // The Espace CV's controls: downloads (only where the host can save files), copy, why, retouche, two-step refusal.
@@ -543,13 +588,19 @@
     const st = current;
     const a = st && st.snapshot && (st.snapshot.apps || []).find((x) => x.num === num);
     if (!a) return;
+    // the pane (split view) and the dialog never hold the same sheet's ids at once
+    if (pane && pane.num != null) paneEmpty();
     const title = CapUI.companyLabel(a);
-    const dlg = CapUI.dialog({ id: 'app-detail', title, html: detailHtml(a, st.snapshot, st), onClose: () => { detail = null; }, onEscape: () => hideView() });
+    let hide = () => false;
+    const dlg = CapUI.dialog({ id: 'app-detail', title, html: detailHtml(a, st.snapshot, st), onClose: () => { detail = null; }, onEscape: () => hide() });
     detail = { num, dlg };
     refreshDetail(st);
-    // « Voir le CV » / « Voir la lettre » swap the sheet's content for a viewer; the detail stays in the DOM (hidden),
-    // so a note being typed survives, and « ← Retour » / Escape restore it with focus on the button that opened it.
-    // The dialog's own focus trap skips [hidden] content, and × still closes the whole sheet.
+    hide = bindSheet(dlg, a, num, title);
+  }
+
+  // Binds the sheet's controls inside `dlg` ({el, body}: the dialog, or the pane of the split view). Returns hideView
+  // (true when a viewer was shown and is now hidden).
+  function bindSheet(dlg, a, num, title) {
     const main = dlg.el.querySelector('.detail-main');
     const panel = dlg.el.querySelector('.dlg-panel');
     const titleEl = dlg.el.querySelector('.dlg-title');
@@ -634,11 +685,32 @@
         catch (err) { showErr('#err-note', (err && err.message) || 'La note n\'a pas pu être enregistrée.'); }
       });
     });
+    return hideView;
   }
 
-  // Offres hands it the state on every render (refresh) and asks it to open an application's sheet (open).
+  // Report summary (the head block's « Résumé du rapport »; Candidatures may share it through CapUI.reportHtml).
+  function reportHtml(r) {
+    const { esc } = CapUI;
+    const list = (arr, cls, icon) => (arr || []).map(CapUI.cleanBullet).filter(Boolean).map((s) => `<li class="${cls}">${icon}<span>${esc(s)}</span></li>`).join('');
+    const href = CapUI.safeHref(r.url);
+    return `<dl class="facts">
+        <div><dt>Note</dt><dd>${r.score != null ? `${esc(CapUI.fmtNum(r.score))}/5` : '—'}</dd></div>
+        <div><dt>Archétype</dt><dd>${esc(r.archetype || '—')}</dd></div>
+        <div><dt>Légitimité</dt><dd>${esc(r.legitimacy || '—')}</dd></div></dl>
+      <h3 class="sub-title">Points forts</h3><ul class="bullets">${list(r.strengths, 'good', CapUI.ICON.check) || '<li class="muted">Non renseignés</li>'}</ul>
+      <h3 class="sub-title">Lacunes</h3><ul class="bullets">${list(r.gaps, 'gap', CapUI.ICON.gap) || '<li class="muted">Non renseignées</li>'}</ul>
+      <p class="muted small">Résumé du rapport n° ${esc(r.num)} ; le rapport complet reste dans career-ops.</p>
+      ${href ? `<p><a class="btn btn-soft" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${CapUI.ICON.link}<span>Voir l'offre</span></a></p>` : ''}`;
+  }
+  CapUI.reportHtml = reportHtml;
+
+  // app.js hands it the state on every paint (refresh) and asks it to open an application's sheet (open, a dialog);
+  // Offres gives it the pane of its split view (mount) and shows a row there (show; shown() is the row shown, or null).
   globalThis.CapFiche = {
     refresh(state) { current = state; refreshDetail(state); },
     open: openDetail,
+    mount,
+    show,
+    shown: () => (pane && pane.sheet && pane.el.isConnected ? pane.num : null),
   };
 })();

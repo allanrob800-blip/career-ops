@@ -276,7 +276,7 @@ h1 { font: 800 34px/1.15 var(--font); letter-spacing: -.02em; overflow-wrap: any
 .group-list.prop-list { margin-top: 0; }
 .group-list.prop-list .prop { padding: 12px 14px; }
 
-/* ---------- until Tasks 9 and 10: the current Offres list and the offer sheet, restyled with the tokens above ---------- */
+/* ---------- until Task 10: the offer sheet, restyled with the tokens above ---------- */
 .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 14px; }
 .facts div { padding: 10px 12px; border-radius: 14px; background: var(--fill); }
 .facts dt { font-size: .78rem; color: var(--muted); }
@@ -301,19 +301,6 @@ h1 { font: 800 34px/1.15 var(--font); letter-spacing: -.02em; overflow-wrap: any
 .prop-excerpt { font-size: .9rem; }
 .req-row.prop-actions { justify-content: flex-start; }
 .prop-actions .btn { white-space: normal; text-align: center; }
-/* ---------- Offres ---------- */
-.offers { display: grid; gap: 10px; }
-.offer { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px 14px; align-items: center; padding: 14px; }
-.offer-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
-@media (min-width: 720px) { .offer { grid-template-columns: auto minmax(0, 1fr) auto; } .offer-actions { grid-column: auto; } }
-.score { display: grid; place-content: center; justify-items: center; width: 64px; height: 64px; border-radius: 18px; background: var(--fill); text-align: center; }
-.score.is-high { background: var(--acc); color: var(--on-acc); }
-.score-num { font: 800 1.4rem/1 var(--font); font-variant-numeric: tabular-nums; }
-.score-max { font-size: .75rem; opacity: .85; }
-.score-none { font-size: .72rem; font-weight: 700; color: var(--muted); line-height: 1.15; padding: 0 4px; }
-.offer-co { font-weight: 800; overflow-wrap: anywhere; }
-.offer-role { overflow-wrap: anywhere; }
-.offer-meta { font-size: .85rem; color: var(--muted); overflow-wrap: anywhere; }
 /* the sheet: collapsible blocks in a fixed order */
 .fiche-block { margin-top: 16px; border-top: 1px solid var(--sep); min-width: 0; }
 .fiche-block:first-child { margin-top: 0; border-top: 0; }
@@ -388,12 +375,6 @@ h1 { font: 800 34px/1.15 var(--font); letter-spacing: -.02em; overflow-wrap: any
 .req textarea { resize: vertical; }
 .req-err { color: var(--alert); font-weight: 600; font-size: .9rem; }
 
-/* ---------- Offres: one list ---------- */
-.offer-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
-.offer-badges:empty { display: none; }
-.offer-badges .cv-mark { margin-left: 0; }
-.offer[data-num] { cursor: pointer; }
-
 /* Kit de copier-coller */
 .kit-alert { margin: 0 0 10px; padding: 10px 12px; border-radius: 12px; font-weight: 700; font-size: .9rem; background: var(--warn-bg); color: var(--warn); overflow-wrap: anywhere; }
 .kit-fixed, .kit-offer, .kit-ann, .kit-std, .kit-salary { display: grid; gap: 8px; min-width: 0; }
@@ -423,31 +404,55 @@ h1 { font: 800 34px/1.15 var(--font); letter-spacing: -.02em; overflow-wrap: any
 .suivi-other > summary { cursor: pointer; font-weight: 700; min-height: 44px; box-sizing: border-box; padding: 12px 0; }
 .contact-source a { display: inline-flex; align-items: center; min-height: 44px; }
 
-/* Offres: « À vérifier » and « Écartées », folded until asked (a button with aria-expanded) */
-.grps { display: grid; gap: 10px; margin-top: 18px; min-width: 0; }
-.grps:first-child { margin-top: 0; }
-.grp { display: grid; gap: 8px; min-width: 0; }
-.grp-toggle { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 50px; padding: 0 16px; border: 0; border-radius: var(--r);  font: 600 1rem/1.3 var(--font); color: var(--text); text-align: left; cursor: pointer; }
-.grp-chev { margin-left: auto; flex: none; width: 18px; height: 18px; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform .2s; }
-.grp-toggle[aria-expanded=true] .grp-chev { transform: rotate(90deg); }
-.grp-list { margin: 0; padding: 0 16px; list-style: none; min-width: 0; }
-.grp-list[hidden], .grp-row[hidden] { display: none; }
-.grp-row { display: flex; align-items: center; gap: 8px 12px; padding: 8px 0; border-top: 1px solid var(--sep); min-width: 0; }
-.grp-row:first-child { border-top: 0; }
-.grp-main { display: grid; flex: 1 1 auto; min-width: 0; }
-.grp-co { justify-self: start; max-width: 100%; font-weight: 800; overflow-wrap: anywhere; }
-a.grp-co { display: inline-flex; align-items: center; min-height: 44px; color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--acc) 45%, transparent); text-underline-offset: 3px; }
-.grp-sub { font-size: .9rem; overflow-wrap: anywhere; }
-.grp-why { font-size: .85rem; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.grp-acts { display: flex; align-items: center; gap: 8px; flex: none; }
-.grp-acts .btn { padding: 0 14px; }
-.grp-done { display: inline-flex; align-items: center; min-height: 44px; padding: 0 4px; font-weight: 600; font-size: .9rem; color: var(--muted); }
-@media (max-width: 519px) { .grp-row { flex-wrap: wrap; } .grp-acts { flex: 1 1 100%; } .grp-acts .btn { flex: 1; } }
-.seen-on { white-space: nowrap; }
 /* the sheet's « Lieu de travail » */
 .lieu-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0 0 10px; overflow-wrap: anywhere; min-width: 0; }
 .lieu-commune { overflow-wrap: anywhere; }
 .lieu-maps { white-space: normal; }
+
+/* ---------- Offres: the paste field, the links being analysed, segments, chips, groups; list and sheet from 900px ---------- */
+.offres-split { display: grid; gap: 22px; grid-template-columns: minmax(0, 1fr); align-items: start; }
+.offres-main, .offres-list { display: grid; gap: 14px; align-content: start; min-width: 0; }
+.offres-pane { display: none; }
+@media (min-width: 900px) {
+  .offres-split { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 24px; }
+  .offres-pane {
+    display: block; position: sticky; top: 16px; min-width: 0; max-height: calc(100vh - 32px); max-height: calc(100dvh - 32px);
+    overflow-y: auto; overscroll-behavior: contain; border-radius: var(--r); background: var(--group);
+  }
+}
+.pane-empty { display: grid; place-items: center; min-height: 240px; padding: 24px; text-align: center; color: var(--muted); }
+.offres-pane .dlg-panel { max-height: none; overflow: visible; border-radius: 0; padding: 20px; background: none; }
+.pane-title { font-size: 24px; }
+.paste { display: grid; gap: 6px; min-width: 0; }
+.paste-box { display: grid; gap: 2px; padding: 10px 10px 4px; border-radius: var(--r); background: var(--group); min-width: 0; }
+.paste-row { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.paste-row input, .paste-text textarea, .texte-form textarea {
+  width: 100%; min-width: 0; border: 0; border-radius: 10px; background: var(--fill); color: var(--text); font: 400 16px/1.4 var(--font);
+}
+.paste-row input { flex: 1; min-height: 44px; padding: 0 12px; }
+.paste-text textarea, .texte-form textarea { display: block; min-height: 120px; padding: 10px 12px; resize: vertical; }
+.paste-row input::placeholder, .paste-text textarea::placeholder, .texte-form textarea::placeholder { color: var(--muted-on-fill); opacity: 1; }
+.paste-row input:focus-visible, .paste-text textarea:focus-visible, .texte-form textarea:focus-visible { outline: 3px solid var(--acc); outline-offset: 1px; }
+.paste-row .btn { flex: none; }
+.paste-more { justify-self: start; min-height: 44px; padding: 0 4px; border: 0; background: none; color: var(--acc-ink); font: 600 14px/1.2 var(--font); cursor: pointer; }
+.paste-text { padding-bottom: 6px; }
+.paste-msg { padding: 0 16px; font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
+.paste-msg:empty { display: none; }
+.paste-msg.is-error { color: var(--alert); font-weight: 600; }
+.texte-form { display: grid; gap: 10px; min-width: 0; }
+.texte-host { overflow-wrap: anywhere; }
+.row[aria-current=true] { background: var(--acc-soft); --muted: var(--muted-on-fill); } /* grey text keeps 4.5:1 on the tint */
+/* a row with its actions (À vérifier, Écartées): side by side, the actions under the text on a phone */
+.group-list > li.row-acts { display: flex; align-items: center; gap: 4px 8px; padding-right: 12px; min-width: 0; }
+li.row-acts > .row { flex: 1 1 auto; }
+.acts { display: flex; align-items: center; gap: 8px; flex: none; min-width: 0; }
+.acts .btn { padding: 0 14px; }
+.acts-done { display: inline-flex; align-items: center; min-height: 44px; font-size: 14px; font-weight: 600; color: var(--muted); }
+@media (max-width: 519px) {
+  .group-list > li.row-acts { flex-wrap: wrap; padding: 0 14px 10px 0; }
+  li.row-acts > .row { flex-basis: 100%; }
+  .acts { flex: 1 1 100%; padding-left: 60px; }
+}
 
 /* ---------- opening: the stage stays hidden until the first data is known (no animation of its own) ---------- */
 @media (prefers-reduced-motion: no-preference) {

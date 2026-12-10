@@ -1,0 +1,82 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { spawnSync, execFileSync } from 'node:child_process';
+import { checkDiff, PROTECTED } from '../depannage-gate.mjs';
+
+const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'depannage-gate.mjs');
+const f = (path, o = {}) => ({ path, status: 'M', added: [], deleted: 1, addedCount: 1, ...o });
+
+test('gate accepts a small fix inside extensions', () => {
+  assert.deepEqual(checkDiff({ files: [f('extensions/agents/tri.mjs'), f('extensions/agents/test/tri.test.mjs', { added: ['assert.ok(1);'] })] }), { ok: true, raisons: [] });
+  assert.ok(Array.isArray(PROTECTED));
+});
+
+test('gate refuses protected files inside extensions', () => {
+  for (const p of ['extensions/dashboard/page/js/wake.js', 'extensions/agents/cap-session.mjs', 'extensions/agents/lib/file-lock.mjs', 'extensions/agents/depannage-gate.mjs', 'extensions/agents/depannage.md']) {
+    assert.deepEqual(checkDiff({ files: [f(p)] }), { ok: false, raisons: [`fichier protégé : ${p}`] }, p);
+  }
+});
+
+test('gate refuses files outside extensions', () => {
+  const r = checkDiff({ files: [f('modes/oferta.md'), f('scan.mjs')] });
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.raisons, ['fichier hors zone : modes/oferta.md', 'fichier hors zone : scan.mjs']);
+});
+
+test('gate refuses deleted or skipped tests', () => {
+  assert.deepEqual(checkDiff({ files: [f('extensions/agents/test/a.test.mjs', { status: 'D', deleted: 10, addedCount: 0 })] }).raisons, ['test supprimé : extensions/agents/test/a.test.mjs']);
+  for (const line of ["test.skip('x', () => {});", "it.todo('x')", "test.only('x', fn)", "test('x', { skip: true }, fn)", "test('x', { todo: 'later' }, fn)"]) {
+    assert.deepEqual(checkDiff({ files: [f('extensions/agents/test/a.test.mjs', { added: [line] })] }).raisons, ['test désactivé : extensions/agents/test/a.test.mjs'], line);
+  }
+  assert.equal(checkDiff({ files: [f('extensions/agents/a.mjs', { added: ['x.skip(1)'] })] }).ok, true);
+});
+
+test('gate refuses diffs over 400 lines', () => {
+  assert.equal(checkDiff({ files: [f('extensions/a.mjs', { addedCount: 300, deleted: 100 })] }).ok, true);
+  assert.deepEqual(checkDiff({ files: [f('extensions/a.mjs', { addedCount: 300, deleted: 101 })] }).raisons, ['diff trop long : 401 lignes']);
+});
+
+function git(dir, ...a) { return execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8' }).trim(); }
+function withRepo(fn) {
+  const d = mkdtempSync(join(tmpdir(), 'gate-'));
+  try {
+    git(d, 'init', '-q');
+    git(d, 'config', 'user.email', 'a@example.test'); git(d, 'config', 'user.name', 'A'); git(d, 'config', 'commit.gpgsign', 'false');
+    mkdirSync(join(d, 'extensions', 'x', 'test'), { recursive: true });
+    writeFileSync(join(d, 'extensions', 'x', 'a.mjs'), 'one\n');
+    writeFileSync(join(d, 'extensions', 'x', 'test', 'a.test.mjs'), 'ok\n');
+    writeFileSync(join(d, 'scan.mjs'), 'a\n');
+    git(d, 'add', '-A'); git(d, 'commit', '-qm', 'base');
+    return fn(d);
+  } finally { rmSync(d, { recursive: true, force: true }); }
+}
+const gate = (d, base, head, extra = []) => {
+  const r = spawnSync(process.execPath, [CLI, '--base', base, '--head', head, '--repo', d, '--no-remote-check', ...extra], { encoding: 'utf8' });
+  return { code: r.status, out: r.stdout ? JSON.parse(r.stdout) : null, err: r.stderr };
+};
+
+test('gate CLI reads a real git range', () => withRepo((d) => {
+  const base = git(d, 'rev-parse', 'HEAD');
+  writeFileSync(join(d, 'extensions', 'x', 'a.mjs'), 'two\n');
+  git(d, 'commit', '-qam', 'fix');
+  const ok = gate(d, base, 'HEAD');
+  assert.equal(ok.code, 0);
+  assert.deepEqual(ok.out, { ok: true, raisons: [] });
+  writeFileSync(join(d, 'scan.mjs'), 'b\n');
+  writeFileSync(join(d, 'extensions', 'x', 'test', 'a.test.mjs'), "ok\ntest.skip('y', () => {});\n");
+  git(d, 'commit', '-qam', 'bad');
+  const bad = gate(d, base, 'HEAD');
+  assert.equal(bad.code, 3);
+  assert.deepEqual(bad.out.raisons, ['test désactivé : extensions/x/test/a.test.mjs', 'fichier hors zone : scan.mjs']);
+  git(d, 'rm', '-q', 'extensions/x/test/a.test.mjs'); git(d, 'commit', '-qm', 'rm');
+  assert.ok(gate(d, base, 'HEAD').out.raisons.includes('test supprimé : extensions/x/test/a.test.mjs'));
+  assert.equal(gate(d, base, 'nope').code, 1);
+  assert.equal(gate(d, base, 'HEAD', ['--zzz']).code, 1);
+  // remote check: no origin → error exit 1 when not skipped
+  const r = spawnSync(process.execPath, [CLI, '--base', base, '--head', 'HEAD', '--repo', d], { encoding: 'utf8' });
+  assert.equal(r.status, 1);
+}));

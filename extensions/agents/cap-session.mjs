@@ -3,9 +3,10 @@
 //   node extensions/agents/cap-session.mjs lock --who routine|session [--now ISO]  → exit 0 {"ok":true,"who","since"} | exit 3 {"ok":false,"held_by","since"}
 //   node extensions/agents/cap-session.mjs unlock --who routine|session            → exit 0 (no-op when the other holds it)
 //   node extensions/agents/cap-session.mjs status [--now ISO]                      → {"held_by","since","expired"}
-//   node extensions/agents/cap-session.mjs quota-take [--now ISO]                  → exit 0 {"ok":true,"used","max"} | exit 3 {"ok":false,"used","max"}
-//   node extensions/agents/cap-session.mjs quota-status [--now ISO]                → {"used","max","day"}
-// data/cap-lock.json = {schema:1, held_by, since}; data/cap-session.json = {schema:1, day:'AAAA-MM-JJ', long_jobs:n}.
+//   node extensions/agents/cap-session.mjs quota-take [--kind longs|depannage] [--now ISO]   → exit 0 {"ok":true,"used","max"} | exit 3 {"ok":false,"used","max"}
+//   node extensions/agents/cap-session.mjs quota-status [--kind longs|depannage] [--now ISO] → {"used","max","day"}
+// data/cap-lock.json = {schema:1, held_by, since}; data/cap-session.json = {schema:1, day:'AAAA-MM-JJ', long_jobs:n, depannages?:n}.
+// Quotas per Paris day: longs 6 (default kind), depannage 3. A file without `depannages` counts 0.
 // The lock expires 120 min after `since`. The quota is 6 per Europe/Paris day. A damaged file is refused (exit 1), never overwritten.
 import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -17,6 +18,11 @@ import { parisDay } from './select-for-prep.mjs';
 const SCHEMA = 1;
 export const LOCK_MINUTES = 120;
 export const QUOTA_MAX = 6;
+export const DEPANNAGE_MAX = 3;
+const KINDS = {
+  longs: { field: 'long_jobs', max: QUOTA_MAX },
+  depannage: { field: 'depannages', max: DEPANNAGE_MAX },
+};
 const WHO = ['routine', 'session'];
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const validTime = (s) => typeof s === 'string' && !Number.isNaN(Date.parse(s));
@@ -49,7 +55,8 @@ function readJson(file, valid) {
 }
 
 const validLock = (d) => isObj(d) && d.schema === SCHEMA && (d.held_by === null || WHO.includes(d.held_by)) && (d.held_by === null || validTime(d.since));
-const validQuota = (d) => isObj(d) && d.schema === SCHEMA && /^\d{4}-\d{2}-\d{2}$/.test(d.day) && Number.isInteger(d.long_jobs) && d.long_jobs >= 0;
+const validQuota = (d) => isObj(d) && d.schema === SCHEMA && /^\d{4}-\d{2}-\d{2}$/.test(d.day) && Number.isInteger(d.long_jobs) && d.long_jobs >= 0
+  && (d.depannages === undefined || (Number.isInteger(d.depannages) && d.depannages >= 0));
 
 /** Current lock state at `now` (a Date): { held_by, since, expired }. An expired lock still reports its holder. */
 export function lockStatus(root, now) {
@@ -72,29 +79,36 @@ export function releaseLock(root, who) {
   writeAtomic(lockPath(root), { schema: SCHEMA, held_by: null, since: null });
 }
 
-/** { day, used } for the Paris day of `now`; a stored count from another day reads as 0. */
-export function quotaStatus(root, now) {
+/** { day, used } for the Paris day of `now` and a kind (longs|depannage); a stored count from another day, or a missing field, reads as 0. */
+export function quotaStatus(root, now, kind = 'longs') {
   const day = parisDay(now);
   const doc = readJson(quotaPath(root), validQuota);
-  return { day, used: doc && doc.day === day ? doc.long_jobs : 0 };
+  return { day, used: doc && doc.day === day ? (doc[KINDS[kind].field] ?? 0) : 0 };
 }
 
-export function takeQuota(root, now) {
-  const { day, used } = quotaStatus(root, now);
-  if (used >= QUOTA_MAX) return { ok: false, used, max: QUOTA_MAX };
-  writeAtomic(quotaPath(root), { schema: SCHEMA, day, long_jobs: used + 1 });
-  return { ok: true, used: used + 1, max: QUOTA_MAX };
+export function takeQuota(root, now, kind = 'longs') {
+  const { field, max } = KINDS[kind];
+  const day = parisDay(now);
+  const doc = readJson(quotaPath(root), validQuota);
+  const same = doc && doc.day === day ? doc : { long_jobs: 0 };
+  const used = same[field] ?? 0;
+  if (used >= max) return { ok: false, used, max };
+  const next = { schema: SCHEMA, day, long_jobs: same.long_jobs, ...(same.depannages !== undefined ? { depannages: same.depannages } : {}), [field]: used + 1 };
+  writeAtomic(quotaPath(root), next);
+  return { ok: true, used: used + 1, max };
 }
 
-const USAGE = 'Usage: node extensions/agents/cap-session.mjs lock|unlock --who routine|session [--now ISO] | status [--now ISO] | quota-take [--now ISO] | quota-status [--now ISO]';
+const USAGE = 'Usage: node extensions/agents/cap-session.mjs lock|unlock --who routine|session [--now ISO] | status [--now ISO] | quota-take [--kind longs|depannage] [--now ISO] | quota-status [--kind longs|depannage] [--now ISO]';
 
 if (isMainModule(import.meta.url)) {
   const [cmd, ...rest] = process.argv.slice(2);
   let who = null;
+  let kind = 'longs';
   let now = new Date();
   let ok = ['lock', 'unlock', 'status', 'quota-take', 'quota-status'].includes(cmd);
   for (let i = 0; i < rest.length && ok; i++) {
     if (rest[i] === '--who' && WHO.includes(rest[i + 1])) who = rest[++i];
+    else if (rest[i] === '--kind' && cmd.startsWith('quota') && Object.hasOwn(KINDS, rest[i + 1])) kind = rest[++i];
     else if (rest[i] === '--now' && validTime(rest[i + 1])) now = new Date(rest[++i]);
     else ok = false;
   }
@@ -113,8 +127,8 @@ if (isMainModule(import.meta.url)) {
     if (cmd === 'lock') { const r = takeLock(root, who, now); out(r, r.ok ? 0 : 3); }
     else if (cmd === 'unlock') { releaseLock(root, who); out({ ok: true }); }
     else if (cmd === 'status') out(lockStatus(root, now));
-    else if (cmd === 'quota-take') { const r = takeQuota(root, now); out(r, r.ok ? 0 : 3); }
-    else { const q = quotaStatus(root, now); out({ used: q.used, max: QUOTA_MAX, day: q.day }); }
+    else if (cmd === 'quota-take') { const r = takeQuota(root, now, kind); out(r, r.ok ? 0 : 3); }
+    else { const q = quotaStatus(root, now, kind); out({ used: q.used, max: KINDS[kind].max, day: q.day }); }
   } catch (e) {
     console.error(`cannot use ${file}: ${e.message} (file left untouched)`);
     process.exit(1);

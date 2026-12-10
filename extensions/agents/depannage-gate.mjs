@@ -14,15 +14,20 @@
 //    skipped+todo at head, or a run that times out (120 s) or does not report a summary → refused. Both runs happen in
 //    temporary detached worktrees of the exact commits (--base and --head, never the --repo working tree), with the
 //    repo's node_modules symlinked in, a minimal environment (PATH HOME TZ LANG NODE_PATH only) and the TAP report read
-//    from a file (last summary counters only). The head run must have no failure (a red head is never merged); base
-//    failures are allowed. A changed non-test file under a test/ directory (shared helper) re-runs every *.test.mjs of
+//    from a file (last summary counters only). The head run of those files must have no failure; base failures are
+//    allowed. A changed non-test file under a test/ directory (shared helper) re-runs every *.test.mjs of
 //    that directory. A timeout kills only the direct child process, not any grandchildren it started.
-// --revert-of <sha> (« Annuler » an auto-merged fix): <sha> must match ^[0-9a-f]{7,64}$ (else exit 1), resolve to a commit
-// that is an ancestor of --base, and `git revert --no-commit --no-edit <sha>` in a temporary detached worktree at --base
-// must succeed and give exactly the tree of --head. Otherwise the reason "annulation non exacte" is added (exit 3) and
-// every usual check applies. An exact revert skips only the checks a revert trips by nature: deleted test, disabled
-// test, fewer test calls (static), fewer tests / more skipped+todo than base (dynamic; base is then not run). Zone,
-// protected files, size, the remote check and the head run (no failure, runnable) still apply.
+// Both modes: --base must be an ancestor of --head, else "tête non issue de la base".
+// --revert-of <sha> (« Annuler » an auto-merged fix): <sha> must be a full sha, ^[0-9a-f]{40}$ or ^[0-9a-f]{64}$ (else
+// exit 1); it must resolve to a commit on the first-parent chain of --base committed in the last 8 days
+// (`rev-list --first-parent --since=8.days <base>`: the page offers « Annuler » for 7 days), and
+// `git revert --no-commit --no-edit <sha>` in a temporary detached worktree at --base must succeed and give exactly the
+// tree of --head. Otherwise the reason "annulation non exacte" is added (exit 3) and every usual check applies. An exact
+// revert skips only the checks a revert trips by nature: deleted test, disabled test, fewer test calls (static), fewer
+// tests / more skipped+todo than base (dynamic; base is then not run). Zone, protected files, size, the remote check and
+// the head run still apply.
+// The gate's head run is NOT the full suites: it runs only the modified *.test.mjs files and the test/ directories of
+// changed helpers. The full suites are run by the procedure (depannage.md), and a merge needs both.
 // The caller must `git fetch origin` before the remote check, and merge only the head that was checked.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, existsSync, symlinkSync, readFileSync } from 'node:fs';
@@ -103,7 +108,8 @@ export function checkDiff({ files, revert = false }) {
 
 const USAGE = 'Usage: node extensions/agents/depannage-gate.mjs --base <sha> --head <sha> [--repo <dir>] [--no-remote-check] [--no-run-tests] [--revert-of <sha>]';
 const REF = /^[0-9A-Za-z][0-9A-Za-z._\/-]*$/;
-const SHA = /^[0-9a-f]{7,64}$/;
+const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const RECENT = '--since=8.days';
 
 function parseArgs(argv) {
   const o = { base: null, head: null, repo: process.cwd(), remote: true, runTests: true, revertOf: null };
@@ -120,6 +126,11 @@ function parseArgs(argv) {
 }
 
 const git = (repo, args) => execFileSync('git', ['-C', repo, '-c', 'core.quotepath=false', ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+
+/** `merge-base --is-ancestor a b`: true / false; any other git failure (bad ref) throws. */
+function isAncestor(repo, a, b) {
+  try { git(repo, ['merge-base', '--is-ancestor', a, b]); return true; } catch (e) { if (e.status === 1) return false; throw e; }
+}
 
 /** Builds the `files` list for base..head with git (argument arrays, no shell). Renames count as delete + add. */
 export function readRange(repo, base, head) {
@@ -226,27 +237,25 @@ export function dynamicCheck(repo, base, head, files, { revert = false } = {}) {
   return raisons;
 }
 
-/** true when <sha> is a commit in base's history and `git revert <sha>` applied at base gives exactly head's tree.
- *  sha must already match SHA (never an option). The revert runs in a temporary detached worktree, always removed. */
+/** true when <sha> is a commit of the last 8 days on base's first-parent chain and `git revert <sha>` applied at base
+ *  gives exactly head's tree. sha must match SHA (a full sha, never an option). The revert runs in a temporary detached
+ *  worktree, always removed. */
 export function revertIsExact(repo, base, head, sha) {
   if (!SHA.test(sha)) return false;
   let commit;
   try {
     commit = git(repo, ['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]).trim();
-    git(repo, ['merge-base', '--is-ancestor', commit, base]);
   } catch { return false; }
+  const baseRev = git(repo, ['rev-parse', '--verify', `${base}^{commit}`]).trim();
+  if (!git(repo, ['rev-list', '--first-parent', RECENT, baseRev, '--']).split('\n').includes(commit)) return false;
   const headTree = git(repo, ['rev-parse', '--verify', `${head}^{tree}`]).trim();
-  const baseSha = git(repo, ['rev-parse', '--verify', `${base}^{commit}`]).trim();
   const tmp = mkdtempSync(join(tmpdir(), 'depannage-gate-'));
   const dir = join(tmp, 'revert');
   let added = false;
   try {
-    git(repo, ['worktree', 'add', '--detach', dir, baseSha]);
+    git(repo, ['worktree', 'add', '--detach', dir, baseRev]);
     added = true;
-    try {
-      git(dir, ['revert', '--no-commit', '--no-edit', commit]);
-      git(dir, ['add', '-A']);
-    } catch { return false; }
+    try { git(dir, ['revert', '--no-commit', '--no-edit', commit]); } catch { return false; }
     return git(dir, ['write-tree']).trim() === headTree;
   } finally {
     if (added) { try { git(repo, ['worktree', 'remove', '--force', dir]); } catch { /* removed with tmp below */ } }
@@ -260,9 +269,11 @@ if (isMainModule(import.meta.url)) {
   if (!o) { console.error(USAGE); process.exit(1); }
   try {
     const files = readRange(o.repo, o.base, o.head);
+    const onBase = isAncestor(o.repo, o.base, o.head);
     const revert = o.revertOf !== null && revertIsExact(o.repo, o.base, o.head, o.revertOf);
     const result = checkDiff({ files, revert });
     if (o.revertOf !== null && !revert) { result.raisons.unshift('annulation non exacte'); result.ok = false; }
+    if (!onBase) { result.raisons.unshift('tête non issue de la base'); result.ok = false; }
     if (o.runTests) {
       for (const r of dynamicCheck(o.repo, o.base, o.head, files, { revert })) if (!result.raisons.includes(r)) result.raisons.push(r);
       result.ok = result.raisons.length === 0;

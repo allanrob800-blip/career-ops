@@ -230,7 +230,7 @@ test('gate --revert-of: the exact revert of a fix that added a test to an existi
   });
   const plain = dyn(d, fix, revert).out.raisons;
   assert.ok(plain.includes('test supprimé : extensions/x/test/a.test.mjs') && plain.includes('tests en moins : extensions/x/test/a.test.mjs (2 → 1)'), 'refused without --revert-of');
-  const r = revertGate(d, fix, revert, fix.slice(0, 12));
+  const r = revertGate(d, fix, revert, fix);
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(r.out, { ok: true, raisons: [] });
   assert.equal(git(d, 'worktree', 'list').split('\n').length, 1, 'temporary worktrees removed');
@@ -258,7 +258,7 @@ test('gate --revert-of: a sha that is not an ancestor of base is refused', () =>
   const { fix, revert } = fixThenRevert(d, () => {
     writeFileSync(join(d, 'extensions', 'x', 'test', 'b.test.mjs'), `${T_IMPORT}test('b', () => {});\n`);
   });
-  for (const sha of [revert, 'deadbeefdeadbeef']) {
+  for (const sha of [revert, 'deadbeef'.repeat(5)]) {
     const r = revertGate(d, fix, revert, sha);
     assert.equal(r.code, 3, sha);
     assert.ok(r.out.raisons.includes('annulation non exacte'), sha);
@@ -282,9 +282,9 @@ test('gate --revert-of: an exact revert that touches a protected file is still r
   assert.deepEqual(r.out.raisons, [`fichier protégé : ${p}`]);
 }));
 
-test('gate --revert-of: a value that is not a short or full hex sha exits 1', () => withRepo((d) => {
+test('gate --revert-of: a value that is not a full hex sha exits 1', () => withRepo((d) => {
   const base = git(d, 'rev-parse', 'HEAD');
-  for (const v of ['--foo', 'HEAD', 'ABCDEF1', 'abc12', '-n', '']) {
+  for (const v of ['--foo', 'HEAD', 'ABCDEF1', 'abc12', '-n', '', base.slice(0, 7), base.slice(0, 12), base.toUpperCase(), `${base}0`, 'a'.repeat(63)]) {
     const r = gate(d, base, 'HEAD', ['--revert-of', v]);
     assert.equal(r.code, 1, v);
     assert.equal(r.out, null, v);
@@ -310,4 +310,54 @@ test('gate --revert-of: an exact revert whose head suites fail is refused', () =
   assert.equal(r.code, 3);
   assert.deepEqual(r.out.raisons, ['tests non exécutables : extensions/x/test/c.test.mjs']);
   assert.equal(git(d, 'worktree', 'list').split('\n').length, 1, 'temporary worktrees removed');
+}));
+
+test('gate --revert-of: an old commit (more than 8 days) is refused', () => withRepo((d) => {
+  writeFileSync(join(d, 'extensions', 'x', 'test', 'b.test.mjs'), `${T_IMPORT}test('b', () => {});\n`);
+  git(d, 'add', '-A');
+  const old = new Date(Date.now() - 20 * 86400000).toISOString();
+  execFileSync('git', ['-C', d, 'commit', '-qm', 'old fix'], { env: { ...process.env, GIT_COMMITTER_DATE: old, GIT_AUTHOR_DATE: old } });
+  const fix = git(d, 'rev-parse', 'HEAD');
+  writeFileSync(join(d, 'extensions', 'x', 'later.mjs'), 'later\n');
+  git(d, 'add', '-A'); git(d, 'commit', '-qm', 'later');
+  const base = git(d, 'rev-parse', 'HEAD');
+  git(d, 'revert', '--no-edit', fix);
+  const r = revertGate(d, base, 'HEAD', fix);
+  assert.equal(r.code, 3);
+  assert.ok(r.out.raisons.includes('annulation non exacte'), JSON.stringify(r.out));
+}));
+
+test('gate --revert-of: a commit of a side branch merged in (not first-parent) is refused', () => withRepo((d) => {
+  const root = git(d, 'rev-parse', 'HEAD');
+  git(d, 'checkout', '-q', '-b', 'side');
+  writeFileSync(join(d, 'extensions', 'x', 'test', 'b.test.mjs'), `${T_IMPORT}test('b', () => {});\n`);
+  git(d, 'add', '-A'); git(d, 'commit', '-qm', 'side fix');
+  const fix = git(d, 'rev-parse', 'HEAD');
+  git(d, 'checkout', '-q', '-b', 'trunk', root);
+  writeFileSync(join(d, 'extensions', 'x', 'm.mjs'), 'm\n');
+  git(d, 'add', '-A'); git(d, 'commit', '-qm', 'main work');
+  git(d, 'merge', '-q', '--no-ff', '--no-edit', 'side');
+  const base = git(d, 'rev-parse', 'HEAD');
+  git(d, 'revert', '--no-edit', fix);
+  const r = revertGate(d, base, 'HEAD', fix);
+  assert.equal(r.code, 3);
+  assert.ok(r.out.raisons.includes('annulation non exacte'), JSON.stringify(r.out));
+}));
+
+test('gate refuses a head that is not built on base, in both modes', () => withRepo((d) => {
+  const root = git(d, 'rev-parse', 'HEAD');
+  writeFileSync(join(d, 'extensions', 'x', 'a.mjs'), 'two\n');
+  git(d, 'commit', '-qam', 'main moved');
+  const base = git(d, 'rev-parse', 'HEAD');
+  git(d, 'checkout', '-q', '-b', 'other', root);
+  writeFileSync(join(d, 'extensions', 'x', 'b.mjs'), 'b\n');
+  git(d, 'add', '-A'); git(d, 'commit', '-qm', 'other');
+  const head = git(d, 'rev-parse', 'HEAD');
+  const plain = gate(d, base, head);
+  assert.equal(plain.code, 3);
+  assert.ok(plain.out.raisons.includes('tête non issue de la base'), JSON.stringify(plain.out));
+  const rev = revertGate(d, base, head, base);
+  assert.equal(rev.code, 3);
+  assert.ok(rev.out.raisons.includes('tête non issue de la base'), JSON.stringify(rev.out));
+  assert.equal(gate(d, root, head).code, 0, 'a head on top of base still passes');
 }));

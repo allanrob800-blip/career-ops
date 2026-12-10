@@ -163,7 +163,9 @@ test('depannage.md has its sections', () => {
   const ann = section(text, '## Annuler une correction');
   for (const s of ['git revert', '^c-[a-z0-9-]{8,32}$', 'corrections.mjs set', '--etat annulee', '--etat bloquee']) assert.ok(ann.includes(s), `Annuler missing: ${s}`);
   // the gate checks an exact revert: a revert deletes the fix's test, which the usual checks refuse
-  for (const s of ['--revert-of <sha>', 'annulation non exacte']) assert.ok(ann.includes(s), `Annuler missing: ${s}`);
+  for (const s of ['--revert-of <sha>', 'annulation non exacte', '^[0-9a-f]{40}$', 'premiers parents']) assert.ok(ann.includes(s), `Annuler missing: ${s}`);
+  assert.ok(!ann.includes('{7,64}$`'), 'the undo needs a full sha');
+  assert.ok(section(text, '## Garde-fous de mise en service').includes('sauf annulation exacte (`--revert-of`)'), 'Garde-fous names the exact-revert exception');
   const fin = section(text, '## Fin');
   for (const s of ['corrections.mjs add --file', 'PushNotification', 'Réparé :', 'Réparation bloquée :', 'jamais `add`']) assert.ok(fin.includes(s), `Fin missing: ${s}`);
   const gar = section(text, '## Garde-fous de mise en service');

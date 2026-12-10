@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Mechanical gate for an automatic merge of a "dépannage" code fix. Reads a git range, never merges; it only creates and removes temporary git worktrees (and prunes).
-//   node extensions/agents/depannage-gate.mjs --base <sha> --head <sha> [--repo <dir>] [--no-remote-check]
+//   node extensions/agents/depannage-gate.mjs --base <sha> --head <sha> [--repo <dir>] [--no-remote-check] [--revert-of <sha>]
 //   → exit 0 {"ok":true,"raisons":[]} | exit 3 {"ok":false,"raisons":[...]} | exit 1 usage or git error
 // Allowed zone: extensions/** minus PROTECTED (case-insensitive; any path containing "lock" is protected too, and so is
 // every Markdown file under extensions/: the READMEs, procedures, specs and plans the session and the routine follow).
@@ -17,6 +17,12 @@
 //    from a file (last summary counters only). The head run must have no failure (a red head is never merged); base
 //    failures are allowed. A changed non-test file under a test/ directory (shared helper) re-runs every *.test.mjs of
 //    that directory. A timeout kills only the direct child process, not any grandchildren it started.
+// --revert-of <sha> (« Annuler » an auto-merged fix): <sha> must match ^[0-9a-f]{7,64}$ (else exit 1), resolve to a commit
+// that is an ancestor of --base, and `git revert --no-commit --no-edit <sha>` in a temporary detached worktree at --base
+// must succeed and give exactly the tree of --head. Otherwise the reason "annulation non exacte" is added (exit 3) and
+// every usual check applies. An exact revert skips only the checks a revert trips by nature: deleted test, disabled
+// test, fewer test calls (static), fewer tests / more skipped+todo than base (dynamic; base is then not run). Zone,
+// protected files, size, the remote check and the head run (no failure, runnable) still apply.
 // The caller must `git fetch origin` before the remote check, and merge only the head that was checked.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, existsSync, symlinkSync, readFileSync } from 'node:fs';
@@ -73,8 +79,9 @@ export function isProtected(path) {
   });
 }
 
-/** files: [{path, status, added: string[], removed?: string[], deleted, addedCount}] → {ok, raisons}. Pure, no git. */
-export function checkDiff({ files }) {
+/** files: [{path, status, added: string[], removed?: string[], deleted, addedCount}] → {ok, raisons}. Pure, no git.
+ *  revert: true (an exact revert, checked by revertIsExact) skips the deleted / disabled / fewer-calls test checks. */
+export function checkDiff({ files, revert = false }) {
   const raisons = [];
   let total = 0;
   for (const file of files) {
@@ -82,7 +89,7 @@ export function checkDiff({ files }) {
     total += (file.addedCount || 0) + (file.deleted || 0);
     if (!path.startsWith(ZONE)) { raisons.push(`fichier hors zone : ${path}`); continue; }
     if (isProtected(path)) { raisons.push(`fichier protégé : ${path}`); continue; }
-    if (!path.endsWith('.test.mjs')) continue;
+    if (revert || !path.endsWith('.test.mjs')) continue;
     if (file.status === 'D') raisons.push(`test supprimé : ${path}`);
     else {
       const added = file.added || [];
@@ -94,17 +101,19 @@ export function checkDiff({ files }) {
   return { ok: raisons.length === 0, raisons };
 }
 
-const USAGE = 'Usage: node extensions/agents/depannage-gate.mjs --base <sha> --head <sha> [--repo <dir>] [--no-remote-check] [--no-run-tests]';
+const USAGE = 'Usage: node extensions/agents/depannage-gate.mjs --base <sha> --head <sha> [--repo <dir>] [--no-remote-check] [--no-run-tests] [--revert-of <sha>]';
 const REF = /^[0-9A-Za-z][0-9A-Za-z._\/-]*$/;
+const SHA = /^[0-9a-f]{7,64}$/;
 
 function parseArgs(argv) {
-  const o = { base: null, head: null, repo: process.cwd(), remote: true, runTests: true };
+  const o = { base: null, head: null, repo: process.cwd(), remote: true, runTests: true, revertOf: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--no-remote-check') o.remote = false;
     else if (a === '--no-run-tests') o.runTests = false;
     else if ((a === '--base' || a === '--head') && REF.test(argv[i + 1] ?? '')) o[a.slice(2)] = argv[++i];
     else if (a === '--repo' && argv[i + 1]) o.repo = argv[++i];
+    else if (a === '--revert-of' && SHA.test(argv[i + 1] ?? '')) o.revertOf = argv[++i];
     else return null;
   }
   return o.base && o.head ? o : null;
@@ -169,8 +178,9 @@ function runTestFile(cwd, file, reportDir) {
 
 const testDirOf = (path) => { const i = path.split('/').indexOf('test'); return i < 0 ? null : path.split('/').slice(0, i + 1).join('/'); };
 
-/** Dynamic guard: raisons for the changed tests, comparing a run at base with a run at head, each in a temporary detached worktree. */
-export function dynamicCheck(repo, base, head, files) {
+/** Dynamic guard: raisons for the changed tests, comparing a run at base with a run at head, each in a temporary detached worktree.
+ *  revert: true (an exact revert) runs head only: it must be runnable and green, with no comparison to base. */
+export function dynamicCheck(repo, base, head, files, { revert = false } = {}) {
   const inZone = (f) => f.path.startsWith(ZONE) && !isProtected(f.path);
   const targets = new Set(files.filter((f) => f.status === 'M' && f.path.endsWith('.test.mjs') && inZone(f)).map((f) => f.path));
   const dirs = new Set(files.filter((f) => !f.path.endsWith('.test.mjs') && inZone(f)).map((f) => testDirOf(f.path)).filter(Boolean));
@@ -187,7 +197,7 @@ export function dynamicCheck(repo, base, head, files) {
     return dir;
   };
   try {
-    const baseDir = worktree('base', base);
+    const baseDir = revert ? null : worktree('base', base);
     const headDir = worktree('head', head);
     for (const d of dirs) {
       for (const p of git(repo, ['ls-tree', '-r', '--name-only', head, '--', `${d}/`]).split('\n')) {
@@ -195,7 +205,13 @@ export function dynamicCheck(repo, base, head, files) {
       }
     }
     for (const path of [...targets].sort()) {
-      if (!existsSync(join(baseDir, path)) || !existsSync(join(headDir, path))) continue;
+      if (!existsSync(join(headDir, path))) continue;
+      if (revert) {
+        const h = runTestFile(headDir, path, tmp);
+        if (!h || h.fail > 0 || h.cancelled > 0) raisons.push(`tests non exécutables : ${path}`);
+        continue;
+      }
+      if (!existsSync(join(baseDir, path))) continue;
       const b = runTestFile(baseDir, path, tmp);
       const h = runTestFile(headDir, path, tmp);
       if (!b || !h || h.fail > 0 || h.cancelled > 0) { raisons.push(`tests non exécutables : ${path}`); continue; }
@@ -210,14 +226,45 @@ export function dynamicCheck(repo, base, head, files) {
   return raisons;
 }
 
+/** true when <sha> is a commit in base's history and `git revert <sha>` applied at base gives exactly head's tree.
+ *  sha must already match SHA (never an option). The revert runs in a temporary detached worktree, always removed. */
+export function revertIsExact(repo, base, head, sha) {
+  if (!SHA.test(sha)) return false;
+  let commit;
+  try {
+    commit = git(repo, ['rev-parse', '--verify', '--quiet', `${sha}^{commit}`]).trim();
+    git(repo, ['merge-base', '--is-ancestor', commit, base]);
+  } catch { return false; }
+  const headTree = git(repo, ['rev-parse', '--verify', `${head}^{tree}`]).trim();
+  const baseSha = git(repo, ['rev-parse', '--verify', `${base}^{commit}`]).trim();
+  const tmp = mkdtempSync(join(tmpdir(), 'depannage-gate-'));
+  const dir = join(tmp, 'revert');
+  let added = false;
+  try {
+    git(repo, ['worktree', 'add', '--detach', dir, baseSha]);
+    added = true;
+    try {
+      git(dir, ['revert', '--no-commit', '--no-edit', commit]);
+      git(dir, ['add', '-A']);
+    } catch { return false; }
+    return git(dir, ['write-tree']).trim() === headTree;
+  } finally {
+    if (added) { try { git(repo, ['worktree', 'remove', '--force', dir]); } catch { /* removed with tmp below */ } }
+    rmSync(tmp, { recursive: true, force: true });
+    try { git(repo, ['worktree', 'prune']); } catch { /* ignore */ }
+  }
+}
+
 if (isMainModule(import.meta.url)) {
   const o = parseArgs(process.argv.slice(2));
   if (!o) { console.error(USAGE); process.exit(1); }
   try {
     const files = readRange(o.repo, o.base, o.head);
-    const result = checkDiff({ files });
+    const revert = o.revertOf !== null && revertIsExact(o.repo, o.base, o.head, o.revertOf);
+    const result = checkDiff({ files, revert });
+    if (o.revertOf !== null && !revert) { result.raisons.unshift('annulation non exacte'); result.ok = false; }
     if (o.runTests) {
-      for (const r of dynamicCheck(o.repo, o.base, o.head, files)) if (!result.raisons.includes(r)) result.raisons.push(r);
+      for (const r of dynamicCheck(o.repo, o.base, o.head, files, { revert })) if (!result.raisons.includes(r)) result.raisons.push(r);
       result.ok = result.raisons.length === 0;
     }
     if (o.remote) {

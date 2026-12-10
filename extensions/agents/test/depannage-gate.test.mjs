@@ -196,3 +196,118 @@ test('gate CLI reads a real git range', () => withRepo((d) => {
   const r = spawnSync(process.execPath, [CLI, '--base', base, '--head', 'HEAD', '--repo', d], { encoding: 'utf8' });
   assert.equal(r.status, 1);
 }));
+
+// ---- --revert-of: the exact revert of an auto-merged fix (« Annuler ») ----
+const revertGate = (d, base, head, sha) => gate(d, base, head, ['--run-tests', '--revert-of', sha]);
+/** Commits a fix in the fixture repo, then its `git revert` on top. Returns {fix, revert} (full shas). */
+function fixThenRevert(d, writeFix) {
+  writeFix();
+  git(d, 'add', '-A'); git(d, 'commit', '-qm', 'fix');
+  const fix = git(d, 'rev-parse', 'HEAD');
+  git(d, 'revert', '--no-edit', fix);
+  return { fix, revert: git(d, 'rev-parse', 'HEAD') };
+}
+
+test('gate --revert-of: the exact revert of a fix that added a test file passes', () => withRepo((d) => {
+  const { fix, revert } = fixThenRevert(d, () => {
+    writeFileSync(join(d, 'extensions', 'x', 'a.mjs'), 'two\n');
+    writeFileSync(join(d, 'extensions', 'x', 'test', 'b.test.mjs'), `${T_IMPORT}test('b', () => {});\n`);
+  });
+  assert.ok(dyn(d, fix, revert).out.raisons.includes('test supprimé : extensions/x/test/b.test.mjs'), 'refused without --revert-of');
+  const r = revertGate(d, fix, revert, fix);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.out, { ok: true, raisons: [] });
+  assert.equal(git(d, 'worktree', 'list').split('\n').length, 1, 'temporary worktrees removed');
+}));
+
+test('gate --revert-of: the exact revert of a fix that added a test to an existing file passes', () => withRepo((d) => {
+  const t = join(d, 'extensions', 'x', 'test', 'a.test.mjs');
+  writeFileSync(t, `${T_IMPORT}test('a', () => {});\n`);
+  git(d, 'commit', '-qam', 'one test');
+  const { fix, revert } = fixThenRevert(d, () => {
+    writeFileSync(join(d, 'extensions', 'x', 'a.mjs'), 'two\n');
+    writeFileSync(t, `${T_IMPORT}test('a', () => {});\ntest('b', () => {});\n`);
+  });
+  const plain = dyn(d, fix, revert).out.raisons;
+  assert.ok(plain.includes('test supprimé : extensions/x/test/a.test.mjs') && plain.includes('tests en moins : extensions/x/test/a.test.mjs (2 → 1)'), 'refused without --revert-of');
+  const r = revertGate(d, fix, revert, fix.slice(0, 12));
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(r.out, { ok: true, raisons: [] });
+  assert.equal(git(d, 'worktree', 'list').split('\n').length, 1, 'temporary worktrees removed');
+}));
+
+test('gate --revert-of: a revert plus one extra change is refused', () => withRepo((d) => {
+  const { fix, revert } = fixThenRevert(d, () => {
+    writeFileSync(join(d, 'extensions', 'x', 'test', 'b.test.mjs'), `${T_IMPORT}test('b', () => {});\n`);
+  });
+  writeFileSync(join(d, 'extensions', 'x', 'c.mjs'), 'extra\n');
+  git(d, 'add', '-A'); git(d, 'commit', '-q', '--amend', '--no-edit');
+  const head = git(d, 'rev-parse', 'HEAD');
+  assert.notEqual(head, revert);
+  const r = revertGate(d, fix, head, fix);
+  assert.equal(r.code, 3);
+  assert.ok(r.out.raisons.includes('annulation non exacte'), JSON.stringify(r.out));
+  assert.ok(r.out.raisons.includes('test supprimé : extensions/x/test/b.test.mjs'), 'the usual checks apply again');
+  // the revert of another ancestor commit is not this revert either
+  const root = git(d, 'rev-list', '--max-parents=0', 'HEAD');
+  assert.ok(revertGate(d, fix, revert, root).out.raisons.includes('annulation non exacte'));
+  assert.equal(git(d, 'worktree', 'list').split('\n').length, 1, 'temporary worktrees removed');
+}));
+
+test('gate --revert-of: a sha that is not an ancestor of base is refused', () => withRepo((d) => {
+  const { fix, revert } = fixThenRevert(d, () => {
+    writeFileSync(join(d, 'extensions', 'x', 'test', 'b.test.mjs'), `${T_IMPORT}test('b', () => {});\n`);
+  });
+  for (const sha of [revert, 'deadbeefdeadbeef']) {
+    const r = revertGate(d, fix, revert, sha);
+    assert.equal(r.code, 3, sha);
+    assert.ok(r.out.raisons.includes('annulation non exacte'), sha);
+  }
+  // a fix on a side branch, then its revert on main: the sha is not in base's history
+  git(d, 'checkout', '-q', '-b', 'side', fix);
+  writeFileSync(join(d, 'extensions', 'x', 'side.mjs'), 'side\n');
+  git(d, 'add', '-A'); git(d, 'commit', '-qm', 'side');
+  const side = git(d, 'rev-parse', 'HEAD');
+  assert.ok(revertGate(d, fix, revert, side).out.raisons.includes('annulation non exacte'));
+}));
+
+test('gate --revert-of: an exact revert that touches a protected file is still refused', () => withRepo((d) => {
+  const p = 'extensions/dashboard/page/js/wake.js';
+  const { fix, revert } = fixThenRevert(d, () => {
+    mkdirSync(join(d, 'extensions', 'dashboard', 'page', 'js'), { recursive: true });
+    writeFileSync(join(d, p), 'wake\n');
+  });
+  const r = revertGate(d, fix, revert, fix);
+  assert.equal(r.code, 3);
+  assert.deepEqual(r.out.raisons, [`fichier protégé : ${p}`]);
+}));
+
+test('gate --revert-of: a value that is not a short or full hex sha exits 1', () => withRepo((d) => {
+  const base = git(d, 'rev-parse', 'HEAD');
+  for (const v of ['--foo', 'HEAD', 'ABCDEF1', 'abc12', '-n', '']) {
+    const r = gate(d, base, 'HEAD', ['--revert-of', v]);
+    assert.equal(r.code, 1, v);
+    assert.equal(r.out, null, v);
+  }
+  assert.equal(gate(d, base, 'HEAD', ['--revert-of']).code, 1, 'missing value');
+}));
+
+test('gate --revert-of: an exact revert whose head suites fail is refused', () => withRepo((d) => {
+  const dir = join(d, 'extensions', 'x', 'test');
+  writeFileSync(join(dir, 'a.test.mjs'), `${T_IMPORT}test('a', () => {});\n`);
+  writeFileSync(join(dir, 'helper.mjs'), 'export const v = 1;\n');
+  git(d, 'add', '-A'); git(d, 'commit', '-qm', 'helper');
+  writeFileSync(join(dir, 'helper.mjs'), 'export const v = 2;\n');
+  writeFileSync(join(dir, 'b.test.mjs'), `${T_IMPORT}import { v } from './helper.mjs';\ntest('b', () => { if (v !== 2) throw new Error('v'); });\n`);
+  git(d, 'add', '-A'); git(d, 'commit', '-qm', 'fix');
+  const fix = git(d, 'rev-parse', 'HEAD');
+  // a later commit on main relies on the fix
+  writeFileSync(join(dir, 'c.test.mjs'), `${T_IMPORT}import { v } from './helper.mjs';\ntest('c', () => { if (v !== 2) throw new Error('v'); });\n`);
+  git(d, 'add', '-A'); git(d, 'commit', '-qm', 'later');
+  const base = git(d, 'rev-parse', 'HEAD');
+  git(d, 'revert', '--no-edit', fix);
+  const r = revertGate(d, base, 'HEAD', fix);
+  assert.equal(r.code, 3);
+  assert.deepEqual(r.out.raisons, ['tests non exécutables : extensions/x/test/c.test.mjs']);
+  assert.equal(git(d, 'worktree', 'list').split('\n').length, 1, 'temporary worktrees removed');
+}));

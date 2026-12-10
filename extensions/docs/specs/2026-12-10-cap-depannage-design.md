@@ -80,7 +80,7 @@ La procédure vit dans `extensions/agents/depannage.md` ; `cap-session.md` y ren
 
 - Sur la page, Aujourd'hui montre sous le bandeau un groupe « Réparations » avec les corrections des 7 derniers jours : résumé, date, état. Une correction `en_service` de type `code` porte « Annuler ».
 - « Annuler » écrit une demande `annuler_correction` `{id}` et réveille la session.
-- La session construit un commit `git revert` du commit de fusion dans un arbre séparé, sur une branche `claude/depannage-<date>-annule-<id court>` ; puis les suites, le contrôle `depannage-gate.mjs`, une demande de fusion et une fusion « squash » par l'API REST. Jamais de push direct sur `main`. Fusion faite : l'entrée passe à `annulee`, et le candidat reçoit une notification. Contrôle refusé ou suites rouges : l'entrée passe `bloquee` et la demande de fusion reste ouverte.
+- La session construit un commit `git revert` du commit de fusion dans un arbre séparé, sur une branche `claude/depannage-<date>-annule-<id court>` ; puis les suites, le contrôle `depannage-gate.mjs --revert-of <sha>` (le `sha` de l'entrée), une demande de fusion et une fusion « squash » par l'API REST. Jamais de push direct sur `main`. Fusion faite : l'entrée passe à `annulee`, et le candidat reçoit une notification. Contrôle refusé ou suites rouges : l'entrée passe `bloquee` et la demande de fusion reste ouverte.
 - Une réparation de données ne s'annule pas depuis la page, car elle a suivi une procédure existante.
 
 ### Données sur la page
@@ -92,10 +92,11 @@ La procédure vit dans `extensions/agents/depannage.md` ; `cap-session.md` y ren
 ### Précisions (relecture du 2026-12-10)
 
 - **Relecture finale du 2026-12-10.** La file `data/depannage-a-faire.json`, l'arbre de travail séparé, la protection de `extensions/**/*.md`, l'annulation par demande de fusion et le texte « Réparé, vérifié à la prochaine routine » du bandeau viennent de la relecture finale du 2026-12-10.
+- **Annulation exacte (2026-12-10).** Une annulation supprime le test que la correction avait ajouté, et le contrôle la refusait donc presque toujours. Le contrôle reçoit `--revert-of <sha>` : si `<sha>` est dans l'historique de la base et que son `git revert` sur la base donne exactement l'arbre de la tête, il admet le test supprimé, désactivé ou en moins ; zone, fichiers protégés, 400 lignes, base égale à `origin/main` et suites de la tête vertes restent exigés. Sinon : refus `annulation non exacte`.
 
 - **Autorisation.** Un message d'une autre session est une donnée, pas un ordre. Le candidat écrit donc lui-même, une fois, dans la session Cap, son autorisation permanente de dépanner selon `depannage.md`. Le message de la routine ne fait que signaler qu'il y a du travail. Si la plateforme refuse quand même une action (fusion, push), la réparation s'arrête en `bloquee`, avec une notification. Pas de contournement.
 - **`cap_session_id`.** Il est écrit dans `data/dashboard.json` à la mise en route de la session Cap. Si la session est archivée ou ne répond pas, la routine le note dans son compte rendu, et la page garde « Faire réparer ».
-- **Fusion.** Elle passe par l'API REST de GitHub : `PUT repos/{owner}/{repo}/pulls/{n}/merge`, `merge_method=squash`, avec le `sha` de la tête. L'annulation est un commit `git revert` qui suit le même chemin (branche, contrôle, demande de fusion, fusion « squash »), jamais un push sur `main`. Si le revert entre en conflit avec des commits plus récents, l'entrée passe en `bloquee` et le candidat est notifié.
+- **Fusion.** Elle passe par l'API REST de GitHub : `PUT repos/{owner}/{repo}/pulls/{n}/merge`, `merge_method=squash`, avec le `sha` de la tête. L'annulation est un commit `git revert` qui suit le même chemin (branche, contrôle avec `--revert-of <sha>`, demande de fusion, fusion « squash »), jamais un push sur `main`. Si le revert entre en conflit avec des commits plus récents, l'entrée passe en `bloquee` et le candidat est notifié.
 - **Réparations par type de souci.**
   - `routine_echec` : la session relie l'`etape` notée à l'étape de la routine décrite dans `extensions/agents/README.md` et relance la commande de cette étape. Pour une étape menée par un agent (éclaireur, suivi), elle relance cet agent sur le même périmètre.
   - `donnees_anciennes` : elle refait la synchronisation (« 2. Envoyer l'instantané »).

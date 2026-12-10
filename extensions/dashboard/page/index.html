@@ -4,45 +4,45 @@
 <meta charset="utf-8">
 <title>Cap</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800&amp;display=swap">
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
 <div id="stage">
 <nav id="nav" aria-label="Navigation principale">
   <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">Cap</span></div>
-  <button type="button" id="nav-search" class="nav-search" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg><span>Rechercher</span><kbd class="kbd" data-shortcut>Ctrl K</kbd></button>
   <ul class="nav-list">
-    <li><a class="nav-item" href="#accueil" data-route="accueil">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7.5" height="9" rx="2"/><rect x="13.5" y="3" width="7.5" height="5.5" rx="2"/><rect x="3" y="15" width="7.5" height="6" rx="2"/><rect x="13.5" y="11.5" width="7.5" height="9.5" rx="2"/></svg><span>Accueil</span></a></li>
+    <li><a class="nav-item" href="#aujourdhui" data-route="aujourdhui">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 10.5 12 4l8.5 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-4.5v-6h-5v6H5A1.5 1.5 0 0 1 3.5 19z"/></svg><span>Aujourd'hui</span></a></li>
     <li><a class="nav-item" href="#offres" data-route="offres">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>Offres</span></a></li>
-    <li hidden><a class="nav-item" href="#suivi" data-route="suivi">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18l5-6 4 3 7-9"/><path d="M15 6h5v5"/></svg><span>Suivi</span></a></li>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><span>Offres</span></a></li>
+    <li><a class="nav-item" href="#candidatures" data-route="candidatures">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>Candidatures</span></a></li>
+    <li><a class="nav-item" href="#documents" data-route="documents">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/></svg><span>Documents</span></a></li>
   </ul>
 </nav>
 
 <main id="main">
-  <button type="button" id="search-btn" class="icon-btn search-fab" aria-label="Rechercher" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K">
-    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg></button>
-  <section id="matin" class="matin" aria-labelledby="h-matin" hidden></section>
-  <section id="screen-accueil" data-screen="accueil" aria-labelledby="h-accueil" hidden><h1 id="h-accueil">Accueil</h1><div class="screen-body"></div></section>
-  <section id="screen-offres" data-screen="offres" aria-labelledby="h-offres" hidden><h1 id="h-offres">Offres</h1><div class="screen-body"></div></section>
-  <section id="screen-suivi" data-screen="suivi" aria-labelledby="h-suivi" hidden><h1 id="h-suivi">Suivi</h1><div class="screen-body"></div></section>
+  <section id="screen-aujourdhui" data-screen="aujourdhui" aria-labelledby="h-aujourdhui" hidden><header class="screen-head"><h1 id="h-aujourdhui">Aujourd'hui</h1></header><div class="screen-body"></div></section>
+  <section id="screen-offres" data-screen="offres" aria-labelledby="h-offres" hidden><header class="screen-head"><h1 id="h-offres">Offres</h1></header><div class="screen-body"></div></section>
+  <section id="screen-candidatures" data-screen="candidatures" aria-labelledby="h-candidatures" hidden><header class="screen-head"><h1 id="h-candidatures">Candidatures</h1></header><div class="screen-body"></div></section>
+  <section id="screen-documents" data-screen="documents" aria-labelledby="h-documents" hidden><header class="screen-head"><h1 id="h-documents">Documents</h1></header><div class="screen-body"></div></section>
 </main>
 </div>
 
-<!-- Later tasks add their scripts here, in order: data.js, match.js, ui/screens, outlook, palette, then app.js last. -->
+<!-- Script order: data.js, match.js, ui.js, the screens (fiche.js after offres.js), outlook.js, then app.js last. -->
 <script src="js/data.js"></script>
 <script src="js/match.js"></script>
 <script src="js/ui.js"></script>
-<script src="js/screens/accueil.js"></script>
+<script src="js/screens/aujourdhui.js"></script>
 <script src="js/screens/offres.js"></script>
 <script src="js/screens/fiche.js"></script>
+<script src="js/screens/candidatures.js"></script>
+<script src="js/screens/documents.js"></script>
 <script src="js/outlook.js"></script>
-<script src="js/screens/suivi.js"></script>
-<script src="js/screens/matin.js"></script>
-<script src="js/palette.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

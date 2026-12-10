@@ -499,12 +499,95 @@
       .sort((a, b) => a.t - b.t);
   }
 
-  // cross-screen requests: { openApp: 3 } for Offres (opens the sheet), { offerQuery: 'Acme' } for Offres, { offerChip:
-  // 'decider' } for Offres (that chip), { offerGroup: 'verifier' } for Offres (that group, unfolded),
-  // { suiviFilter: 'envoyees' | 'reponses' | 'refus' } for Suivi (Refus: that filter; the others: every card)
+  // ---- the native rows: company tile, row, group, pill, segmented control, chips. Each returns markup; every text
+  // goes through esc(), every link through the rules below. Screens delegate clicks on the data-* attributes. ----
+
+  // Tile colours: white initials on each keep at least 4.5:1.
+  const LOGO_COLORS = ['#1F6F8B', '#5E35B1', '#0B6E4F', '#C2185B', '#3949AB', '#00796B', '#455A64', '#B23C00', '#6D4C41', '#2D2D33'];
+  const LOGO_SKIP = new Set(['de', 'du', 'des', 'la', 'le', 'les', 'l', 'd', 'et', 'en', 'the', 'of', 'and']);
+  // FNV-1a over the folded name: the same company gets the same colour on every load, whatever its case or spacing.
+  function hash32(s) {
+    let h = 0x811c9dc5;
+    for (const ch of s) { h ^= ch.codePointAt(0); h = Math.imul(h, 0x01000193) >>> 0; }
+    return h;
+  }
+  // logo(name) -> { initials, bg }. initials: two characters, upper case (« Acme Corp » → AC, « Société Générale » → SG,
+  // « HelloWork » → HW, « Delta » → DE), « ? » when the name has no letter or digit; bg: one of LOGO_COLORS.
+  function logo(name) {
+    const key = fold(name).replace(/\s+/g, ' ').trim();
+    const words = (String(name ?? '').match(/[\p{L}\p{N}]+/gu) || []);
+    const kept = words.filter((w) => !LOGO_SKIP.has(fold(w)));
+    const w = kept.length >= 2 ? kept : words;
+    let initials = '?';
+    if (w.length >= 2) initials = [...w[0]][0] + [...w[1]][0];
+    else if (w.length === 1) {
+      const c = [...w[0]];
+      const camel = c.findIndex((x, i) => i > 0 && /\p{Lu}/u.test(x) && /\p{Ll}/u.test(c[i - 1]));
+      initials = c[0] + (camel > 0 ? c[camel] : c[1] || '');
+    }
+    return { initials: initials.toUpperCase(), bg: LOGO_COLORS[hash32(key) % LOGO_COLORS.length] };
+  }
+
+  // pillHtml(text, tone) -> '<span class="pill pill-{tone}">text</span>'. tone: 'good' (a 4/5 score, good news),
+  // 'warn' (waits for an action), 'acc' (the accent), 'neutral' (the rest; also any unknown tone).
+  const PILL_TONES = new Set(['good', 'warn', 'neutral', 'acc']);
+  const pillHtml = (text, tone) => `<span class="pill pill-${PILL_TONES.has(tone) ? tone : 'neutral'}">${esc(text)}</span>`;
+
+  // Extra attributes a row may carry: id, title, role, aria-* and data-* only (no event handler, no href, no style).
+  const ATTR_NAME = /^(?:id|title|role|aria-[a-z]+|data-[a-z0-9-]+)$/;
+  const attrsHtml = (attrs) => Object.entries(attrs && typeof attrs === 'object' ? attrs : {})
+    .filter(([k, v]) => ATTR_NAME.test(k) && v != null && v !== false)
+    .map(([k, v]) => ` ${k}="${esc(v)}"`).join('');
+  const ROW_CHEV = '<svg class="row-chev" viewBox="0 0 8 14" aria-hidden="true"><path d="M1 1l6 6-6 6"/></svg>';
+  // rowHtml({ logo, title, sub, pill, href, attrs }) -> '<li>…</li>', one row of a group (groupHtml).
+  //   logo:  a company name (string, its tile through logo()) or { initials, bg: '#rrggbb' }; absent: no tile.
+  //   title: the first line, plain text; sub: the grey second line, plain text, optional. Both cut with an ellipsis.
+  //   pill:  markup from pillHtml(), shown at the right; absent: a chevron instead.
+  //   href:  '#route' (same page) or an https:// link (new tab) → the row is an <a>; anything else is dropped.
+  //          Without href the row is a <button type="button">: give it attrs such as { 'data-open': num }.
+  //   attrs: extra attributes of the <a> / <button> (id, title, role, aria-*, data-*), values escaped.
+  function rowHtml({ logo: l, title, sub, pill, href, attrs } = {}) {
+    let tile = '';
+    if (typeof l === 'string') l = logo(l);
+    if (l && typeof l === 'object') {
+      const bg = typeof l.bg === 'string' && /^#[0-9a-f]{6}$/i.test(l.bg) ? l.bg : logo(l.initials).bg;
+      tile = `<span class="logo" style="--logo:${bg}" aria-hidden="true">${esc([...String(l.initials ?? '')].slice(0, 2).join(''))}</span>`;
+    }
+    const text = `<span class="row-text"><span class="row-title">${esc(title)}</span>${sub ? `<span class="row-sub">${esc(sub)}</span>` : ''}</span>`;
+    const inner = `${tile}${text}${pill || ROW_CHEV}`;
+    const local = typeof href === 'string' && /^#[A-Za-z0-9_-]*$/.test(href) ? href : null;
+    const ext = local ? null : safeHref(href);
+    if (local) return `<li><a class="row" href="${esc(local)}"${attrsHtml(attrs)}>${inner}</a></li>`;
+    if (ext) return `<li><a class="row" href="${esc(ext)}" target="_blank" rel="noopener noreferrer"${attrsHtml(attrs)}>${inner}</a></li>`;
+    return `<li><button type="button" class="row"${attrsHtml(attrs)}>${inner}</button></li>`;
+  }
+  // groupHtml(title, rowsHtml) -> a white rounded group of rows under its grey title (plain text, optional);
+  // '' when rowsHtml is empty: an empty group is never shown.
+  function groupHtml(title, rowsHtml) {
+    if (!rowsHtml) return '';
+    return `<section class="group">${title ? `<h2 class="group-title">${esc(title)}</h2>` : ''}<ul class="group-list">${rowsHtml}</ul></section>`;
+  }
+  // segHtml(name, items: [{ id, label, count? }], current, label?) -> a segmented control: one <button> per item with
+  // data-seg="{name}" data-id="{id}" and aria-pressed (true for current); count shown after the label when given;
+  // label is the group's aria-label.
+  function segHtml(name, items, current, label) {
+    const b = (it) => `<button type="button" data-seg="${esc(name)}" data-id="${esc(it.id)}" aria-pressed="${it.id === current}">${esc(it.label)}${it.count != null ? ` <span class="seg-n">${esc(fmtNum(it.count))}</span>` : ''}</button>`;
+    return `<div class="seg" role="group"${label ? ` aria-label="${esc(label)}"` : ''}>${(items || []).map(b).join('')}</div>`;
+  }
+  // chipsHtml(name, items: [{ id, label, count? }], current, label?) -> a row of chips, same shape as segHtml: one
+  // <button class="fchip"> per item with data-chips="{name}" data-id="{id}" and aria-pressed; scrolls sideways.
+  function chipsHtml(name, items, current, label) {
+    const b = (it) => `<button type="button" class="fchip" data-chips="${esc(name)}" data-id="${esc(it.id)}" aria-pressed="${it.id === current}">${esc(it.label)}${it.count != null ? `<span class="fchip-n">${esc(fmtNum(it.count))}</span>` : ''}</button>`;
+    return `<div class="chips scroll" role="group"${label ? ` aria-label="${esc(label)}"` : ''}>${(items || []).map(b).join('')}</div>`;
+  }
+
+  // cross-screen requests: { openApp: 3 } (app.js opens that application's sheet over the current tab, once the
+  // snapshot holds it), { offerQuery: 'Acme' } for Offres, { offerChip: 'decider' } for Offres (that chip),
+  // { offerGroup: 'verifier' } for Offres (that group, unfolded)
   const intent = {};
 
   globalThis.CapUI = {
+    logo, rowHtml, groupHtml, pillHtml, segHtml, chipsHtml,
     esc, safeHref, blobHref, hostOf, fold, companyLabel, toast, dialog, closeDialog, trapTab, gate, rebuild, reduced, emptyBlock, incompleteNote, INCOMPLETE,
     STATUSES, statusLabel, statusChip, tone, SENT, CLOSED, SUIVI_STATUSES, inSuivi, proposals, upcomingEvents,
     today, parisHour, isoDay, addDays, daysBetween, fmtDay, fmtLong, fmtStamp, fmtNum, plural,

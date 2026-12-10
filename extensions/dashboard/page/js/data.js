@@ -476,6 +476,26 @@
     }));
   }
 
+  // « Faire réparer » (a known souci) and « Annuler » (a code correction): the same checks as apply-requests, one pending
+  // request per target, a repeat within 60 s reuses it.
+  const SOUCIS = ['routine_echec', 'routine_absente', 'donnees_anciennes'];
+  function requestDepanner(souci) {
+    if (typeof souci !== 'string' || !SOUCIS.includes(souci)) return Promise.reject(new Error('Souci inconnu'));
+    return getDb().then((d) => serial(`wake:depanner:${souci}`, async () => {
+      const dup = recentPending((b) => b.type === 'depanner' && b.souci === souci);
+      if (dup) return { id: dup.id };
+      return writeRequest(d, { type: 'depanner', souci, created_at: stamp(), state: 'pending' });
+    }));
+  }
+  function requestAnnulerCorrection(id) {
+    if (typeof id !== 'string' || !/^c-[a-z0-9-]{8,32}$/.test(id)) return Promise.reject(new Error('Réparation inconnue'));
+    return getDb().then((d) => serial(`wake:annuler_correction:${id}`, async () => {
+      const dup = recentPending((b) => b.type === 'annuler_correction' && b.id === id);
+      if (dup) return { id: dup.id };
+      return writeRequest(d, { type: 'annuler_correction', id, created_at: stamp(), state: 'pending' });
+    }));
+  }
+
   // Records a visit: settings/visite = {at} (Aujourd'hui, once per page session). A write before the stored visit is
   // known fixes visit_previous to what is known then (null).
   function saveVisit(at) {
@@ -551,6 +571,6 @@
   }
 
   globalThis.CapData = { start, stop, getState: currentState, requestStatus, requestNote, requestWhy, requestRetouche,
-    requestAnalyse, requestKit, requestValidate, requestUnvalidate, requestContacted, requestPrepare, requestRelance, requestRemettre, requestEcarter, requestRemettreUrl,
+    requestAnalyse, requestKit, requestDepanner, requestAnnulerCorrection, requestValidate, requestUnvalidate, requestContacted, requestPrepare, requestRelance, requestRemettre, requestEcarter, requestRemettreUrl,
     pendingValidation, pendingOf, expectedStatus, savePrefs, saveVisit, markHandled, handledIds, encodeSeg, STATUSES };
 })();

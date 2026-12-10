@@ -102,8 +102,9 @@ test('soucis orders by gravite and words titles exactly', async () => {
     ]);
     assert.equal(out.all[3].action, 'statut déjà changé');
     assert.equal(out.all[4].action, 'Outlook n\'est pas accessible depuis cet appareil.');
+    assert.deepEqual(out.all.map((s) => s.repair), ['routine_absente', 'donnees_anciennes', null, null, null]);
     for (const s of out.all) assert.ok(typeof s.action === 'string' && s.action.length > 0, s.titre);
-    assert.deepEqual(out.morning, [{ gravite: 2, titre: 'La routine de ce matin a eu un souci', action: 'limite de débit' }]);
+    assert.deepEqual(out.morning, [{ gravite: 2, titre: 'La routine de ce matin a eu un souci', action: 'limite de débit', repair: 'routine_echec' }]);
     assert.deepEqual(out.early, []);
     assert.deepEqual(out.onTime, ['La routine n\'a pas tourné ce matin']);
     assert.deepEqual(out.old.map((s) => [s.titre, s.action]), [['Une demande a été refusée', 'statut déjà changé'], ['Une demande a été refusée', 'trop ancien']]);
@@ -368,6 +369,168 @@ test('calendar waiting for approval: « Autoriser Outlook » in the interview bl
     assert.equal(await box.locator('button', { hasText: 'Autoriser Outlook' }).count(), 0);
     await settle(p);
     assert.equal(await p.page.locator('#today-banner').count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+// ---- « Faire réparer » and « Réparations » ----
+const CORRECTIONS = [
+  { id: 'c-20261126-aaaa', at: '2026-11-26T08:00:00.000Z', souci: 'routine_echec', cause: 'limite de débit', type: 'code', etat: 'en_service', pr: 41, sha: 'abc1234', resume: 'Pause entre deux appels', rechute: false, pr_url: 'https://github.com/exemple/depot/pull/41' },
+  { id: 'c-20261125-bbbb', at: '2026-11-25T08:00:00.000Z', souci: 'donnees_anciennes', cause: 'export', type: 'donnees', etat: 'en_service', pr: null, sha: null, resume: 'Export relancé', rechute: false, pr_url: null },
+  { id: 'c-20261124-cccc', at: '2026-11-24T08:00:00.000Z', souci: 'routine_absente', cause: 'x', type: 'code', etat: 'a_valider', pr: 40, sha: null, resume: 'Horaire corrigé', rechute: false, pr_url: 'javascript:alert(1)' },
+  { id: 'c-20261123-dddd', at: '2026-11-23T08:00:00.000Z', souci: 'routine_echec', cause: 'x', type: 'code', etat: 'annulee', pr: 39, sha: null, resume: 'Ancien essai', rechute: false, pr_url: null },
+  { id: 'c-20261122-eeee', at: '2026-11-22T08:00:00.000Z', souci: 'routine_echec', cause: 'x', type: 'exterieur', etat: 'bloquee', pr: null, sha: null, resume: '<b>Service tiers</b>', rechute: false, pr_url: null },
+];
+const withCorrections = (docs, items) => { meta(docs).corrections = items; return docs; };
+
+test('repair button only for repairable soucis', async () => {
+  // a failure this morning: its souci is the headline, with the button, 44 px
+  const p = await open({ docs: todayDocs({ echecs: [{ etape: 'Indeed', cause: 'limite de débit' }] }) });
+  try {
+    const btn = p.page.locator('#today-banner #repair-btn');
+    await btn.waitFor();
+    assert.equal(await btn.innerText(), 'Faire réparer');
+    assert.ok((await btn.boundingBox()).height >= 44);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  // only Outlook is wrong: a banner, no button
+  const q = await open({ mcp: { mode: 'error', code: 'needs_reauth' } });
+  try {
+    await q.page.locator('#today-banner').waitFor();
+    assert.equal(await q.page.locator('#today-banner .banner-title').innerText(), 'Outlook n\'est pas connecté');
+    assert.equal(await q.page.locator('#repair-btn').count(), 0);
+    assert.deepEqual(q.errors, []);
+  } finally { await q.close(); }
+});
+
+test('repair writes depanner and wakes once', async () => {
+  const p = await open({ docs: todayDocs({ echecs: [{ etape: 'Indeed', cause: 'limite de débit' }] }) });
+  try {
+    await p.page.locator('#repair-btn').click();
+    await p.page.locator('#repair-line').waitFor();
+    await p.page.waitForFunction(() => document.getElementById('repair-line')?.textContent === 'Envoyée à Claude');
+    const rs = await reqs(p);
+    assert.equal(rs.length, 1);
+    assert.deepEqual({ type: rs[0].type, souci: rs[0].souci, state: rs[0].state }, { type: 'depanner', souci: 'routine_echec', state: 'pending' });
+    assert.deepEqual(await p.page.evaluate(() => window.__sent), [`Cap : nouvelle demande ${rs[0].id}`]);
+    // a repaint keeps the line, and no second button
+    await p.page.evaluate(() => window.__mcpRefetch());
+    await settle(p);
+    assert.equal(await p.page.locator('#repair-btn').count(), 0);
+    assert.equal(await p.page.locator('#repair-line').innerText(), 'Envoyée à Claude');
+    assert.equal((await reqs(p)).length, 1);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('reparations group lists corrections with states', async () => {
+  const p = await open({ docs: withCorrections(todayDocs(), CORRECTIONS) });
+  try {
+    const g = p.page.locator('#reparations');
+    await g.waitFor();
+    assert.equal((await blocks(p))[0], 'reparations', 'no banner here: the group comes first');
+    assert.equal(await g.locator('.group-title').innerText(), 'Réparations');
+    const rows = await g.locator('.repair-row').evaluateAll((l) => l.map((r) => [r.querySelector('.repair-t').textContent, r.querySelector('.repair-s').textContent]));
+    assert.deepEqual(rows.map((r) => r[1].split(' · ')[1]), ['Réparé', 'Réparé', 'À valider', 'Annulée', 'Bloquée']);
+    assert.equal(rows[0][0], 'Pause entre deux appels');
+    assert.match(rows[0][1], /^\d{1,2} .+ · Réparé$/);
+    assert.equal(rows[4][0], '<b>Service tiers</b>', 'hostile text is text');
+    assert.equal(await g.locator('b').count(), 0);
+    // the PR link only for a safe address
+    const links = await g.locator('a').evaluateAll((l) => l.map((a) => [a.textContent, a.getAttribute('href'), a.target, a.rel]));
+    assert.deepEqual(links, [['Voir la correction', 'https://github.com/exemple/depot/pull/41', '_blank', 'noopener']]);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('annuler only on code en_service', async () => {
+  const p = await open({ docs: withCorrections(todayDocs(), CORRECTIONS) });
+  try {
+    await p.page.locator('#reparations').waitFor();
+    const btns = await p.page.locator('#reparations [data-annuler]').evaluateAll((l) => l.map((b) => [b.textContent, b.dataset.annuler]));
+    assert.deepEqual(btns, [['Annuler', 'c-20261126-aaaa']]);
+    assert.ok((await p.page.locator('#reparations [data-annuler]').boundingBox()).height >= 44);
+    await p.page.locator('#reparations [data-annuler]').click();
+    await p.page.waitForFunction(() => /Envoyée à Claude/.test(document.getElementById('annuler-line-c-20261126-aaaa')?.textContent || ''));
+    const rs = await reqs(p);
+    assert.equal(rs.length, 1);
+    assert.deepEqual({ type: rs[0].type, state: rs[0].state }, { type: 'annuler_correction', state: 'pending' });
+    const doc = await p.page.evaluate(() => Object.values(window.__fake.db.docs).find((d) => d.type === 'annuler_correction'));
+    assert.equal(doc.id, 'c-20261126-aaaa');
+    assert.equal((await p.page.evaluate(() => window.__sent)).length, 1);
+    assert.equal(await p.page.locator('#reparations [data-annuler]').count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('no reparations group without corrections', async () => {
+  for (const items of [undefined, [], [{ id: 'c-20261126-zzzz', etat: 'inconnu', resume: 'x' }, null, 'x']]) {
+    const docs = todayDocs();
+    if (items !== undefined) meta(docs).corrections = items;
+    const p = await open({ docs });
+    try {
+      await p.page.locator('#next-interview').waitFor();
+      await settle(p);
+      assert.equal(await p.page.locator('#reparations').count(), 0);
+      assert.deepEqual(p.errors, []);
+    } finally { await p.close(); }
+  }
+});
+
+// ---- F5: a souci already repaired since the routine noted it ----
+const REPAIRED = 'Réparé, vérifié à la prochaine routine';
+const fix = (extra = {}) => ({ id: 'c-20261127-ffff', at: '2026-11-27T07:30:00.000Z', souci: 'routine_echec', cause: 'limite de débit', type: 'code', etat: 'en_service', pr: 42, sha: 'abc1234', resume: 'Pause entre deux appels', rechute: false, pr_url: null, ...extra });
+
+test('soucis: a souci repaired after the routine run reads « Réparé, vérifié à la prochaine routine », with nothing to ask', async () => {
+  const p = await openPage(browser, { url: server.url, now: NOW, manualStart: true, fake: { db: { docs: {} } } });
+  try {
+    const out = await p.page.evaluate((fixes) => {
+      const now = Date.parse('2026-11-27T10:00:00+01:00');
+      const routine = { at: '2026-11-27T06:12:00.000Z', echecs: [{ etape: 'Indeed', cause: 'limite de débit' }], heure: '07:00' };
+      const first = (corrections) => CapSoucis.list({ snapshot: { generated_at: '2026-11-27T09:00:00.000Z', routine, corrections } }, {}, now)[0];
+      return Object.fromEntries(Object.entries(fixes).map(([k, c]) => [k, first(c)]));
+    }, {
+      repaired: [fix()],
+      before: [fix({ at: '2026-11-27T06:00:00.000Z' })], // repaired before this run noted the failure: the failure is new
+      waiting: [fix({ etat: 'a_valider' })],
+      other: [fix({ souci: 'donnees_anciennes' })],
+      none: undefined,
+      hostile: [null, 'x', { souci: 'routine_echec', etat: 'en_service', at: 'pas une date' }],
+    });
+    assert.deepEqual(out.repaired, { gravite: 2, titre: 'La routine de ce matin a eu un souci', action: REPAIRED, repair: null });
+    for (const k of ['before', 'waiting', 'other', 'none', 'hostile']) {
+      assert.deepEqual(out[k], { gravite: 2, titre: 'La routine de ce matin a eu un souci', action: 'limite de débit', repair: 'routine_echec' }, k);
+    }
+  } finally { await p.close(); }
+});
+
+test('repaired souci: the banner says so and hides « Faire réparer »; a new failure brings the button back', async () => {
+  const p = await open({ docs: todayDocs({ echecs: [{ etape: 'Indeed', cause: 'limite de débit' }] }) });
+  // a new generation of the snapshot, with meta changed by `patch`
+  const sync = (patch) => p.page.evaluate(async (pt) => {
+    const db = await claude.use('db');
+    const gen = pt.gen;
+    const m = structuredClone(window.__fake.db.docs['snapshot/meta']);
+    for (const path of m.parts) {
+      const part = structuredClone(window.__fake.db.docs[path]);
+      part.generation = gen;
+      await db.doc(path).set(part);
+    }
+    await db.doc('snapshot/meta').set({ ...m, ...pt.meta, generation: gen });
+  }, patch);
+  try {
+    await p.page.locator('#repair-btn').click();
+    await p.page.waitForFunction(() => document.getElementById('repair-line')?.textContent === 'Envoyée à Claude');
+    // the session repaired it: the souci stays in the banner as repaired, no button and no stale request line
+    await sync({ gen: '2026-11-27T09:01:00.000Z', meta: { corrections: [fix()] } });
+    await p.page.locator('#today-banner .banner-action', { hasText: REPAIRED }).waitFor();
+    assert.equal(await p.page.locator('#repair-btn').count(), 0);
+    assert.equal(await p.page.locator('#repair-line').count(), 0);
+    // the next run fails again, after the repair: « Faire réparer » again, not the old « Envoyée à Claude »
+    await sync({ gen: '2026-11-27T09:02:00.000Z', meta: { routine: { at: '2026-11-27T08:40:00.000Z', echecs: [{ etape: 'Indeed', cause: 'limite de débit' }], heure: '07:00' } } });
+    await p.page.locator('#repair-btn').waitFor();
+    assert.equal(await p.page.locator('#today-banner .banner-action').innerText(), 'limite de débit');
+    assert.equal(await p.page.locator('#repair-line').count(), 0);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });

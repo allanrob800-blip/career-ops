@@ -1,5 +1,5 @@
 // Splits a snapshot into database documents, each under maxBytes of JSON, and plans the db_write calls of a sync.
-const META_KEYS = ['schema', 'generation', 'generated_at', 'profile', 'kit', 'stats', 'timeline', 'followups_due', 'companies', 'routine', 'bilan'];
+const META_KEYS = ['schema', 'generation', 'generated_at', 'profile', 'kit', 'stats', 'timeline', 'followups_due', 'companies', 'routine', 'bilan', 'corrections'];
 const ARRAYS = ['apps', 'offers', 'reports', 'proposals', 'ecartees_triage', 'analyses'];
 const META = 'snapshot/meta';
 const MAX_OPS = 50; // db_write: 1 to 50 ops per call

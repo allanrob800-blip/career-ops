@@ -992,3 +992,107 @@ test('a throwing analyses or kit writer rejects only its own requests', async ()
     assert.equal(by.k.state, 'rejected'); assert.match(by.k.reason, /read-only/);
   } finally { if (prev === undefined) delete process.env.CAREER_OPS_ROOT; else process.env.CAREER_OPS_ROOT = prev; }
 });
+
+// ---- depanner / annuler_correction (Cap: ask for a repair, undo a code repair; both only noted, the session acts on waking) ----
+const corrFile = () => join(root(), 'data/corrections.json');
+const corr = (id, extra = {}) => ({ id, at: '2026-12-09T08:00:00Z', souci: 'routine_echec', cause: 'Cause fictive', type: 'code', etat: 'en_service', pr: 41, sha: 'abc1234', resume: 'Résumé fictif', rechute: false, ...extra });
+const depanner = (id, souci, extra = {}) => req(id, { type: 'depanner', souci, ...extra });
+const annuler = (id, cid, extra = {}) => req(id, { type: 'annuler_correction', id: cid, ...extra });
+const treeFiles = () => readdirSync(join(root(), 'data')).sort().join(',');
+const queueFile = () => join(root(), 'data/depannage-a-faire.json');
+const readQueue = () => JSON.parse(readFileSync(queueFile(), 'utf8'));
+
+test('apply-requests depanner validates souci', () => {
+  const before = treeFiles();
+  const { results } = run([
+    depanner('d1', 'routine_echec'),
+    depanner('d2', 'routine_absente'),
+    depanner('d3', 'donnees_anciennes'),
+    depanner('d4', 'outlook'),
+    depanner('d5', undefined),
+    depanner('d6', 'routine_echec; rm -rf'),
+    req('d7', { type: 'depanner', souci: ['routine_echec'] }),
+  ]);
+  assert.deepEqual(results.map((r) => r.state), ['applied', 'applied', 'applied', 'rejected', 'rejected', 'rejected', 'rejected']);
+  assert.ok(results.slice(0, 3).every((r) => r.reason === null && r.applied_at));
+  // only the dépannage queue is written (F1): the tracker and the other stores are not touched
+  assert.equal(treeFiles(), [...before.split(','), 'depannage-a-faire.json'].sort().join(','));
+  assert.deepEqual(readQueue().items.map((x) => [x.request_id, x.souci]), [['d1', 'routine_echec'], ['d2', 'routine_absente'], ['d3', 'donnees_anciennes']]);
+  rmSync(queueFile());
+  assert.deepEqual(run([depanner('x', 'routine_echec')], ['--dry-run']).results.map((r) => r.state), ['would_apply']);
+  assert.equal(existsSync(queueFile()), false, 'a dry run writes no queue');
+});
+
+test('annuler_correction only for code en_service', () => {
+  writeFileSync(corrFile(), JSON.stringify({ schema: 1, items: [
+    corr('c-code-00000001'),
+    corr('c-code-00000002', { etat: 'annulee' }),
+    corr('c-code-00000003', { etat: 'a_valider' }),
+    corr('c-data-00000001', { type: 'donnees' }),
+    corr('c-ext-000000001', { type: 'exterieur' }),
+    corr('c-code-00000004', { sha: null }),
+  ] }));
+  const before = readFileSync(corrFile(), 'utf8');
+  const { results } = run([
+    annuler('n1', 'c-code-00000001'),
+    annuler('n2', 'c-code-00000002'),
+    annuler('n3', 'c-code-00000003'),
+    annuler('n4', 'c-data-00000001'),
+    annuler('n5', 'c-ext-000000001'),
+    annuler('n9', 'c-code-00000004'),
+    annuler('n6', 'c-nulle-0000001'),
+    annuler('n7', 'pas un id'),
+    req('n8', { type: 'annuler_correction' }),
+  ]);
+  const by = Object.fromEntries(results.map((r) => [r.id, r]));
+  assert.deepEqual(results.map((r) => r.state), ['applied', 'rejected', 'rejected', 'rejected', 'rejected', 'rejected', 'rejected', 'rejected', 'rejected']);
+  for (const id of ['n2', 'n3', 'n4', 'n5']) assert.equal(by[id].reason, 'correction non annulable', id);
+  assert.equal(by.n9.reason, 'correction non annulable', 'no sha: nothing to revert (M2)');
+  assert.equal(by.n6.reason, 'correction introuvable');
+  assert.equal(readFileSync(corrFile(), 'utf8'), before); // read-only
+  assert.deepEqual(readQueue().items.map((x) => [x.request_id, x.type, x.id]), [['n1', 'annuler_correction', 'c-code-00000001']], 'only the applied one is queued');
+});
+
+test('dépannage queue (F1): an annuler_correction applied with no session wake waits in data/depannage-a-faire.json, once', () => {
+  writeFileSync(corrFile(), JSON.stringify({ schema: 1, items: [corr('c-code-00000001')] }));
+  // the routine applies the page's requests (step 2): nobody acts on them then, so they are queued for the Cap session
+  const first = run([annuler('a1', 'c-code-00000001', { created_at: '2026-12-10T07:10:00Z' })]);
+  assert.equal(first.results[0].state, 'applied');
+  assert.deepEqual(readQueue(), { schema: 1, items: [{ request_id: 'a1', type: 'annuler_correction', id: 'c-code-00000001', at: '2026-12-10T07:10:00.000Z' }] });
+  // the same request seen again (its write-back failed, so it is still pending): applied, not queued twice
+  const again = run([annuler('a1', 'c-code-00000001', { created_at: '2026-12-10T07:10:00Z' }), depanner('requests/d1', 'routine_echec')]);
+  assert.deepEqual(again.results.map((r) => r.state), ['applied', 'applied']);
+  assert.deepEqual(readQueue().items.map((x) => x.request_id), ['a1', 'd1']);
+});
+
+test('dépannage queue (F1): capped at 20, a request id that is not a plain name is refused, a damaged queue is refused and left as it is', () => {
+  const many = Array.from({ length: 21 }, (_, i) => depanner(`q${String(i).padStart(2, '0')}`, 'routine_echec'));
+  const { results } = run(many);
+  assert.deepEqual(results.slice(0, 20).map((r) => r.state), Array(20).fill('applied'));
+  assert.equal(results[20].state, 'rejected');
+  assert.equal(results[20].reason, 'file de dépannage pleine');
+  assert.equal(readQueue().items.length, 20);
+  rmSync(queueFile());
+  const odd = run([depanner('x y', 'routine_echec')]);
+  assert.equal(odd.results[0].state, 'rejected');
+  assert.equal(existsSync(queueFile()), false);
+  writeFileSync(queueFile(), '{nope');
+  const bad = run([depanner('d1', 'routine_echec'), req('k1', { type: 'kit', key: 'notice', value: 'Un mois' })]);
+  const by = Object.fromEntries(bad.results.map((r) => [r.id, r]));
+  assert.equal(by.d1.state, 'rejected');
+  assert.match(by.d1.reason, /depannage-a-faire\.json/);
+  assert.equal(by.k1.state, 'applied', 'the other requests are not held up');
+  assert.equal(readFileSync(queueFile(), 'utf8'), '{nope');
+});
+
+test('annuler_correction with no registry is not found; with an unreadable one it is refused and the file is left as it is', () => {
+  assert.equal(run([annuler('n1', 'c-code-00000001')]).results[0].reason, 'correction introuvable');
+  assert.equal(existsSync(corrFile()), false);
+  writeFileSync(corrFile(), '{nope');
+  const { results } = run([annuler('n2', 'c-code-00000001'), depanner('d1', 'routine_echec')]);
+  const by = Object.fromEntries(results.map((r) => [r.id, r]));
+  assert.equal(by.n2.state, 'rejected');
+  assert.match(by.n2.reason, /corrections\.json/);
+  assert.equal(by.d1.state, 'applied');
+  assert.equal(readFileSync(corrFile(), 'utf8'), '{nope');
+});

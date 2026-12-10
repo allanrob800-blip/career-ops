@@ -12,9 +12,11 @@ import { readDossiers, validateDossier } from '../agents/lib/dossiers.mjs';
 import { readPrepRequests } from '../agents/lib/prep-requests.mjs';
 import { readCapOffres } from '../agents/lib/cap-offres.mjs';
 import { readCapAnalyses } from '../agents/lib/cap-analyses.mjs';
+import { readCorrections } from '../agents/lib/corrections.mjs';
 import { readRunStatus } from '../agents/routine-state.mjs';
 import { validateProposals, validateRelances } from '../agents/lib/suivi-files.mjs';
-import { toDocs, syncPlan, fitsInPart, metaFits } from './lib/chunk.mjs';
+import { toDocs, syncPlan, fitsInPart } from './lib/chunk.mjs';
+import { fitMeta } from './lib/fit-meta.mjs';
 import { parseDbLines } from './lib/db-lines.mjs';
 
 const read = (p) => (existsSync(p) ? readFileSync(p, 'utf8') : '');
@@ -85,6 +87,14 @@ function capAnalysesItems(root) {
   }
 }
 
+// data/corrections.json: an unreadable registry leaves the repairs out of the snapshot, it does not stop the export.
+function correctionsItems(root) {
+  try { return readCorrections(root).items; } catch (e) {
+    warn(`data/corrections.json left out of the snapshot: ${e.message}`);
+    return [];
+  }
+}
+
 export function collectInput(now = new Date()) {
   const root = getCareerOpsRoot();
   const trackerPath = resolveTrackerPath(root);
@@ -124,6 +134,7 @@ export function collectInput(now = new Date()) {
     // Cap: the per-row tri registry, the triage discards and the last routine run (absent or invalid: nothing)
     capOffres: readCapOffres(root).items,
     capAnalyses: capAnalysesItems(root),
+    corrections: correctionsItems(root),
     discardLogContent: read(join(root, 'data', 'discard.log')),
     routineState: readRunStatus(root),
     formKitJson: read(join(root, 'data', 'form-kit.json')),
@@ -139,21 +150,6 @@ function fitApps(snapshot) {
       warn(`app ${a.num}: dossier left out of the snapshot (too large for one part)`);
       a.dossier = null;
     }
-  }
-  return snapshot;
-}
-
-// Same guard for snapshot/meta: the follow-up texts (up to 1500 characters each) are the part of it that grows
-// with the data. While meta is over the limit, the largest text left is dropped, with a warning; the follow-up
-// itself stays listed. Runs after fitApps, since the parts meta lists depend on the apps.
-function fitMeta(snapshot) {
-  const withText = (snapshot.followups_due ?? [])
-    .filter((f) => typeof f.text === 'string')
-    .sort((a, b) => Buffer.byteLength(JSON.stringify(b.text)) - Buffer.byteLength(JSON.stringify(a.text)) || a.num - b.num);
-  for (const f of withText) {
-    if (metaFits(snapshot)) break;
-    delete f.text;
-    warn(`follow-up ${f.num}: text left out of the snapshot (snapshot/meta too large)`);
   }
   return snapshot;
 }
@@ -181,7 +177,8 @@ if (nowAt >= 0) {
     process.exit(1);
   }
 }
-const docs = toDocs(fitMeta(fitApps(buildSnapshot(collectInput(now)))));
+// Same guard for snapshot/meta (lib/fit-meta.mjs): follow-up texts, then the oldest repairs, then their texts shortened.
+const docs = toDocs(fitMeta(fitApps(buildSnapshot(collectInput(now))), { warn }));
 if (current) {
   process.stdout.write(JSON.stringify(syncPlan(docs, current)));
 } else if (argv.includes('--summary')) {

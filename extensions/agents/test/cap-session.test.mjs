@@ -93,3 +93,23 @@ test('bad usage exits 1', () => withRoot((r) => {
   assert.equal(run(r, ['status', '--now', 'hier']).code, 1);
   assert.equal(run(r, ['nope']).code, 1);
 }));
+
+test('quota depannage allows 3 then refuses and keeps longs separate', () => withRoot((r) => {
+  run(r, ['quota-take', '--now', T0]);
+  for (let i = 1; i <= 3; i++) assert.deepEqual(run(r, ['quota-take', '--kind', 'depannage', '--now', T0]).out, { ok: true, used: i, max: 3 });
+  const x = run(r, ['quota-take', '--kind', 'depannage', '--now', T0]);
+  assert.equal(x.code, 3);
+  assert.deepEqual(x.out, { ok: false, used: 3, max: 3 });
+  assert.deepEqual(run(r, ['quota-status', '--kind', 'depannage', '--now', T0]).out, { used: 3, max: 3, day: '2026-12-10' });
+  assert.deepEqual(run(r, ['quota-status', '--kind', 'longs', '--now', T0]).out, { used: 1, max: 6, day: '2026-12-10' });
+  assert.deepEqual(run(r, ['quota-take', '--now', T0]).out, { ok: true, used: 2, max: 6 });
+  assert.deepEqual(run(r, ['quota-status', '--kind', 'depannage', '--now', T0]).out, { used: 3, max: 3, day: '2026-12-10' });
+  assert.equal(run(r, ['quota-take', '--kind', 'autre']).code, 1);
+}));
+
+test('old quota file without depannages counts 0', () => withRoot((r) => {
+  writeFileSync(join(r, 'data', 'cap-session.json'), JSON.stringify({ schema: 1, day: '2026-12-10', long_jobs: 4 }));
+  assert.deepEqual(run(r, ['quota-status', '--kind', 'depannage', '--now', T0]).out, { used: 0, max: 3, day: '2026-12-10' });
+  assert.deepEqual(run(r, ['quota-take', '--kind', 'depannage', '--now', T0]).out, { ok: true, used: 1, max: 3 });
+  assert.deepEqual(JSON.parse(readFileSync(join(r, 'data', 'cap-session.json'), 'utf8')), { schema: 1, day: '2026-12-10', long_jobs: 4, depannages: 1 });
+}));

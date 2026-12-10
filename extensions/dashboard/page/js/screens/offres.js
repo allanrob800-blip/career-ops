@@ -261,8 +261,9 @@
       root.innerHTML = SKELETON;
       root.dataset.view = 'offres';
       root.dataset.sig = '';
-      if (globalThis.CapFiche && CapFiche.mount) CapFiche.mount(root.querySelector('#offres-pane'));
     }
+    // every paint: another screen may have taken the pane since (mount is idempotent for the same element)
+    if (globalThis.CapFiche && CapFiche.mount) CapFiche.mount(root.querySelector('#offres-pane'));
     forgetRefused(state);
     const all = items(state);
     const analyses = analysesOf(state);

@@ -542,16 +542,17 @@
   }
 
   // ---- the pane of the split view (Offres from 900px): the same sheet, in a column next to the list ----
-  const PANE_EMPTY = '<div class="pane-empty"><p>Choisis une offre dans la liste.</p></div>';
+  const PANE_EMPTY = 'Choisis une offre dans la liste.';
   function paneEmpty() {
     if (!pane) return;
     pane.sheet = null;
-    pane.el.innerHTML = PANE_EMPTY;
+    pane.el.innerHTML = `<div class="pane-empty"><p>${esc(pane.empty)}</p></div>`;
   }
-  function mount(el) {
+  // mount(el, empty?): the pane of a split view; `empty` is what it says while no sheet is shown. Idempotent for the same element.
+  function mount(el, empty) {
     if (!(el instanceof Element)) return;
     if (pane && pane.el === el) return;
-    pane = { el, sheet: null };
+    pane = { el, sheet: null, empty: typeof empty === 'string' && empty ? empty : PANE_EMPTY };
     paneEmpty();
     // Escape inside the pane leaves the page viewer (the dialog has its own handler)
     el.addEventListener('keydown', (e) => {

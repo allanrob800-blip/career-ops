@@ -150,7 +150,7 @@ test('depannage.md has its sections', () => {
   const code = section(text, '## Corriger du code');
   for (const s of ['claude/depannage-<AAAA-MM-JJ>-<sujet>', 'test qui échoue', 'node --test \'extensions/dashboard/test/**/*.test.mjs\'',
     "node --test 'extensions/agents/test/*.test.mjs'", 'node scripts/check-syntax.mjs', 'modèle le plus capable', 'deux tours au plus',
-    'depannage-gate.mjs --base <base> --head <head>', 'gh api -X PUT repos/<owner>/<repo>/pulls/<n>/merge -f merge_method=squash -f sha=<head>',
+    'depannage-gate.mjs --repo <arbre> --base <base> --head <head>', 'gh api -X PUT repos/<owner>/<repo>/pulls/<n>/merge -f merge_method=squash -f sha=<head>',
     'a_valider', 'Correction prête, à valider']) assert.ok(code.includes(s), `Corriger du code missing: ${s}`);
   const don = section(text, '## Réparer des données');
   for (const s of ['`routine_echec`', '`donnees_anciennes`', '`routine_absente`', '2. Envoyer l\'instantané', 'Jamais de routine complète']) {
@@ -221,4 +221,66 @@ test('depannage.md: Fin sends the snapshot before the unlock, and every path end
   assert.ok(section(text, '## Corriger du code').includes('**« Fin »**'), 'Corriger du code routes to Fin');
   assert.ok(section(text, '## Verrou et quota').includes('Sortie 1'), 'quota-take exit 1 handled');
   assert.ok(!text.includes('career-ops n\'est jamais modifié'), 'old wording gone');
+});
+
+// ---- final review fixes (2026-12-10) ----
+test('F1: the page dépannage requests wait in a queue the session reads on every wake; routine step 10 checks it', () => {
+  const routine = section(read('extensions/agents/README.md'), '## Routine quotidienne (non surveillée)');
+  const step10 = routine.slice(routine.indexOf('\n10. '), routine.indexOf('**Rattrapage unique du tri**'));
+  for (const s of ['`last_run.echecs` non vide), **ou** quand la file', 'node extensions/agents/corrections.mjs queue', 'data/depannage-a-faire.json',
+    'Sans échec noté ni file en attente, aucun message']) assert.ok(step10.includes(s), `step 10 missing: ${s}`);
+  const dep = read(DEP);
+  const quand = section(dep, '## Quand');
+  for (const s of ['data/depannage-a-faire.json', 'node extensions/agents/corrections.mjs queue', '**La file, à chaque réveil**', 'la routine à son étape 2']) {
+    assert.ok(quand.includes(s), `Quand missing: ${s}`);
+  }
+  assert.ok(!quand.includes("Ces deux demandes n'écrivent rien"), 'the old « nothing written » wording is gone');
+  assert.ok(section(dep, '## Fin').includes('corrections.mjs queue-done --request <request_id>'), 'Fin empties the queue');
+  const wake = section(read(DOC), '## Au réveil');
+  assert.ok(wake.includes('**À chaque réveil**') && wake.includes('node extensions/agents/corrections.mjs queue'), 'cap-session reads the queue on every wake');
+  assert.ok(read('extensions/dashboard/README.md').includes('data/depannage-a-faire.json'), 'dashboard README names the queue');
+});
+
+test('F2: the dépannage « Fin » is inserted into cap-session « Fin de travail » on a page wake, nothing dropped', () => {
+  const fin = section(read(DEP), '## Fin');
+  assert.ok(!/remplace/i.test(read(DEP)), 'no « remplace » left in depannage.md');
+  for (const s of ['**s\'insèrent** dans la « Fin de travail » de `cap-session.md`, qui garde toutes les siennes',
+    'se fait **avant** son étape 2 (l\'instantané)', 'se fait **après** son étape 5 (verrou rendu et poussé)',
+    '**Réveil par le message de la routine** (pas de fil de la page) : ces étapes forment la fin à elles seules']) {
+    assert.ok(fin.includes(s), `Fin missing: ${s}`);
+  }
+  const cap = section(read(DOC), '## Fin de travail');
+  assert.ok(!/remplace/i.test(cap), 'no « remplace » in Fin de travail');
+  for (const s of ['**s\'insèrent** dans celles-ci, et aucune n\'est retirée', '**avant** l\'étape 2', '**après** l\'étape 5', 'Les étapes 1, 6 et 7 restent faites']) {
+    assert.ok(cap.includes(s), `Fin de travail missing: ${s}`);
+  }
+});
+
+test('F3 and M4: code fixes and undos are built in a separate worktree; the session checkout never changes branch, never pushes main', () => {
+  const dep = read(DEP);
+  const SWITCH = /git (?:-C \S+ )?(?:switch|checkout) [-\w<]/;
+  assert.doesNotMatch(dep, SWITCH, 'no git switch / checkout command');
+  assert.ok(!dep.includes('push origin main'), 'no direct push to main');
+  const code = section(dep, '## Corriger du code');
+  for (const s of ['**Le dépôt career-ops de la session ne change jamais de branche.**', 'jamais de `git switch` ni de `git checkout` dans ce dépôt',
+    'git worktree add -b <branche> <arbre> origin/main', 'depannage-gate.mjs --repo <arbre>', '`git pull --ff-only`',
+    'git worktree remove --force <arbre>', '**avant** « Fin »']) assert.ok(code.includes(s), `Corriger du code missing: ${s}`);
+  const ann = section(dep, '## Annuler une correction');
+  for (const s of ['claude/depannage-<AAAA-MM-JJ>-annule-<id court>', 'git worktree add -b <branche> <arbre> origin/main', 'git -C <arbre> revert --no-edit <sha>',
+    '**Toutes les suites**', 'depannage-gate.mjs --repo <arbre> --base <base> --head <head>', 'repos/<owner>/<repo>/pulls/<n>/merge -f merge_method=squash',
+    '**la demande de fusion reste ouverte**, l\'entrée passe `bloquee`', 'git worktree remove --force <arbre>', 'Jamais de push sur `main`']) {
+    assert.ok(ann.includes(s), `Annuler missing: ${s}`);
+  }
+});
+
+test('F4, M1, M3: Markdown under extensions is protected; notification texts; quota after diagnosis; one entry per souci; the lock wording', () => {
+  const dep = read(DEP);
+  assert.ok(section(dep, '## Garde-fous de mise en service').includes('`extensions/**/*.md`'), 'Garde-fous names extensions/**/*.md');
+  assert.ok(section(dep, '## Ce que le dépannage refuse').includes('un fichier Markdown sous `extensions/`'));
+  assert.ok(section(dep, '## Fin').includes('Les textes de notification et le résumé ne reprennent jamais un texte d\'annonce ni d\'e-mail.'), 'M1');
+  const vq = section(dep, '## Verrou et quota');
+  for (const s of ['Il se prend **après le diagnostic**, et seulement quand une action va être faite', 'Un cas `exterieur` et un diagnostic seul (`routine_absente`) ne le prennent jamais',
+    'le verrou est **déjà tenu**, pris à `cap-session.md` › « Au réveil », étape 7', 'règle des 90 minutes']) assert.ok(vq.includes(s), `Verrou et quota missing: ${s}`);
+  assert.ok(!vq.includes('ne prend le verrou que pour'), 'old lock wording gone');
+  assert.ok(section(dep, '## Fin').includes('**Une entrée par souci**'), 'one corrections entry per souci');
 });

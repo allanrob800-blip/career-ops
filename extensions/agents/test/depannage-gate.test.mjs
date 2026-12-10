@@ -73,6 +73,61 @@ test('gate CLI dynamic run refuses a test wrapped in a comment', () => withRepo(
   assert.equal(git(d, 'worktree', 'list').split('\n').length, 1);
 }));
 
+const T_IMPORT = "import { test } from 'node:test';\n";
+const dyn = (d, base, head = 'HEAD') => gate(d, base, head, ['--run-tests']);
+
+test('gate CLI dynamic run tests --head, not the working tree', () => withRepo((d) => {
+  const t = join(d, 'extensions', 'x', 'test', 'a.test.mjs');
+  writeFileSync(t, `${T_IMPORT}test('a', () => {});\ntest('b', () => {});\n`);
+  git(d, 'commit', '-qam', 'two');
+  const base = git(d, 'rev-parse', 'HEAD');
+  writeFileSync(t, `${T_IMPORT}test('a', () => {});\n/*\ntest('b', () => {});\n*/\n`);
+  git(d, 'commit', '-qam', 'comment');
+  const head = git(d, 'rev-parse', 'HEAD');
+  git(d, 'checkout', '-q', base);
+  writeFileSync(join(d, 'extensions', 'x', 'a.mjs'), 'dirty\n');
+  assert.deepEqual(dyn(d, base, head).out.raisons, ['tests en moins : extensions/x/test/a.test.mjs (2 → 1)']);
+}));
+
+test('gate CLI dynamic summary cannot be spoofed by test output', () => withRepo((d) => {
+  const t = join(d, 'extensions', 'x', 'test', 'a.test.mjs');
+  writeFileSync(t, `${T_IMPORT}console.log('tests 99');\ntest('a', () => {});\ntest('b', () => {});\n`);
+  git(d, 'commit', '-qam', 'two');
+  const base = git(d, 'rev-parse', 'HEAD');
+  writeFileSync(t, `${T_IMPORT}console.log('tests 99');\ntest('a', () => {});\nif (false) { test('b', () => {}); }\n`);
+  git(d, 'commit', '-qam', 'wrap');
+  assert.deepEqual(dyn(d, base).out.raisons, ['tests en moins : extensions/x/test/a.test.mjs (2 → 1)']);
+}));
+
+test('gate CLI dynamic: node_modules visible, red head refused', () => withRepo((d) => {
+  mkdirSync(join(d, 'node_modules', 'fakepkg'), { recursive: true });
+  writeFileSync(join(d, 'node_modules', 'fakepkg', 'package.json'), '{"name":"fakepkg","type":"module","main":"i.mjs"}');
+  writeFileSync(join(d, 'node_modules', 'fakepkg', 'i.mjs'), 'export const v = 1;\n');
+  const t = join(d, 'extensions', 'x', 'test', 'a.test.mjs');
+  writeFileSync(t, `${T_IMPORT}import { v } from 'fakepkg';\ntest('a', () => { if (v !== 1) throw new Error('x'); });\n`);
+  git(d, 'commit', '-qam', 'pkg');
+  const base = git(d, 'rev-parse', 'HEAD');
+  writeFileSync(t, `${T_IMPORT}import { v } from 'fakepkg';\ntest('a', () => { if (v !== 1) throw new Error('x'); });\ntest('b', () => {});\n`);
+  git(d, 'commit', '-qam', 'more');
+  assert.deepEqual(dyn(d, base).out, { ok: true, raisons: [] });
+  const mid = git(d, 'rev-parse', 'HEAD');
+  writeFileSync(t, `${T_IMPORT}throw new Error('load');\n`);
+  git(d, 'commit', '-qam', 'crash');
+  assert.ok(dyn(d, mid).out.raisons.includes('tests non exécutables : extensions/x/test/a.test.mjs'));
+}));
+
+test('gate CLI dynamic: a changed shared helper re-runs its test directory', () => withRepo((d) => {
+  const dir = join(d, 'extensions', 'x', 'test');
+  writeFileSync(join(dir, 'a.test.mjs'), `${T_IMPORT}test('a', () => {});\n`);
+  writeFileSync(join(dir, 'helper.mjs'), 'export const on = true;\n');
+  writeFileSync(join(dir, 'b.test.mjs'), `${T_IMPORT}import { on } from './helper.mjs';\ntest('a', () => {});\nif (on) test('b', () => {});\n`);
+  git(d, 'add', '-A'); git(d, 'commit', '-qm', 'helper');
+  const base = git(d, 'rev-parse', 'HEAD');
+  writeFileSync(join(dir, 'helper.mjs'), 'export const on = false;\n');
+  git(d, 'commit', '-qam', 'helper off');
+  assert.deepEqual(dyn(d, base).out.raisons, ['tests en moins : extensions/x/test/b.test.mjs (2 → 1)']);
+}));
+
 test('gate CLI removes a test block from a kept file and counts ++ lines', () => withRepo((d) => {
   const base = git(d, 'rev-parse', 'HEAD');
   const t = join(d, 'extensions', 'x', 'test', 'a.test.mjs');

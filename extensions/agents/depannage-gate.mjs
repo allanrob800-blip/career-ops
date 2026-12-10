@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Mechanical gate for an automatic merge of a "dépannage" code fix. Reads a git range, never writes, never merges.
+// Mechanical gate for an automatic merge of a "dépannage" code fix. Reads a git range, never merges; it only creates and removes temporary git worktrees (and prunes).
 //   node extensions/agents/depannage-gate.mjs --base <sha> --head <sha> [--repo <dir>] [--no-remote-check]
 //   → exit 0 {"ok":true,"raisons":[]} | exit 3 {"ok":false,"raisons":[...]} | exit 1 usage or git error
 // Allowed zone: extensions/** minus PROTECTED (case-insensitive; any path containing "lock" is protected too).
@@ -10,10 +10,16 @@
 //    more test(/it(/describe( calls removed than added, counted after stripping comments and string literals.
 //  - DYNAMIC guard (the real check, default on, --no-run-tests to skip): every modified *.test.mjs is run with
 //    `node --test` at head (the --repo tree) and at base (temporary detached worktree). Fewer tests at head, more
-//    skipped+todo at head, or a run that times out (120 s) or does not report a summary → refused.
+//    skipped+todo at head, or a run that times out (120 s) or does not report a summary → refused. Both runs happen in
+//    temporary detached worktrees of the exact commits (--base and --head, never the --repo working tree), with the
+//    repo's node_modules symlinked in, a minimal environment (PATH HOME TZ LANG NODE_PATH only) and the TAP report read
+//    from a file (last summary counters only). The head run must have no failure (a red head is never merged); base
+//    failures are allowed. A changed non-test file under a test/ directory (shared helper) re-runs every *.test.mjs of
+//    that directory. A timeout kills only the direct child process, not any grandchildren it started.
 // The caller must `git fetch origin` before the remote check, and merge only the head that was checked.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, symlinkSync, readFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { posix } from 'node:path';
@@ -133,38 +139,65 @@ export function readRange(repo, base, head) {
 
 const RUN_TIMEOUT_MS = 120000;
 
-/** Runs `node --test <file>` in `cwd`; returns {tests, skipped, todo} or null (timeout, crash, no summary). */
-function runTestFile(cwd, file) {
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  const r = spawnSync(process.execPath, ['--test', file], { cwd, env, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
-  if (r.error || r.signal || typeof r.stdout !== 'string') return null;
-  const n = (k) => { const m = r.stdout.match(new RegExp(`^# ${k} (\\d+)\\s*$`, 'm')); return m ? parseInt(m[1], 10) : null; };
-  const tests = n('tests');
-  if (tests === null) return null;
-  return { tests, skipped: n('skipped') ?? 0, todo: n('todo') ?? 0 };
+const GLOB_CHARS = /[*?[\]{}]/;
+const ENV_KEYS = ['PATH', 'HOME', 'TZ', 'LANG', 'NODE_PATH'];
+
+/** Runs one test file with the TAP reporter written to a file; returns {tests, skipped, todo, fail, cancelled} or null (timeout, crash, no summary). */
+function runTestFile(cwd, file, reportDir) {
+  if (GLOB_CHARS.test(file)) return null;
+  const env = {};
+  for (const k of ENV_KEYS) if (process.env[k] !== undefined) env[k] = process.env[k];
+  const dest = join(reportDir, `${randomBytes(6).toString('hex')}.tap`);
+  const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', `--test-reporter-destination=${dest}`, '--', file], {
+    cwd, env, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'ignore', 'ignore'],
+  });
+  if (r.error || r.signal) return null;
+  let report;
+  try { report = readFileSync(dest, 'utf8'); } catch { return null; }
+  // Only the final summary counts: the last occurrence of each counter (a test can print "# tests 99" earlier).
+  const n = (k) => { const all = [...report.matchAll(new RegExp(`^# ${k} (\\d+)\\s*$`, 'gm'))]; return all.length ? parseInt(all[all.length - 1][1], 10) : null; };
+  const c = { tests: n('tests'), skipped: n('skipped'), todo: n('todo'), fail: n('fail'), cancelled: n('cancelled') };
+  if (Object.values(c).some((v) => v === null)) return null;
+  return c;
 }
 
-/** Dynamic guard: raisons for the modified test files, comparing a run at base (temp worktree) with a run at head (repo tree). */
-export function dynamicCheck(repo, base, files) {
-  const mod = files.filter((f) => f.status === 'M' && f.path.startsWith(ZONE) && f.path.endsWith('.test.mjs') && !isProtected(f.path));
-  if (mod.length === 0) return [];
+const testDirOf = (path) => { const i = path.split('/').indexOf('test'); return i < 0 ? null : path.split('/').slice(0, i + 1).join('/'); };
+
+/** Dynamic guard: raisons for the changed tests, comparing a run at base with a run at head, each in a temporary detached worktree. */
+export function dynamicCheck(repo, base, head, files) {
+  const inZone = (f) => f.path.startsWith(ZONE) && !isProtected(f.path);
+  const targets = new Set(files.filter((f) => f.status === 'M' && f.path.endsWith('.test.mjs') && inZone(f)).map((f) => f.path));
+  const dirs = new Set(files.filter((f) => !f.path.endsWith('.test.mjs') && inZone(f)).map((f) => testDirOf(f.path)).filter(Boolean));
+  if (targets.size === 0 && dirs.size === 0) return [];
   const raisons = [];
   const tmp = mkdtempSync(join(tmpdir(), 'depannage-gate-'));
-  const wt = join(tmp, 'base');
-  let added = false;
+  const trees = [];
+  const worktree = (name, rev) => {
+    const sha = git(repo, ['rev-parse', '--verify', `${rev}^{commit}`]).trim();
+    const dir = join(tmp, name);
+    git(repo, ['worktree', 'add', '--detach', dir, sha]);
+    trees.push(dir);
+    if (existsSync(join(repo, 'node_modules'))) symlinkSync(join(repo, 'node_modules'), join(dir, 'node_modules'));
+    return dir;
+  };
   try {
-    git(repo, ['worktree', 'add', '--detach', wt, base]);
-    added = true;
-    for (const f of mod) {
-      const b = runTestFile(wt, f.path);
-      const h = runTestFile(repo, f.path);
-      if (!b || !h) { raisons.push(`tests non exécutables : ${f.path}`); continue; }
-      if (h.tests < b.tests) raisons.push(`tests en moins : ${f.path} (${b.tests} → ${h.tests})`);
-      if (h.skipped + h.todo > b.skipped + b.todo) raisons.push(`test désactivé : ${f.path}`);
+    const baseDir = worktree('base', base);
+    const headDir = worktree('head', head);
+    for (const d of dirs) {
+      for (const p of git(repo, ['ls-tree', '-r', '--name-only', head, '--', `${d}/`]).split('\n')) {
+        if (p.endsWith('.test.mjs') && inZone({ path: p })) targets.add(p);
+      }
+    }
+    for (const path of [...targets].sort()) {
+      if (!existsSync(join(baseDir, path)) || !existsSync(join(headDir, path))) continue;
+      const b = runTestFile(baseDir, path, tmp);
+      const h = runTestFile(headDir, path, tmp);
+      if (!b || !h || h.fail > 0 || h.cancelled > 0) { raisons.push(`tests non exécutables : ${path}`); continue; }
+      if (h.tests < b.tests) raisons.push(`tests en moins : ${path} (${b.tests} → ${h.tests})`);
+      if (h.skipped + h.todo > b.skipped + b.todo) raisons.push(`test désactivé : ${path}`);
     }
   } finally {
-    if (added) { try { git(repo, ['worktree', 'remove', '--force', wt]); } catch { /* removed with tmp below */ } }
+    for (const dir of trees) { try { git(repo, ['worktree', 'remove', '--force', dir]); } catch { /* removed with tmp below */ } }
     rmSync(tmp, { recursive: true, force: true });
     try { git(repo, ['worktree', 'prune']); } catch { /* ignore */ }
   }
@@ -178,7 +211,7 @@ if (isMainModule(import.meta.url)) {
     const files = readRange(o.repo, o.base, o.head);
     const result = checkDiff({ files });
     if (o.runTests) {
-      for (const r of dynamicCheck(o.repo, o.base, files)) if (!result.raisons.includes(r)) result.raisons.push(r);
+      for (const r of dynamicCheck(o.repo, o.base, o.head, files)) if (!result.raisons.includes(r)) result.raisons.push(r);
       result.ok = result.raisons.length === 0;
     }
     if (o.remote) {

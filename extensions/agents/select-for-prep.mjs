@@ -27,10 +27,12 @@ const parisDayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Paris',
 /** The Europe/Paris calendar day (YYYY-MM-DD) of a Date. */
 export const parisDay = (d) => parisDayFmt.format(d);
 
-// Dossiers whose prepared_at falls on the Paris day `today`: they already used part of today's cap.
+// Dossiers whose prepared_at falls on the Paris day `today`: they already used part of today's cap. Those prepared
+// on demand by the session (origin 'cap-session') do not count.
 function preparedOn(dossiers, today) {
   let n = 0;
   for (const d of Object.values(dossiers)) {
+    if (isObj(d) && d.origin === 'cap-session') continue;
     const t = isObj(d) && typeof d.prepared_at === 'string' ? Date.parse(d.prepared_at) : NaN;
     if (!Number.isNaN(t) && parisDay(new Date(t)) === today) n++;
   }

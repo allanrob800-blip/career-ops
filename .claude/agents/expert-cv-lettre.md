@@ -62,6 +62,7 @@ Avant de travailler sur une entreprise, lire sa fiche si elle existe : `node ext
    - `contact` : l'objet de la section « Contact recruteur » (ou `null`).
    - `message`, `answers`, `check` (le dernier résultat du contrôle), `retouches` (avec `done_at` = maintenant pour chaque remarque traitée).
    - `validated_at` : `null`. Un dossier refait n'est plus celui que le candidat a validé (« Valider pour envoi ») : il le relit et le valide de nouveau sur le tableau de bord.
+   - `origin` : `"cap-session"` quand le chef d'orchestre te dit que le dossier est préparé à la demande du candidat en session ; sinon aucun `origin` (ou `"routine"`), pour que le plafond quotidien de la routine le compte.
 
 ## Contact recruteur
 

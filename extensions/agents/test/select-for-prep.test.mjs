@@ -391,3 +391,15 @@ test('loadInput attaches the effective verdict: the candidate override wins, a r
   assert.equal(by[3], null);
   for (const r of rows) if (![1, 2, 3].includes(r.num)) assert.equal(r.tri_verdict, null);
 }));
+
+test('session dossiers do not use the routine cap', () => {
+  const now = '2026-12-03T10:00:00Z';
+  const st = store({
+    5: { prepared_at: now, origin: 'cap-session' }, 6: { prepared_at: now, origin: 'cap-session' }, 7: { prepared_at: now, origin: 'cap-session' },
+  });
+  const r = selectForPrep({ rows: [row(1, { score: 4.2 })], legitimacyByReport: new Map(), store: st, max: 3, today: '2026-12-03' });
+  assert.deepEqual(r.candidates.map(pick), [1]);
+  const st2 = store({ 5: { prepared_at: now, origin: 'routine' }, 6: { prepared_at: now }, 7: { prepared_at: now, origin: 'cap-session' } });
+  const r2 = selectForPrep({ rows: [row(1, { score: 4.2 }), row(2, { score: 4.1 })], legitimacyByReport: new Map(), store: st2, max: 3, today: '2026-12-03' });
+  assert.deepEqual(r2.candidates.map(pick), [1]);
+});

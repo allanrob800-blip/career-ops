@@ -2,11 +2,20 @@
 // Mechanical gate for an automatic merge of a "dépannage" code fix. Reads a git range, never writes, never merges.
 //   node extensions/agents/depannage-gate.mjs --base <sha> --head <sha> [--repo <dir>] [--no-remote-check]
 //   → exit 0 {"ok":true,"raisons":[]} | exit 3 {"ok":false,"raisons":[...]} | exit 1 usage or git error
-// Allowed zone: extensions/** minus PROTECTED. Refused: a file outside the zone, a protected file, a deleted test,
-// a disabled test (added line with .skip( .todo( .only( { skip { todo in *.test.mjs), more than 400 changed lines,
-// and a --base that is not the current origin/main (skipped with --no-remote-check).
+// Allowed zone: extensions/** minus PROTECTED (case-insensitive; any path containing "lock" is protected too).
+// Refused: a file outside the zone, a protected file, more than 400 changed lines, a --base that is not the
+// current origin/main (skipped with --no-remote-check), and in *.test.mjs files:
+//  - STATIC tripwire (cheap, fail-closed, easy to fool): a deleted test file; an added line holding .skip .todo .only
+//    (with or without "(") or a skip/todo/only key (quoted or shorthand: { skip }, { 'skip': true }, skip: true,);
+//    more test(/it(/describe( calls removed than added, counted after stripping comments and string literals.
+//  - DYNAMIC guard (the real check, default on, --no-run-tests to skip): every modified *.test.mjs is run with
+//    `node --test` at head (the --repo tree) and at base (temporary detached worktree). Fewer tests at head, more
+//    skipped+todo at head, or a run that times out (120 s) or does not report a summary → refused.
 // The caller must `git fetch origin` before the remote check, and merge only the head that was checked.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { posix } from 'node:path';
 import { isMainModule } from '../../lib/is-main-module.mjs';
 
@@ -31,13 +40,17 @@ export const PROTECTED = [
   'extensions/agents/lib/**',
   'extensions/dashboard/lib/db-lines.mjs',
   'extensions/dashboard/lib/cap-view.mjs',
+  'extensions/dashboard/lib/report-summary.mjs',
 ];
 /** Also protected: any path whose name contains this word (case-insensitive). */
 export const PROTECTED_WORD = 'lock';
 // Fail-closed: .skip( .todo( .only( (spaces allowed) or an option key skip: todo: only: on an added test line.
-const DISABLER = /\.(skip|todo|only)\s*\(|\b(skip|todo|only)\s*:/;
+const DISABLER = /\.(skip|todo|only)\b|['"]?\b(skip|todo|only)['"]?\s*[:,}]/;
 const CALL = /\b(test|it|describe)\s*\(/g;
-const countCalls = (lines) => lines.reduce((n, l) => n + (l.match(CALL) || []).length, 0);
+// Drops string literals, line comments, block-comment fragments and "* ..." comment lines before counting calls.
+const stripCode = (l) => l.replace(/(['"`])(?:\\.|(?!\1).)*\1/g, '').replace(/\/\/.*$/, '').replace(/\/\*.*?\*\//g, '')
+  .replace(/\/\*.*$/, '').replace(/^.*\*\//, '').replace(/^\s*\*.*$/, '');
+const countCalls = (lines) => lines.reduce((n, l) => n + (stripCode(l).match(CALL) || []).length, 0);
 
 export function isProtected(path) {
   const p = path.toLowerCase();
@@ -69,14 +82,15 @@ export function checkDiff({ files }) {
   return { ok: raisons.length === 0, raisons };
 }
 
-const USAGE = 'Usage: node extensions/agents/depannage-gate.mjs --base <sha> --head <sha> [--repo <dir>] [--no-remote-check]';
+const USAGE = 'Usage: node extensions/agents/depannage-gate.mjs --base <sha> --head <sha> [--repo <dir>] [--no-remote-check] [--no-run-tests]';
 const REF = /^[0-9A-Za-z][0-9A-Za-z._\/-]*$/;
 
 function parseArgs(argv) {
-  const o = { base: null, head: null, repo: process.cwd(), remote: true };
+  const o = { base: null, head: null, repo: process.cwd(), remote: true, runTests: true };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--no-remote-check') o.remote = false;
+    else if (a === '--no-run-tests') o.runTests = false;
     else if ((a === '--base' || a === '--head') && REF.test(argv[i + 1] ?? '')) o[a.slice(2)] = argv[++i];
     else if (a === '--repo' && argv[i + 1]) o.repo = argv[++i];
     else return null;
@@ -94,6 +108,7 @@ export function readRange(repo, base, head) {
   for (let i = 0; i + 1 < nameStatus.length; i += 2) {
     files.set(nameStatus[i + 1], { path: nameStatus[i + 1], status: nameStatus[i][0], added: [], removed: [], deleted: 0, addedCount: 0 });
   }
+  // A typechange (file -> symlink) shows up as two sections in --name-status; the later one wins. Harmless.
   const numstat = git(repo, ['diff', '--no-renames', '--numstat', '-z', ...range, '--']).split('\0').filter(Boolean);
   for (const rec of numstat) {
     const [a, d, ...p] = rec.split('\t');
@@ -116,11 +131,56 @@ export function readRange(repo, base, head) {
   return [...files.values()];
 }
 
+const RUN_TIMEOUT_MS = 120000;
+
+/** Runs `node --test <file>` in `cwd`; returns {tests, skipped, todo} or null (timeout, crash, no summary). */
+function runTestFile(cwd, file) {
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const r = spawnSync(process.execPath, ['--test', file], { cwd, env, encoding: 'utf8', timeout: RUN_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
+  if (r.error || r.signal || typeof r.stdout !== 'string') return null;
+  const n = (k) => { const m = r.stdout.match(new RegExp(`^# ${k} (\\d+)\\s*$`, 'm')); return m ? parseInt(m[1], 10) : null; };
+  const tests = n('tests');
+  if (tests === null) return null;
+  return { tests, skipped: n('skipped') ?? 0, todo: n('todo') ?? 0 };
+}
+
+/** Dynamic guard: raisons for the modified test files, comparing a run at base (temp worktree) with a run at head (repo tree). */
+export function dynamicCheck(repo, base, files) {
+  const mod = files.filter((f) => f.status === 'M' && f.path.startsWith(ZONE) && f.path.endsWith('.test.mjs') && !isProtected(f.path));
+  if (mod.length === 0) return [];
+  const raisons = [];
+  const tmp = mkdtempSync(join(tmpdir(), 'depannage-gate-'));
+  const wt = join(tmp, 'base');
+  let added = false;
+  try {
+    git(repo, ['worktree', 'add', '--detach', wt, base]);
+    added = true;
+    for (const f of mod) {
+      const b = runTestFile(wt, f.path);
+      const h = runTestFile(repo, f.path);
+      if (!b || !h) { raisons.push(`tests non exécutables : ${f.path}`); continue; }
+      if (h.tests < b.tests) raisons.push(`tests en moins : ${f.path} (${b.tests} → ${h.tests})`);
+      if (h.skipped + h.todo > b.skipped + b.todo) raisons.push(`test désactivé : ${f.path}`);
+    }
+  } finally {
+    if (added) { try { git(repo, ['worktree', 'remove', '--force', wt]); } catch { /* removed with tmp below */ } }
+    rmSync(tmp, { recursive: true, force: true });
+    try { git(repo, ['worktree', 'prune']); } catch { /* ignore */ }
+  }
+  return raisons;
+}
+
 if (isMainModule(import.meta.url)) {
   const o = parseArgs(process.argv.slice(2));
   if (!o) { console.error(USAGE); process.exit(1); }
   try {
-    const result = checkDiff({ files: readRange(o.repo, o.base, o.head) });
+    const files = readRange(o.repo, o.base, o.head);
+    const result = checkDiff({ files });
+    if (o.runTests) {
+      for (const r of dynamicCheck(o.repo, o.base, files)) if (!result.raisons.includes(r)) result.raisons.push(r);
+      result.ok = result.raisons.length === 0;
+    }
     if (o.remote) {
       const baseSha = git(o.repo, ['rev-parse', '--verify', `${o.base}^{commit}`]).trim();
       const remote = git(o.repo, ['rev-parse', '--verify', 'origin/main^{commit}']).trim();

@@ -32,14 +32,14 @@ test('gate refuses deleted or skipped tests', () => {
   for (const line of ["test.skip('x', () => {});", "it.todo('x')", "test.only('x', fn)", "test('x', { skip: true }, fn)", "test('x', { todo: 'later' }, fn)"]) {
     assert.deepEqual(checkDiff({ files: [f('extensions/agents/test/a.test.mjs', { added: [line] })] }).raisons, ['test désactivé : extensions/agents/test/a.test.mjs'], line);
   }
-  for (const line of ["test('x', {skip: true}, fn)", "test('x', { timeout: 1000, skip: true }, fn)", '  skip: true,', "test('x', {todo:'x'}, fn)", "test.skip ('x', fn)", "describe.only ('x', fn)"]) {
+  for (const line of ["test('x', {skip: true}, fn)", "test('x', { timeout: 1000, skip: true }, fn)", '  skip: true,', "test('x', {todo:'x'}, fn)", "test.skip ('x', fn)", "describe.only ('x', fn)", "test('x', { skip }, fn)", "test('x', { 'skip': true }, fn)", 'const t = test.skip;']) {
     assert.deepEqual(checkDiff({ files: [f('extensions/agents/test/a.test.mjs', { added: [line] })] }).raisons, ['test désactivé : extensions/agents/test/a.test.mjs'], line);
   }
   assert.equal(checkDiff({ files: [f('extensions/agents/a.mjs', { added: ['x.skip(1)'] })] }).ok, true);
 });
 
 test('gate protects case-insensitively and the dependencies of protected files', () => {
-  for (const p of ['extensions/dashboard/page/js/Wake.js', 'extensions/agents/select-for-prep.mjs', 'extensions/agents/lib/x.mjs', 'extensions/dashboard/lib/db-lines.mjs', 'extensions/dashboard/lib/cap-view.mjs', 'extensions/Agents/LIB/y.mjs']) {
+  for (const p of ['extensions/dashboard/page/js/Wake.js', 'extensions/agents/select-for-prep.mjs', 'extensions/agents/lib/x.mjs', 'extensions/dashboard/lib/db-lines.mjs', 'extensions/dashboard/lib/cap-view.mjs', 'extensions/dashboard/lib/report-summary.mjs', 'extensions/Agents/LIB/y.mjs']) {
     assert.deepEqual(checkDiff({ files: [f(p)] }).raisons, [`fichier protégé : ${p}`], p);
   }
 });
@@ -49,6 +49,29 @@ test('gate refuses tests removed inside a kept file, allows a move', () => {
   assert.deepEqual(checkDiff({ files: [f(p, { removed: ["test('a', () => {", '  assert.ok(1);', '});'], added: [] })] }).raisons, [`test supprimé : ${p}`]);
   assert.equal(checkDiff({ files: [f(p, { removed: ["test('a', () => {"], added: ["test('a', () => {"] })] }).ok, true);
 });
+
+test('gate counts tests after stripping comments and strings', () => {
+  const p = 'extensions/agents/test/a.test.mjs';
+  for (const added of [["// test('b', () => {});"], ['const s = "test(";'], ["/* test('b') */"], [" * it('b', fn)"]]) {
+    assert.deepEqual(checkDiff({ files: [f(p, { removed: ["test('b', () => {});"], added })] }).raisons, [`test supprimé : ${p}`], added[0]);
+  }
+});
+
+test('gate CLI dynamic run refuses a test wrapped in a comment', () => withRepo((d) => {
+  const t = join(d, 'extensions', 'x', 'test', 'a.test.mjs');
+  writeFileSync(t, "import { test } from 'node:test';\ntest('a', () => {});\ntest('b', () => {});\n");
+  git(d, 'commit', '-qam', 'two');
+  const base = git(d, 'rev-parse', 'HEAD');
+  writeFileSync(t, "import { test } from 'node:test';\ntest('a', () => {});\ntest('c', () => {});\n");
+  git(d, 'commit', '-qam', 'rename b');
+  assert.deepEqual(gate(d, base, 'HEAD', ['--run-tests']).out, { ok: true, raisons: [] });
+  writeFileSync(t, "import { test } from 'node:test';\ntest('a', () => {});\n/*\ntest('c', () => {});\n*/\n");
+  git(d, 'commit', '-qam', 'comment out');
+  const bad = gate(d, base, 'HEAD', ['--run-tests']);
+  assert.equal(bad.code, 3);
+  assert.deepEqual(bad.out.raisons, ['tests en moins : extensions/x/test/a.test.mjs (2 → 1)']);
+  assert.equal(git(d, 'worktree', 'list').split('\n').length, 1);
+}));
 
 test('gate CLI removes a test block from a kept file and counts ++ lines', () => withRepo((d) => {
   const base = git(d, 'rev-parse', 'HEAD');
@@ -85,7 +108,7 @@ function withRepo(fn) {
   } finally { rmSync(d, { recursive: true, force: true }); }
 }
 const gate = (d, base, head, extra = []) => {
-  const r = spawnSync(process.execPath, [CLI, '--base', base, '--head', head, '--repo', d, '--no-remote-check', ...extra], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [CLI, '--base', base, '--head', head, '--repo', d, '--no-remote-check', ...(extra.includes('--run-tests') ? [] : ['--no-run-tests']), ...extra.filter((x) => x !== '--run-tests')], { encoding: 'utf8' });
   return { code: r.status, out: r.stdout ? JSON.parse(r.stdout) : null, err: r.stderr };
 };
 

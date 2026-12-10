@@ -504,7 +504,6 @@ test('thumbnails open the page viewer with « Télécharger »; Escape goes back
 test('viewer: a stale CV says so; a page that fails to load becomes a message, not a broken image', async () => {
   const p = await open({ docs: docsWith((d) => patchApp(d, 1, { cv_stale: true })), device: { width: 360, height: 800 } });
   try {
-    await p.context.unroute(/\/_blob\//);
     await p.context.route(/\/_blob\//, (route) => (new URL(route.request().url()).pathname === CV_PAGES[1]
       ? route.fulfill({ status: 404, body: 'not found' }) : route.fulfill({ status: 200, contentType: 'image/png', body: PNG })));
     const dlg = await sheet(p, 1);

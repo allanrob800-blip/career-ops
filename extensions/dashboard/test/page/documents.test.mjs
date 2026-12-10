@@ -126,7 +126,6 @@ test('viewer opens with download and open offer', async () => {
   // where the host cannot save files: no « Télécharger »; a page that fails to load becomes a message
   const q = await open();
   try {
-    await q.context.unroute(/\/_blob\//);
     await q.context.route(/\/_blob\//, (route) => (new URL(route.request().url()).pathname === '/_blob/0123456789abcdef0123456789abcd02'
       ? route.fulfill({ status: 404, body: 'x' }) : route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from(PNG_1PX, 'base64') })));
     await q.page.locator(`${B} .doc-card[data-num="1"]`).click();
@@ -157,6 +156,10 @@ test('grid columns at 390 and 1280', async () => {
     assert.equal(await over(a), false);
     assert.deepEqual(a.errors, []);
   } finally { await a.close(); }
+  for (const [w, lo, hi] of [[900, 4, 4], [1100, 5, 5], [1440, 6, 6]]) {
+    const w9 = await open({ device: { width: w, height: 800 } });
+    try { const n = await cols(w9); assert.ok(n >= lo && n <= hi && n >= 4 && n <= 6, `columns ${n} at ${w}px`); assert.deepEqual(await small(w9), []); } finally { await w9.close(); }
+  }
   const b = await open({ device: DESKTOP });
   try {
     const n = await cols(b);

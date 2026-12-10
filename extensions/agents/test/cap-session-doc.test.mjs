@@ -163,7 +163,7 @@ test('depannage.md has its sections', () => {
   const ann = section(text, '## Annuler une correction');
   for (const s of ['git revert', '^c-[a-z0-9-]{8,32}$', 'corrections.mjs set', '--etat annulee', '--etat bloquee']) assert.ok(ann.includes(s), `Annuler missing: ${s}`);
   const fin = section(text, '## Fin');
-  for (const s of ['corrections.mjs add --file', 'PushNotification', 'Réparé :', 'Réparation bloquée :']) assert.ok(fin.includes(s), `Fin missing: ${s}`);
+  for (const s of ['corrections.mjs add --file', 'PushNotification', 'Réparé :', 'Réparation bloquée :', 'jamais `add`']) assert.ok(fin.includes(s), `Fin missing: ${s}`);
   const gar = section(text, '## Garde-fous de mise en service');
   for (const s of ['400 lignes', 'extensions/**', 'cap-session.md', 'depannage-gate.mjs', 'AGENTS.md', 'cv.md']) assert.ok(gar.includes(s), `Garde-fous missing: ${s}`);
   assert.doesNotMatch(text, EMAIL);
@@ -208,4 +208,17 @@ test('no page value in a command in depannage.md', () => {
   assert.doesNotMatch(text, /(node|git|gh) [^\n`]*["']<(url|texte|id)>["']/);
   assert.ok(text.includes('jamais dans une commande'), 'the rule is written');
   assert.ok(text.includes('--file'), 'values go through files');
+});
+
+test('depannage.md: Fin sends the snapshot before the unlock, and every path ends in Fin', () => {
+  const text = read(DEP);
+  const fin = section(text, '## Fin');
+  const snap = fin.indexOf('**Instantané**');
+  const commit = fin.indexOf('**Commit et push');
+  assert.ok(snap > 0 && commit > snap, 'snapshot before commit and unlock');
+  assert.ok(fin.includes('un seul « Fin » par réveil') || fin.includes('Un seul « Fin » par réveil'), 'one Fin per wake');
+  assert.ok(section(text, '## Annuler une correction').includes('**« Fin »**'), 'Annuler routes to Fin');
+  assert.ok(section(text, '## Corriger du code').includes('**« Fin »**'), 'Corriger du code routes to Fin');
+  assert.ok(section(text, '## Verrou et quota').includes('Sortie 1'), 'quota-take exit 1 handled');
+  assert.ok(!text.includes('career-ops n\'est jamais modifié'), 'old wording gone');
 });

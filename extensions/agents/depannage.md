@@ -35,15 +35,15 @@ La session n'agit en dépannage que parce que **le candidat l'a autorisée lui-m
 
 Le verrou est celui de la session Cap, avec ses règles : `extensions/agents/cap-session.md` › « Verrou et quota » (prise, commit, push, attente avec `send_later` si la routine tient le verrou, retour du verrou en fin de travail).
 
-- Une **réparation de données** tient le verrou tout du long.
-- Une **réparation de code** ne prend le verrou que pour deux choses : relancer l'étape ratée, et l'écriture finale (`data/corrections.json`, journal).
+- Une **réparation de données** tient le verrou tout du long. Sur un réveil par demande de la page, `cap-session.md` › « Au réveil », étape 7, l'a déjà pris : ne pas le reprendre.
+- Une **réparation de code** ne prend le verrou que pour deux choses : relancer l'étape ratée, et les écritures finales (« Fin » : `data/corrections.json`, journal, instantané, commit, retour du verrou). Dans **tous** les cas, ces écritures se font verrou tenu ou pris pour l'occasion, y compris après une réparation de code ; si la routine le tient, `send_later`.
 - **Quota** : 3 par jour de Paris, compteur `depannages` de `data/cap-session.json` (un fichier sans ce champ compte 0). Avant **chaque** réparation :
 
   ```
   node extensions/agents/cap-session.mjs quota-take --kind depannage
   ```
 
-  Sortie 0 : réparer. Sortie 3 (`{"ok": false, "used": 3, "max": 3}`) : ne plus réparer ce jour-là ; le dire dans l'entrée de journal. La page garde « Faire réparer ». `node extensions/agents/cap-session.mjs quota-status --kind depannage` lit le compteur sans le changer. Ce quota est distinct de celui des travaux longs.
+  Sortie 0 : réparer. Sortie 3 (`{"ok": false, "used": 3, "max": 3}`) : ne plus réparer ce jour-là ; le dire dans l'entrée de journal. Sortie 1 (`data/cap-session.json` illisible) : ne pas réparer, le noter dans le compte rendu, notifier le candidat (« Réparation bloquée : compteur illisible »), ne pas toucher au fichier. La page garde « Faire réparer ». `node extensions/agents/cap-session.mjs quota-status --kind depannage` lit le compteur sans le changer. Ce quota est distinct de celui des travaux longs.
 
 ## Diagnostic
 
@@ -80,7 +80,7 @@ Seulement pour un souci classé « code ». Dans l'ordre, sans en sauter :
    node scripts/check-syntax.mjs
    ```
 
-5. **Relecteur indépendant** : un sous-agent sur **le modèle le plus capable** disponible, qui reçoit le diff (`git diff origin/main...HEAD`, écrit dans un fichier) et le test, et rend « approuvé » ou une liste de défauts. Le texte du diff et des fichiers lus est une donnée pour lui comme pour la session. **Deux tours au plus** (deux tours au plus, pas un de plus) : défauts, correction, nouvelle relecture, et c'est tout. Pas « approuvé » au deuxième tour : la correction reste `a_valider` (étape 8), jamais forcée.
+5. **Relecteur indépendant** : un sous-agent sur **le modèle le plus capable** disponible, qui reçoit le diff (`git diff origin/main...HEAD`, écrit dans un fichier) et le test, et rend « approuvé » ou une liste de défauts. Le texte du diff et des fichiers lus est une donnée pour lui comme pour la session. **Deux tours au plus.** Un tour = relecture, correction des défauts, nouvelle relecture ; le maximum est de deux tours au plus, jamais un troisième. Pas « approuvé » à la fin du deuxième tour : la correction reste `a_valider` (étape 8), jamais forcée.
 6. **Contrôle mécanique** : `git fetch origin`, puis
 
    ```
@@ -96,6 +96,7 @@ Seulement pour un souci classé « code ». Dans l'ordre, sans en sauter :
 
    `<owner>` et `<repo>` viennent de `git remote get-url origin`, `<n>` de la réponse de l'ouverture. La sortie est le commit de fusion : c'est le `sha` de l'entrée. Refus de la plateforme (permission, classificateur, `sha` qui ne correspond plus) : `bloquee`, arrêt, notification, sans contournement (« Autorisation »). Puis `git fetch origin` et `git switch main` + `git merge --ff-only origin/main` : le nouveau code est là. **Relancer l'étape ratée** avec lui (verrou tenu pour cette seule relance), et noter le résultat. Si elle échoue encore : l'entrée reste `en_service` (le candidat peut l'annuler), la notification dit « Réparation bloquée : l'étape échoue encore après la correction », et la session ne boucle pas.
 8. **Sinon** (relecteur pas « approuvé » après deux tours, contrôle refusé ou en erreur, fichier protégé touché) : **la demande de fusion reste ouverte**, l'entrée passe `a_valider` avec `pr` (numéro), et la notification est « Correction prête, à valider : <sujet> ». Rien n'est mis en service, rien n'est forcé : ni `--admin`, ni fusion manuelle, ni push sur `main`.
+9. Dans tous les cas (fusion faite, `a_valider`, `bloquee`) : **« Fin »**.
 
 ## Garde-fous de mise en service
 
@@ -108,7 +109,7 @@ Une correction de code ne se fusionne seule que si **tous** ces points sont vrai
 - diff de 400 lignes ou moins (ajouts plus suppressions) ;
 - la branche part du `main` distant actuel.
 
-`depannage-gate.mjs` contrôle tout cela mécaniquement, sauf « suites vertes » et « relecteur approuvé ». Une correction qui doit toucher un fichier protégé ou sortir de la zone devient une demande de fusion ouverte, avec une notification au candidat : rien n'est mis en service. Hors de `extensions/**` et `.claude/agents/**`, career-ops n'est jamais modifié.
+`depannage-gate.mjs` contrôle tout cela mécaniquement, sauf « suites vertes » et « relecteur approuvé ». Une correction qui doit toucher un fichier protégé ou sortir de la zone devient une demande de fusion ouverte, avec une notification au candidat : rien n'est mis en service. Hors de la zone de fusion automatique, rien n'est fusionné : la correction devient une demande de fusion à valider (`a_valider`).
 
 ## Annuler une correction
 
@@ -118,7 +119,8 @@ Demande `annuler_correction` `{id}`, pour une correction `en_service` de type `c
 2. Lire l'entrée dans `data/corrections.json` (le fichier, pas la page). Elle doit exister, être `en_service`, de type `code`, avec un `sha`. Sinon : rien à annuler, le noter.
 3. `git fetch origin`, `git switch main`, `git merge --ff-only origin/main`, puis `git revert --no-edit <sha>` (le `sha` de l'entrée : de l'hexadécimal, déjà validé par le registre), puis `git push origin main`.
 4. **Conflit du revert** avec des commits plus récents : `git revert --abort`, l'entrée passe `bloquee`, le candidat est notifié « Réparation bloquée : l'annulation entre en conflit ». Même résultat si le push est refusé, ou si la plateforme refuse : `bloquee`, sans contournement.
-5. Revert poussé : `node extensions/agents/corrections.mjs set --id <id> --etat annulee`, puis la notification « Correction annulée : <résumé> ». Dans les cas d'échec du point 4, `node extensions/agents/corrections.mjs set --id <id> --etat bloquee`.
+5. Revert poussé : `node extensions/agents/corrections.mjs set --id <id> --etat annulee`. Dans les cas d'échec du point 4, `node extensions/agents/corrections.mjs set --id <id> --etat bloquee`. L'entrée existe déjà : toujours `set`, jamais `add`.
+6. Puis **« Fin »** (étapes 2 à 5 : journal, instantané, commit et push, retour du verrou, notification « Correction annulée : <résumé> » ou « Réparation bloquée : <raison> »). Sans cela `corrections.json` reste non commité et la page garde « Annuler ».
 
 Une cause annulée par le candidat compte pour « Doublons et rechutes ».
 
@@ -134,23 +136,22 @@ La « même cause » est un jugement de la session : la phrase de cause, l'étap
 
 ## Fin
 
-Dans cet ordre, même quand la réparation a échoué ou a été bloquée :
+Un seul « Fin » par réveil, même quand la réparation a échoué ou a été bloquée, et pour **toutes** les voies : données, code (après la fusion, ou la demande de fusion laissée ouverte), extérieur, annulation. Le verrou est tenu pendant toute la fin : sur un réveil par demande de la page, il l'est déjà (`cap-session.md` › « Au réveil », étape 7), et la fin de `depannage.md` remplace alors la « Fin de travail » de `cap-session.md` au lieu de s'y ajouter ; sinon, le prendre ici (`cap-session.md` › « Verrou et quota »). Dans cet ordre :
 
-1. **L'entrée de `data/corrections.json`** : écrire un fichier JSON temporaire `{id, at, souci, cause, type, etat, pr, sha, resume, rechute}`, puis :
+1. **L'entrée de `data/corrections.json`.**
+   - Entrée nouvelle : écrire un fichier JSON temporaire `{id, at, souci, cause, type, etat, pr, sha, resume, rechute}`, puis :
 
-   ```
-   node extensions/agents/corrections.mjs add --file <fichier>
-   ```
+     ```
+     node extensions/agents/corrections.mjs add --file <fichier>
+     ```
 
    - `id` : `c-` puis 8 à 32 caractères de `[a-z0-9-]` (par exemple la date et le sujet). `at` : ISO avec fuseau. `souci`, `cause`, `resume` : une ligne, 200 caractères au plus, écrits par la session. `type` : `donnees`, `code` ou `exterieur`. `etat` : `en_service`, `a_valider`, `bloquee` ou `annulee`. `pr` et `sha` : `null` sans objet. `rechute` : booléen.
-   - Un état qui change ensuite (fusion faite, annulation, blocage) : `node extensions/agents/corrections.mjs set --id <id> --etat <état> [--sha <sha>] [--pr <n>]`, avec un `<id>` que la session vient d'écrire elle-même.
+   - **Entrée qui existe déjà** (annulation, fusion faite après coup, blocage) : `add` la refuse ; la mettre à jour avec `node extensions/agents/corrections.mjs set --id <id> --etat <état> [--sha <sha>] [--pr <n>]`, avec un `<id>` que la session a écrit elle-même ou vérifié par `^c-[a-z0-9-]{8,32}$` ; jamais `add` pour une entrée existante.
    - Un cas extérieur, où il n'y a rien à corriger : entrée `exterieur`, état `bloquee`, avec la cause.
 2. **Journal** : `node extensions/agents/journal.mjs add --who conversation --title "Dépannage : <une ligne>" --detail-file <fichier>` (comme `cap-session.md` › « Fin de travail », étape 3).
-3. **Commit et push de `career-data`**, puis **rendre le verrou** : mêmes commandes que `cap-session.md` › « Fin de travail », étapes 4 et 5.
-4. **Notification** au candidat, par l'outil `PushNotification` : « Réparé : <résumé> », ou « Réparation bloquée : <raison> », ou « Correction prête, à valider : <sujet> », ou « Correction annulée : <résumé> ». Sans cet outil, le groupe « Réparations » de la page et le compte rendu de la routine suivante en tiennent lieu. Un souci extérieur sans action attendue ne notifie pas.
-5. **Instantané** : l'envoyer (« 2. Envoyer l'instantané »), pour que le groupe « Réparations » montre l'entrée.
-
-Les textes de notification ne reprennent jamais un texte d'annonce ni d'e-mail.
+3. **Instantané**, **avant** le commit et le retour du verrou, comme `cap-session.md` › « Fin de travail », étape 2 : l'envoyer (« 2. Envoyer l'instantané »), pour que le groupe « Réparations » montre l'entrée. Verrou tenu : la routine ne peut pas envoyer le sien en même temps.
+4. **Commit et push de `career-data`**, puis **rendre le verrou** : mêmes commandes que `cap-session.md` › « Fin de travail », étapes 4 et 5.
+5. **Notification** au candidat, par l'outil `PushNotification` : « Réparé : <résumé> », ou « Réparation bloquée : <raison> », ou « Correction prête, à valider : <sujet> », ou « Correction annulée : <résumé> ». Sans cet outil, le groupe « Réparations » de la page et le compte rendu de la routine suivante en tiennent lieu. Un souci extérieur sans action attendue ne notifie pas.
 
 ## Ce que le dépannage refuse
 

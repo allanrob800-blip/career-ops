@@ -85,7 +85,7 @@
       list.push({
         id, type: str(b.type), ref: Number.isInteger(b.ref) ? b.ref : null,
         to_status: str(b.to_status), note: str(b.note), url: str(b.url), created_at: str(b.created_at),
-        state, reason: str(b.reason),
+        state, reason: str(b.reason), applied_at: str(b.applied_at),
       });
     }
     return list.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));

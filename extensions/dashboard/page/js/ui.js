@@ -452,9 +452,14 @@
           <button type="button" class="btn btn-soft"${ids ? ` id="ignore-${esc(p.id)}"` : ''} data-ignore>Ignorer</button></div>
         <p class="req-err" role="alert" hidden></p></li>`;
   }
-  // « Confirmer »: a status request, then the proposal is marked handled. « Ignorer »: only marked handled.
-  // Resolves true once the proposal is done (the caller removes its row), false when nothing was written (the row stays,
-  // its buttons enabled again, with the reason) or a click is already in flight.
+  // « Confirmer »: a status request, Claude woken on it (CapWake.after, anchored on the button), then the proposal is
+  // marked handled. « Ignorer »: only marked handled. Resolves true once the proposal is done (the caller removes its
+  // row), false when nothing was written (the row stays, its buttons enabled again, with the reason) or a click is
+  // already in flight. Claude not woken: a notice says the routine will do it. The row waits for the wake (it anchors
+  // the comment) at most WAKE_WAIT_MS, then the wake goes on without it.
+  const LATER = 'Ce sera fait à la routine de demain matin.';
+  const WAKE_WAIT_MS = 4000;
+  const sayIfLater = (r) => { if (r && r.id && !r.woke) toast(LATER); };
   async function settleProposal(li, p, confirm) {
     if (!p || li.dataset.busy) return false;
     li.dataset.busy = '1';
@@ -464,8 +469,16 @@
     if (err) err.hidden = true;
     try {
       if (confirm) {
-        await CapData.requestStatus(p.ref, p.to_status);
+        const req = CapData.requestStatus(p.ref, p.to_status);
+        const wake = globalThis.CapWake ? CapWake.after(req, li.querySelector('[data-confirm]') || li) : null;
+        await req;
         settledProposals.add(p.id); // the request is written: the proposal is done even if marking it fails below
+        if (wake) {
+          let timer;
+          const first = await Promise.race([wake, new Promise((r) => { timer = setTimeout(() => r(null), WAKE_WAIT_MS); })]);
+          clearTimeout(timer);
+          if (first) sayIfLater(first); else wake.then(sayIfLater);
+        }
       }
       await CapData.markHandled(p.id);
       settledProposals.add(p.id);

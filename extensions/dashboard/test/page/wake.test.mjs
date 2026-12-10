@@ -175,3 +175,20 @@ test('dedup: kit, remettre_url, analyser with new text; a request older than 60 
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
+
+test('a detached anchor falls back to the page', async () => {
+  const p = await open();
+  try {
+    const out = await p.page.evaluate(() => {
+      const b = document.createElement('button');
+      document.body.append(b);
+      const r = CapWake.after(CapData.requestRelance(2), b);
+      b.remove(); // the row was repainted before the wake asked for its anchor
+      return r;
+    });
+    assert.equal(out.woke, true);
+    const anchors = await p.page.evaluate(() => window.__calls.filter((c) => c.fn === 'anchorFor').map((c) => c.args[0]));
+    assert.deepEqual(anchors, ['main']);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});

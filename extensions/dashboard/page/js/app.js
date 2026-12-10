@@ -37,7 +37,7 @@
 
   // ---- render coordinator: one CapData subscription, the current screen re-renders on change ----
   const DEFAULT_PREFS = { weekly_goal: 3, reduced_motion: false };
-  const ctx = {}; // shared screen context; ctx.outlook is the latest CapOutlook state
+  const ctx = {}; // shared screen context; ctx.outlook is the latest CapOutlook state, ctx.wake the latest CapWake.status()
   let lastRoute = null;
   let dataState = null;
   let frame = 0;
@@ -81,8 +81,20 @@
   }
 
   const view = () => ({ ...(dataState || { status: 'loading', snapshot: null, pending: [] }), prefs: prefs() });
+  // ctx.wake: whether the page can wake Claude (CapWake.status()), asked again at each paint, one question at a time;
+  // a new answer repaints. Undefined until the first answer.
+  let asking = false;
+  function askWake() {
+    if (asking || !globalThis.CapWake) return;
+    asking = true;
+    CapWake.status().then((s) => {
+      asking = false;
+      if (ctx.wake !== s) { ctx.wake = s; schedule(); }
+    }, () => { asking = false; });
+  }
   function paint(entering) {
     frame = 0;
+    askWake();
     const route = currentRoute();
     const section = $('#screen-' + route);
     const body = $('.screen-body', section);

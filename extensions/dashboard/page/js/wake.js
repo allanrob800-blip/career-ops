@@ -34,7 +34,9 @@
       if (!c) return { id, woke: false, reason: 'none' };
       const s = await status();
       if (s !== 'available') return { id, woke: false, reason: s };
-      const anchor = await c.anchorFor(anchorEl);
+      // the element may have left the page meanwhile (a repaint): the comment then anchors on the page itself
+      const el = anchorEl instanceof Element && anchorEl.isConnected ? anchorEl : document.getElementById('main') || document.body;
+      const anchor = await c.anchorFor(el);
       await c.sendToClaude({ anchor, text: FIXED + id });
       return { id, woke: true, reason: null };
     } catch (e) { return { id, woke: false, reason: why(e) }; }

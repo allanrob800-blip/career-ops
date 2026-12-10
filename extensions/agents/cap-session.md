@@ -46,6 +46,7 @@ Appliquer les demandes, verrou tenu, comme `extensions/dashboard/README.md` › 
 
 - Écriture rapide : rien de plus à faire. Réponse : « C'est fait » ou « Refusée : {raison} ».
 - Travail long appliqué : `preparer` est dans `data/prep-requests.json`, `retouche` a passé le dossier en `a_refaire`, `why` attend sa lettre, `analyser` est `en_attente` dans `data/cap-analyses.json`. La suite est dans « Analyser un lien » puis « Préparer, retoucher, réécrire ».
+- **Travaux longs à suivre** : avant le premier, envoyer une fois l'instantané, juste après les écritures rapides (« Fin de travail », étape 2 : `export.mjs --sync-plan`, puis chaque lot par `db_write`). La page montre ainsi tout de suite les statuts et les chiffres de Candidatures à jour, sans attendre la fin des travaux longs. L'envoi de « Fin de travail » se fait quand même à la fin.
 - `kit` écrit `data/form-kit.json` : rien de plus à faire.
 - Demande d'un fil absente de la réponse (déjà traitée par la routine ou un réveil précédent) : `db_get` de `requests/<id>` donne son état ; `applied` : « Déjà fait » ; `rejected` : « Refusée : {raison} » ; introuvable : « Demande introuvable ».
 
@@ -111,9 +112,9 @@ Dans cet ordre, même quand un travail a échoué :
 
 1. `node extensions/agents/fiche-entreprise.mjs --all`.
 2. Envoyer l'instantané, comme `extensions/dashboard/README.md` › « 2. Envoyer l'instantané » : `db_list {slug, collection: "snapshot", limit: 1000}` (toutes les pages) dans un fichier temporaire, puis `node extensions/dashboard/export.mjs --sync-plan --current <fichier>`, puis chaque lot par `db_write`, dans l'ordre, 2 secondes d'attente après chaque appel.
-3. `node extensions/agents/journal.mjs add --who conversation --title "Session Cap : <une ligne>" --company "<entreprise>"… --detail-file <fichier temporaire>` : demandes traitées, analyses, dossiers, refus et échecs avec leur raison. Aucun texte d'annonce recopié.
+3. `node extensions/agents/journal.mjs add --who conversation --title "Session Cap : <une ligne>" --company "<entreprise>"… --detail-file <fichier temporaire>` : demandes traitées, analyses, dossiers, refus et échecs avec leur raison, dans le fichier de détail. Aucun texte d'annonce recopié. Le titre et chaque `--company` sont écrits par la session, en ses mots, comme la `--raison` d'une analyse : une ligne, sans guillemet, `$`, accent grave ni barre oblique inverse. Un nom d'entreprise lu dans une annonce ou dans `requests` qui contient l'un de ces caractères ne passe pas par `--company` : il va seulement dans le fichier de détail.
 4. `git -C <data_root> add -A`, `git -C <data_root> commit -m "cap-session AAAA-MM-JJ HH:MM"` (heure de Paris), `git -C <data_root> push`. Push refusé : `git -C <data_root> pull --no-rebase --no-edit`, puis push. Conflit : `git -C <data_root> merge --abort`, ne rien forcer, le dire dans la réponse.
-5. `node extensions/agents/cap-session.mjs unlock --who session`, puis `git -C <data_root> add data/cap-lock.json`, `git -C <data_root> commit -m "cap-session verrou rendu"`, `git -C <data_root> push`.
+5. `node extensions/agents/cap-session.mjs unlock --who session`, puis `git -C <data_root> add data/cap-lock.json`, `git -C <data_root> commit -m "cap-session verrou rendu"`, `git -C <data_root> push`. Push refusé : `git -C <data_root> pull --no-rebase --no-edit`, puis push, comme à l'étape 4. Conflit : `git -C <data_root> merge --abort`, ne rien forcer, le dire dans la réponse : le verrou rendu reste commité en local, et il expire de toute façon après 2 heures.
 6. Dans chaque fil traité : une réponse d'une ligne (`reply_comment`), celle de la section qui a fait le travail, puis `resolve_comment`. Un fil déjà répondu (« La routine du matin tourne… ») reçoit sa réponse avec `continues_reply_id`.
 7. Supprimer le dossier temporaire de `list --text-dir`.
 

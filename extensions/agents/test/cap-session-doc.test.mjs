@@ -81,6 +81,24 @@ test('cap-session.md: request links and texts never go into a shell command', ()
   assert.doesNotMatch(text, FR_PHONE);
 });
 
+test('cap-session.md: journal values written by the session, the unlock push retried, the snapshot before long jobs', () => {
+  const text = read(DOC);
+  const fin = section(text, '## Fin de travail');
+  const steps = Object.fromEntries([...fin.matchAll(/^(\d)\. (.*)$/gm)].map((m) => [m[1], m[2]]));
+  // step 3: --title and --company carry no posting-derived text inside double quotes
+  assert.match(steps[3], /Le titre et chaque `--company` sont écrits par la session, en ses mots/);
+  assert.match(steps[3], /sans guillemet, `\$`, accent grave ni barre oblique inverse/);
+  assert.match(steps[3], /ne passe pas par `--company` : il va seulement dans le fichier de détail/);
+  // step 5: a refused push of the unlock is retried like step 4, a conflict is aborted
+  for (const s of ['unlock --who session', 'Push refusé : `git -C <data_root> pull --no-rebase --no-edit`, puis push', 'merge --abort', 'ne rien forcer']) {
+    assert.ok(steps[5].includes(s), `step 5 missing: ${s}`);
+  }
+  // long jobs queued: one snapshot sync right after the quick writes, before the first long job
+  const acc = section(text, '## Demandes acceptées');
+  assert.match(acc, /\*\*Travaux longs à suivre\*\* : avant le premier, envoyer une fois l'instantané, juste après les écritures rapides/);
+  assert.ok(acc.includes('`export.mjs --sync-plan`') && acc.includes('`db_write`'), 'the sync commands');
+});
+
 test('agents README: « Session Cap » section and the routine shares the lock', () => {
   const text = read('extensions/agents/README.md');
   const sessionCap = section(text, '## Session Cap');

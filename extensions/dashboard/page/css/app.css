@@ -233,6 +233,8 @@ h1 { font: 800 34px/1.15 var(--font); letter-spacing: -.02em; overflow-wrap: any
 .banner-title, .souci-t { font: 700 15px/1.3 var(--font); }
 .banner-action, .souci-a { font: 400 14px/1.35 var(--font); }
 .banner-more { justify-self: start; min-height: 44px; padding: 0; border: 0; background: none; color: inherit; font: 700 14px/1.2 var(--font); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.banner-repair { justify-self: start; margin: 6px 0 2px; background: var(--bg); color: var(--warn-ink); }
+.banner-text .acts-done { min-height: 44px; display: inline-flex; align-items: center; font: 700 14px/1.3 var(--font); }
 .banner-list { display: grid; }
 .banner-list li { display: grid; gap: 2px; padding: 8px 0; border-top: 1px solid color-mix(in srgb, currentColor 22%, transparent); }
 .wk { display: grid; gap: 12px; padding: 14px; }
@@ -254,6 +256,12 @@ h1 { font: 800 34px/1.15 var(--font); letter-spacing: -.02em; overflow-wrap: any
 .fig-l { font-size: 13px; color: var(--muted); }
 .fig-warn .fig-n { color: var(--warn); }
 .auth { display: grid; gap: 10px; justify-items: start; }
+.repair-row { display: grid; gap: 2px; padding: 12px 14px; overflow-wrap: anywhere; }
+.repair-list > li + li { border-top: 1px solid var(--sep); }
+.repair-t { font: 600 16px/1.3 var(--font); }
+.repair-s { font: 400 14px/1.3 var(--font); color: var(--muted); }
+.repair-row .acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.repair-row .acts-done { min-height: 44px; display: inline-flex; align-items: center; font: 600 14px/1.3 var(--font); }
 .row-static { cursor: default; }
 .row-static:active { background: none; }
 @media (hover: hover) { .row-static:hover { background: none; } }

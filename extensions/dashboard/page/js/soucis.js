@@ -1,13 +1,14 @@
 /*
  * CapSoucis: what keeps Cap from working well, for the banner of Aujourd'hui. Classic script, loaded before the screens.
  *
- *   CapSoucis.list(state, ctx, now) -> [{ gravite: 1 | 2 | 3, titre, action }], the most serious first (1), then in
+ *   CapSoucis.list(state, ctx, now) -> [{ gravite: 1 | 2 | 3, titre, action, repair }], the most serious first (1), then in
  *   the order below. Synchronous and pure: everything it reads is passed in.
  *     state: CapData's state ({ snapshot, pending, visit_previous, visit_previous_loaded });
  *     ctx:   { outlook: CapOutlook state, wake: CapWake.status() result, since?: an ISO date overriding visit_previous };
  *            a value not known yet (undefined) gives no souci;
  *     now:   ms since the epoch (or a Date).
  *
+ * `repair` is what « Faire réparer » asks for: 'routine_echec', 'routine_absente', 'donnees_anciennes', else null.
  * The soucis, in this order:
  *   - the routine ran this morning (Paris) and noted a failure (snapshot.routine.echecs), gravite 2;
  *   - the routine has not run today (Paris), one hour after its hour (snapshot.routine.heure), gravite 1;
@@ -69,7 +70,7 @@
     const c = isObj(ctx) ? ctx : {};
     const snap = isObj(state) && isObj(state.snapshot) ? state.snapshot : null;
     const out = [];
-    const add = (gravite, titre, action) => out.push({ gravite, titre, action });
+    const add = (gravite, titre, action, repair = null) => out.push({ gravite, titre, action, repair });
     const today = dayFmt.format(t);
     const [h, m] = hmFmt.format(t).split(':').map(Number);
 
@@ -78,13 +79,13 @@
       const at = msOf(r.at);
       const ranToday = at !== null && dayFmt.format(at) === today;
       const echecs = (Array.isArray(r.echecs) ? r.echecs : []).filter((e) => isObj(e) && (txt(e.cause) || txt(e.etape)));
-      if (ranToday && echecs.length) add(2, TITLES.echec, txt(echecs[0].cause) || txt(echecs[0].etape) || ACTIONS.echec);
+      if (ranToday && echecs.length) add(2, TITLES.echec, txt(echecs[0].cause) || txt(echecs[0].etape) || ACTIONS.echec, 'routine_echec');
       const due = (minutesOf(r.heure) ?? minutesOf(DEFAULT_HOUR)) + LATE_MIN;
-      if (!ranToday && h * 60 + m >= due) add(1, TITLES.pasTourne, ACTIONS.pasTourne);
+      if (!ranToday && h * 60 + m >= due) add(1, TITLES.pasTourne, ACTIONS.pasTourne, 'routine_absente');
     }
 
     const gen = snap ? msOf(snap.generated_at) : null;
-    if (gen !== null && t - gen > STALE_MS) add(1, TITLES.vieux, ACTIONS.vieux);
+    if (gen !== null && t - gen > STALE_MS) add(1, TITLES.vieux, ACTIONS.vieux, 'donnees_anciennes');
 
     const o = isObj(c.outlook) ? c.outlook : null;
     const cal = o && (isObj(o.calendar) ? o.calendar : o);

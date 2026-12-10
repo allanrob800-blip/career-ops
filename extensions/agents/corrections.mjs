@@ -4,12 +4,14 @@
 //       {id, at, souci, cause, type, etat, pr, sha, resume, rechute}; a duplicate id is refused.
 //   set --id <id> --etat en_service|a_valider|bloquee|annulee [--sha <sha>] [--pr <n>] → {"ok":true,"item"}
 //       The id must be a correction id (c-, then 8 to 32 of [a-z0-9-]).
+// The Cap session is the only writer (no lock). `set` changes etat, and sets sha / pr; it cannot clear them back to null.
+// A registry holding an item that fails validation is refused (the invalid ids or indexes are named), never rewritten.
 // Errors: {"ok":false,"error":"…"} and exit 1; a damaged registry is refused and left untouched.
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { getCareerOpsRoot } from '../../path-resolver.mjs';
 import { isMainModule } from '../../lib/is-main-module.mjs';
-import { readCorrections, writeCorrections, addCorrection, setCorrection, CORRECTION_ETATS } from './lib/corrections.mjs';
+import { readCorrectionsForWrite, writeCorrections, addCorrection, setCorrection, CORRECTION_ETATS } from './lib/corrections.mjs';
 
 const FLAGS = { add: ['file'], set: ['id', 'etat', 'sha', 'pr'] };
 const PLAIN_ID = /^c-[a-z0-9-]{8,32}$/;
@@ -25,7 +27,7 @@ function parseFlags(cmd, args) {
 }
 
 function readRegistry(root) {
-  try { return readCorrections(root); } catch (e) {
+  try { return readCorrectionsForWrite(root); } catch (e) {
     throw new Error(`cannot read data/corrections.json: ${e.message} (file left untouched)`);
   }
 }

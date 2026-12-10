@@ -73,3 +73,28 @@ test('CLI add reads a file, set changes etat; a damaged registry is refused and 
   assert.match(bad.out.error, /corrections\.json/);
   assert.equal(readFileSync(join(r, 'data', 'corrections.json'), 'utf8'), '{nope');
 }));
+
+test('set and add refuse a registry with an invalid item, byte-identical; extra fields on valid items are kept', () => withRoot(null, (r) => {
+  const file = join(r, 'data', 'corrections.json');
+  const f = join(r, 'entry.json');
+  writeFileSync(f, JSON.stringify(item({ id: 'c-20261209-bbbb' })));
+  const mixed = `${JSON.stringify({ schema: 1, items: [item(), item({ id: 'c-20261209-cccc', cause: 'x'.repeat(201) })] }, null, 2)}\n`;
+  writeFileSync(file, mixed);
+  for (const args of [['set', '--id', 'c-20261209-aaaa', '--etat', 'annulee'], ['add', '--file', f]]) {
+    const res = cli(r, args);
+    assert.equal(res.code, 1);
+    assert.match(res.out.error, /#1 \(c-20261209-cccc\)/);
+    assert.equal(readFileSync(file, 'utf8'), mixed);
+  }
+  writeFileSync(file, JSON.stringify({ schema: 1, items: [{ ...item(), futur: { a: 1 } }] }));
+  assert.equal(cli(r, ['set', '--id', 'c-20261209-aaaa', '--etat', 'en_service']).code, 0);
+  const kept = JSON.parse(readFileSync(file, 'utf8')).items[0];
+  assert.deepEqual([kept.etat, kept.futur], ['en_service', { a: 1 }]);
+}));
+
+test('at must carry Z or an offset', () => {
+  const doc = { schema: 1, items: [] };
+  for (const at of ['2026-12-09T08:00:00', '2026-12-09', '2026-12-09T08:00']) assert.throws(() => addCorrection(doc, item({ at })), undefined, at);
+  addCorrection(doc, item({ at: '2026-12-09T08:00:00+01:00' }));
+  assert.equal(doc.items.length, 1);
+});

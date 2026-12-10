@@ -10,7 +10,8 @@ export const CORRECTION_TYPES = ['donnees', 'code', 'exterieur'];
 export const CORRECTION_ETATS = ['en_service', 'a_valider', 'bloquee', 'annulee'];
 export const MAX_TEXT = 200;
 const ID = /^c-[a-z0-9-]{8,32}$/;
-const ISO = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/;
+// `at` must say its zone (Z or an offset): a zone-less time would shift the Paris-day filter of the snapshot.
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/;
 const CONTROL = /[\u0000-\u001F\u007F]/;
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const text = (v) => typeof v === 'string' && v.length >= 1 && v.length <= MAX_TEXT && !CONTROL.test(v);
@@ -45,6 +46,23 @@ export function readCorrections(root) {
   const doc = JSON.parse(raw);
   if (!isObj(doc) || doc.schema !== SCHEMA || !Array.isArray(doc.items)) throw new Error(`corrections.json must be {schema: ${SCHEMA}, items: []}`);
   return { schema: SCHEMA, items: doc.items.map(normalizeCorrection).filter(Boolean) };
+}
+
+/**
+ * The registry for a change: the raw items, unknown fields kept. Throws, naming the indexes (and ids) of the items that
+ * would be dropped by readCorrections, so a write never erases an entry. Absent file: empty registry.
+ */
+export function readCorrectionsForWrite(root) {
+  let raw;
+  try { raw = readFileSync(correctionsPath(root), 'utf8'); } catch (e) {
+    if (e && e.code === 'ENOENT') return { schema: SCHEMA, items: [] };
+    throw e;
+  }
+  const doc = JSON.parse(raw);
+  if (!isObj(doc) || doc.schema !== SCHEMA || !Array.isArray(doc.items)) throw new Error(`corrections.json must be {schema: ${SCHEMA}, items: []}`);
+  const bad = doc.items.map((it, i) => (normalizeCorrection(it) ? null : `#${i}${isObj(it) && typeof it.id === 'string' ? ` (${it.id.slice(0, 40)})` : ''}`)).filter(Boolean);
+  if (bad.length) throw new Error(`invalid items would be lost: ${bad.join(', ')}`);
+  return doc;
 }
 
 /** Writes the registry atomically: a temporary file beside it, then a rename over it. Throws on another shape. */

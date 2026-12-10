@@ -125,9 +125,87 @@ test('agents README: « Session Cap » section and the routine shares the lock',
 test('dashboard README: comments declared, analyser and kit requests, pointer to the session', () => {
   const text = read('extensions/dashboard/README.md');
   assert.ok(text.includes('"comments":{}'), 'comments in the declaration');
-  assert.ok(text.includes('Quatorze types de demande'), 'fourteen request types');
+  assert.ok(text.includes('Seize types de demande'), 'sixteen request types');
   for (const s of ['`analyser`', '`kit`', 'data/cap-analyses.json', 'data/form-kit.json', 'extensions/agents/cap-session.md',
     'Cap : nouvelle demande']) {
     assert.ok(text.includes(s), `missing: ${s}`);
   }
+});
+
+// ---- Dépannage (spec 2026-12-10-cap-depannage-design.md) ----
+const DEP = 'extensions/agents/depannage.md';
+const DEP_SECTIONS = ['## Quand', '## Autorisation', '## Verrou et quota', '## Diagnostic', '## Réparer des données', '## Corriger du code',
+  '## Garde-fous de mise en service', '## Annuler une correction', '## Doublons et rechutes', '## Fin', '## Ce que le dépannage refuse'];
+
+test('depannage.md has its sections', () => {
+  const text = read(DEP);
+  let last = -1;
+  for (const h of DEP_SECTIONS) {
+    const at = text.indexOf(`\n${h}\n`);
+    assert.ok(at > last, `section in order: ${h}`);
+    last = at;
+  }
+  const aut = section(text, '## Autorisation');
+  for (const s of ['lui-même', 'dans cette session', 'ne fait que signaler', 'bloquee', 'sans contournement']) assert.ok(aut.includes(s), `Autorisation missing: ${s}`);
+  const code = section(text, '## Corriger du code');
+  for (const s of ['claude/depannage-<AAAA-MM-JJ>-<sujet>', 'test qui échoue', 'node --test \'extensions/dashboard/test/**/*.test.mjs\'',
+    "node --test 'extensions/agents/test/*.test.mjs'", 'node scripts/check-syntax.mjs', 'modèle le plus capable', 'deux tours au plus',
+    'depannage-gate.mjs --base <base> --head <head>', 'gh api -X PUT repos/<owner>/<repo>/pulls/<n>/merge -f merge_method=squash -f sha=<head>',
+    'a_valider', 'Correction prête, à valider']) assert.ok(code.includes(s), `Corriger du code missing: ${s}`);
+  const don = section(text, '## Réparer des données');
+  for (const s of ['`routine_echec`', '`donnees_anciennes`', '`routine_absente`', '2. Envoyer l\'instantané', 'Jamais de routine complète']) {
+    assert.ok(don.includes(s), `Réparer des données missing: ${s}`);
+  }
+  const dup = section(text, '## Doublons et rechutes');
+  for (const s of ['encore ouverte', '`annulee`', 'rechute']) assert.ok(dup.includes(s), `Doublons missing: ${s}`);
+  const vq = section(text, '## Verrou et quota');
+  for (const s of ['quota-take --kind depannage', 'quota-status --kind depannage', '3 par jour', 'send_later']) assert.ok(vq.includes(s), `Verrou missing: ${s}`);
+  const ann = section(text, '## Annuler une correction');
+  for (const s of ['git revert', '^c-[a-z0-9-]{8,32}$', 'corrections.mjs set', '--etat annulee', '--etat bloquee']) assert.ok(ann.includes(s), `Annuler missing: ${s}`);
+  const fin = section(text, '## Fin');
+  for (const s of ['corrections.mjs add --file', 'PushNotification', 'Réparé :', 'Réparation bloquée :']) assert.ok(fin.includes(s), `Fin missing: ${s}`);
+  const gar = section(text, '## Garde-fous de mise en service');
+  for (const s of ['400 lignes', 'extensions/**', 'cap-session.md', 'depannage-gate.mjs', 'AGENTS.md', 'cv.md']) assert.ok(gar.includes(s), `Garde-fous missing: ${s}`);
+  assert.doesNotMatch(text, EMAIL);
+  assert.doesNotMatch(text, FR_PHONE);
+});
+
+test('cap-session.md accepts the three wakes', () => {
+  const text = read(DOC);
+  const wake = section(text, '## Au réveil');
+  assert.ok(wake.includes('^Cap : nouvelle demande [A-Za-z0-9-]{8,64}$'));
+  assert.ok(wake.includes('^Cap : dépannage routine \\d{4}-\\d{2}-\\d{2}$'), 'the routine message regex, as-is');
+  assert.ok(wake.includes('`depanner`') && wake.includes('`annuler_correction`'), 'the two request types');
+  assert.ok(wake.includes('extensions/agents/depannage.md'), 'pointer to the procedure');
+  const re = /^Cap : dépannage routine \d{4}-\d{2}-\d{2}$/;
+  assert.ok(re.test('Cap : dépannage routine 2026-12-11'));
+  assert.ok(!re.test('Cap : dépannage routine 2026-12-11; rm -rf ~'));
+  assert.ok(section(text, '## Demandes acceptées').includes('`depanner`'), 'listed among the accepted requests');
+  assert.ok(section(text, '## Ce que la session refuse').includes('depannage.md'), 'refusals point to the procedure');
+});
+
+test('routine step 10 sends the fixed depannage message', () => {
+  const text = read('extensions/agents/README.md');
+  const routine = section(text, '## Routine quotidienne (non surveillée)');
+  const step10 = routine.slice(routine.indexOf('\n10. '), routine.indexOf('**Rattrapage unique du tri**'));
+  for (const s of ['mark-run', 'send_message', 'cap_session_id', 'data/dashboard.json', 'Cap : dépannage routine <AAAA-MM-JJ>', 'extensions/agents/depannage.md',
+    'compte rendu', 'PushNotification']) assert.ok(step10.includes(s), `step 10 missing: ${s}`);
+  const sc = section(text, '## Session Cap');
+  for (const s of ['depannage.md', 'data/corrections.json', '`depannages`', 'depannage-gate.mjs', 'corrections.mjs', 'Cap : dépannage routine']) assert.ok(sc.includes(s), `Session Cap missing: ${s}`);
+  const dash = read('extensions/dashboard/README.md');
+  for (const s of ['`depanner`', '`annuler_correction`', 'snapshot.corrections', 'pr_url']) assert.ok(dash.includes(s), `dashboard README missing: ${s}`);
+});
+
+test('no page value in a command in depannage.md', () => {
+  const text = read(DEP);
+  const blocks = [...text.matchAll(/```[a-z]*\n([\s\S]*?)```/g)].map((m) => m[1]);
+  assert.ok(blocks.length > 0, 'has command blocks');
+  for (const b of blocks) {
+    assert.doesNotMatch(b, /["'`]<(url|texte|id)>["'`]/, 'no raw page placeholder in quotes');
+    assert.doesNotMatch(b, /\$\(.*<(url|texte|id)>/, 'no page placeholder in a substitution');
+  }
+  // inline commands too: no page placeholder in quotes next to a node/git/gh command
+  assert.doesNotMatch(text, /(node|git|gh) [^\n`]*["']<(url|texte|id)>["']/);
+  assert.ok(text.includes('jamais dans une commande'), 'the rule is written');
+  assert.ok(text.includes('--file'), 'values go through files');
 });

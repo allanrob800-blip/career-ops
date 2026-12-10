@@ -57,7 +57,7 @@
   function assemble() {
     const meta = snapDocs && snapDocs.get('meta');
     if (!isObj(meta) || !Array.isArray(meta.parts) || meta.generation == null) return null;
-    const out = { apps: [], offers: [], reports: [], proposals: [], ecartees_triage: [] };
+    const out = { apps: [], offers: [], reports: [], proposals: [], ecartees_triage: [], analyses: [] };
     for (const path of meta.parts) {
       if (typeof path !== 'string') return null;
       const id = path.split('/')[1];

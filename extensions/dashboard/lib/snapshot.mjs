@@ -374,6 +374,18 @@ function followupsDue(trackerContent, followupsContent, statusLogContent, today)
   return { due, byNum };
 }
 
+const ANALYSES_DAYS = 30;
+// snapshot.analyses: the « Analyser cette offre » requests of the last 30 days (data/cap-analyses.json), oldest first.
+// The pasted text stays in the registry.
+function analysesFor(items, now) {
+  if (!isObj(items)) return [];
+  const since = now.getTime() - ANALYSES_DAYS * 86400000;
+  return Object.entries(items)
+    .filter(([, it]) => isObj(it) && Date.parse(it.requested_at) >= since)
+    .map(([id, it]) => ({ id, url: it.url, state: it.state, num: it.num ?? null, raison: it.raison ?? null, requested_at: it.requested_at }))
+    .sort((a, b) => (a.requested_at === b.requested_at ? (a.id < b.id ? -1 : 1) : a.requested_at < b.requested_at ? -1 : 1));
+}
+
 export function buildSnapshot(input) {
   const now = input.now;
   const today = parisDay(now);
@@ -502,6 +514,7 @@ export function buildSnapshot(input) {
     proposals,
     companies,
     ecartees_triage: ecarteesTriage,
+    analyses: analysesFor(input.capAnalyses, now),
     routine: routineFor(input.routineState, input.profileYaml),
     bilan: computeBilan({
       scanHistoryContent: input.scanHistoryContent,

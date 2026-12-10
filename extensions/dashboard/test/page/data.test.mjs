@@ -405,6 +405,24 @@ test('assemble (Cap): an ecartees_triage part lands in snapshot.ecartees_triage 
   } finally { await q.close(); }
 });
 
+test('assemble (Cap): an analyses part lands in snapshot.analyses (default [])', async () => {
+  const docs = gen('g1');
+  const item = { id: 'a', url: 'https://jobs.exemple.test/1', state: 'en_attente', num: null, raison: null, requested_at: '2026-11-26T06:00:00.000Z' };
+  docs['snapshot/analyses-g1-0'] = { generation: 'g1', items: [item] };
+  docs['snapshot/meta'].parts.push('snapshot/analyses-g1-0');
+  const p = await open(docs);
+  try {
+    await settle(p);
+    assert.deepEqual((await last(p)).snapshot.analyses, [item]);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  const q = await open(gen('g2'));
+  try {
+    await settle(q);
+    assert.deepEqual((await last(q)).snapshot.analyses, []);
+  } finally { await q.close(); }
+});
+
 // final wave F6: two requests in the same millisecond never tie on created_at, so the latest one wins
 test('created_at is strictly increasing within the page, even in the same millisecond; expectedStatus follows it', async () => {
   const p = await open(withApps(APPS));

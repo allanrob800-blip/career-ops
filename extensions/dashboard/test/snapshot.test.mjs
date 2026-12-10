@@ -826,3 +826,18 @@ test('unreadable form-kit.json is ignored', () => {
   assert.ok(!s.kit.some((k) => k.key === 'mobility'));
   assert.ok(!buildSnapshot({ ...loadFixtureInput(NOW), formKitJson: null }).kit.some((k) => k.key === 'mobility'));
 });
+
+test('snapshot.analyses lists the registry of the last 30 days, without the pasted text', () => {
+  const item = (o) => ({ url: 'https://jobs.lima-exemple.test/1', text: 'secret text', requested_at: '2026-11-26T09:00:00Z', state: 'en_attente', num: null, raison: null, ...o });
+  const capAnalyses = {
+    b: item({ requested_at: '2026-11-27T08:00:00Z', state: 'faite', num: 12 }),
+    a: item({ requested_at: '2026-11-26T09:00:00Z', state: 'texte_requis', raison: 'page illisible' }),
+    old: item({ requested_at: '2026-10-01T09:00:00Z', state: 'faite', num: 3 }),
+  };
+  const s = buildSnapshot({ ...loadFixtureInput(NOW), capAnalyses });
+  assert.deepEqual(s.analyses, [
+    { id: 'a', url: 'https://jobs.lima-exemple.test/1', state: 'texte_requis', num: null, raison: 'page illisible', requested_at: '2026-11-26T09:00:00Z' },
+    { id: 'b', url: 'https://jobs.lima-exemple.test/1', state: 'faite', num: 12, raison: null, requested_at: '2026-11-27T08:00:00Z' },
+  ]);
+  assert.deepEqual(buildSnapshot(loadFixtureInput(NOW)).analyses, []);
+});

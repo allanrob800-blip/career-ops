@@ -2,14 +2,15 @@
 // Mechanical gate for an automatic merge of a "dépannage" code fix. Reads a git range, never merges; it only creates and removes temporary git worktrees (and prunes).
 //   node extensions/agents/depannage-gate.mjs --base <sha> --head <sha> [--repo <dir>] [--no-remote-check]
 //   → exit 0 {"ok":true,"raisons":[]} | exit 3 {"ok":false,"raisons":[...]} | exit 1 usage or git error
-// Allowed zone: extensions/** minus PROTECTED (case-insensitive; any path containing "lock" is protected too).
+// Allowed zone: extensions/** minus PROTECTED (case-insensitive; any path containing "lock" is protected too, and so is
+// every Markdown file under extensions/: the READMEs, procedures, specs and plans the session and the routine follow).
 // Refused: a file outside the zone, a protected file, more than 400 changed lines, a --base that is not the
 // current origin/main (skipped with --no-remote-check), and in *.test.mjs files:
 //  - STATIC tripwire (cheap, fail-closed, easy to fool): a deleted test file; an added line holding .skip .todo .only
 //    (with or without "(") or a skip/todo/only key (quoted or shorthand: { skip }, { 'skip': true }, skip: true,);
 //    more test(/it(/describe( calls removed than added, counted after stripping comments and string literals.
 //  - DYNAMIC guard (the real check, default on, --no-run-tests to skip): every modified *.test.mjs is run with
-//    `node --test` at head (the --repo tree) and at base (temporary detached worktree). Fewer tests at head, more
+//    `node --test` at head and at base (each in a temporary detached worktree, see below). Fewer tests at head, more
 //    skipped+todo at head, or a run that times out (120 s) or does not report a summary → refused. Both runs happen in
 //    temporary detached worktrees of the exact commits (--base and --head, never the --repo working tree), with the
 //    repo's node_modules symlinked in, a minimal environment (PATH HOME TZ LANG NODE_PATH only) and the TAP report read
@@ -27,7 +28,8 @@ import { isMainModule } from '../../lib/is-main-module.mjs';
 
 export const ZONE = 'extensions/';
 export const MAX_LINES = 400;
-/** Protected paths: an entry ending in "/**" is a directory prefix, any other entry is an exact path. */
+// Protected paths: an entry ending in "/**" is a directory prefix; "<dir>/**/*<suffix>" is any file under <dir> whose
+// name ends in <suffix>; any other entry is an exact path.
 export const PROTECTED = [
   'AGENTS.md',
   'CLAUDE.md',
@@ -41,6 +43,8 @@ export const PROTECTED = [
   'extensions/agents/depannage-gate.mjs',
   'extensions/agents/test/depannage-gate.test.mjs',
   'extensions/agents/cap-session.mjs',
+  // every procedure, README, spec and plan: the routine and the session follow them literally
+  'extensions/**/*.md',
   // dependencies of the protected files
   'extensions/agents/select-for-prep.mjs',
   'extensions/agents/lib/**',
@@ -63,6 +67,8 @@ export function isProtected(path) {
   if (p.includes(PROTECTED_WORD)) return true;
   return PROTECTED.some((raw) => {
     const e = raw.toLowerCase();
+    const deep = e.indexOf('/**/*');
+    if (deep >= 0) return p.startsWith(e.slice(0, deep + 1)) && p.endsWith(e.slice(deep + 5));
     return e.endsWith('/**') ? p.startsWith(e.slice(0, -2)) : p === e;
   });
 }

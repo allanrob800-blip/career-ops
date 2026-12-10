@@ -98,3 +98,27 @@ test('at must carry Z or an offset', () => {
   addCorrection(doc, item({ at: '2026-12-09T08:00:00+01:00' }));
   assert.equal(doc.items.length, 1);
 });
+
+// ---- the dépannage queue (data/depannage-a-faire.json), read and emptied by the Cap session (F1) ----
+const qItem = (request_id, extra = {}) => ({ request_id, type: 'depanner', souci: 'routine_echec', at: '2026-12-10T07:10:00.000Z', ...extra });
+test('CLI queue lists the dépannage queue, queue-done removes one request; a bad id or a damaged queue is refused', () => withRoot(null, (r) => {
+  const file = join(r, 'data', 'depannage-a-faire.json');
+  assert.deepEqual(cli(r, ['queue']), { code: 0, out: { ok: true, items: [] } });
+  writeFileSync(file, JSON.stringify({ schema: 1, items: [qItem('0b4e1c2a-1111-4a4a-8888-aaaaaaaaaaaa'), qItem('d2', { type: 'annuler_correction', souci: undefined, id: 'c-20261209-aaaa' })] }));
+  assert.deepEqual(cli(r, ['queue']).out.items.map((x) => x.request_id), ['0b4e1c2a-1111-4a4a-8888-aaaaaaaaaaaa', 'd2']);
+  assert.deepEqual(cli(r, ['queue-done', '--request', '0b4e1c2a-1111-4a4a-8888-aaaaaaaaaaaa']), { code: 0, out: { ok: true, removed: true, left: 1 } });
+  assert.deepEqual(cli(r, ['queue-done', '--request', '0b4e1c2a-1111-4a4a-8888-aaaaaaaaaaaa']), { code: 0, out: { ok: true, removed: false, left: 1 } });
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).items.map((x) => x.request_id), ['d2']);
+  for (const args of [['queue-done'], ['queue-done', '--request', 'x y'], ['queue-done', '--request', '../d2'], ['queue', '--request', 'd2']]) {
+    assert.equal(cli(r, args).code, 1, args.join(' '));
+  }
+  writeFileSync(file, '{nope');
+  for (const args of [['queue'], ['queue-done', '--request', 'd2']]) {
+    const bad = cli(r, args);
+    assert.equal(bad.code, 1);
+    assert.match(bad.out.error, /depannage-a-faire\.json/);
+  }
+  assert.equal(readFileSync(file, 'utf8'), '{nope');
+  writeFileSync(file, JSON.stringify({ schema: 1, items: [qItem('d1', { souci: 'outlook' })] }));
+  assert.equal(cli(r, ['queue']).code, 1, 'an invalid item is refused, not dropped');
+}));

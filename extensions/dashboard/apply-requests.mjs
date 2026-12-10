@@ -16,8 +16,10 @@
 // remettre / ecarter write data/cap-offres.json (par_candidat) and remettre_url adds a line to data/pipeline.md, likewise once.
 // analyser writes data/cap-analyses.json (the page's « Analyser cette offre », worked off by the Cap session) and kit
 // data/form-kit.json (answers shown in the form kit), likewise once.
-// depanner and annuler_correction write nothing: they are only marked applied (the repair session acts on waking);
-// annuler_correction reads data/corrections.json to refuse a correction that cannot be undone.
+// depanner and annuler_correction are queued in data/depannage-a-faire.json (one item per request id, 20 at most), likewise
+// once: the Cap session handles the queue on its next wake, whoever applied the requests (the session or the routine).
+// annuler_correction reads data/corrections.json to refuse a correction that cannot be undone (not code, not en_service,
+// or no sha to revert).
 // Every non-dry-run pass also removes the recruiter contact of the dossiers whose row is Rejected, Discarded or SKIP.
 import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync, existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -37,6 +39,7 @@ import { keyOf, scanIndex, pendingKeys } from './lib/cap-view.mjs';
 import { readPrepRequests, writePrepRequests } from '../agents/lib/prep-requests.mjs';
 import { readCapAnalyses, writeCapAnalyses } from '../agents/lib/cap-analyses.mjs';
 import { readCorrections } from '../agents/lib/corrections.mjs';
+import { readQueue, writeQueue, enqueue, REQUEST_ID } from '../agents/lib/depannage-queue.mjs';
 import { exclusion, loadInput } from '../agents/select-for-prep.mjs';
 
 const execFileP = promisify(execFile);
@@ -535,6 +538,45 @@ function kitSession(writeText = writeTextAtomic) {
   };
 }
 
+// « Faire réparer » / « Annuler » requests of one run: data/depannage-a-faire.json, written once. A request id already
+// queued is not queued again; a full queue (20) refuses the request; an unreadable queue refuses them all, untouched.
+function queueSession(writeQ = writeQueue) {
+  let root = null;
+  let doc = null;
+  let changed = false;
+  let readError = null;
+  return {
+    apply(data, id) {
+      const requestId = typeof id === 'string' ? docId(id) : '';
+      if (!REQUEST_ID.test(requestId)) return 'identifiant de demande illisible';
+      if (readError) return readError;
+      if (!doc) {
+        try { root = getCareerOpsRoot(); doc = readQueue(root); } catch (e) {
+          readError = short(`cannot read data/depannage-a-faire.json: ${e.message}`);
+          return readError;
+        }
+      }
+      const item = { request_id: requestId, type: data.type, at: new Date(Date.parse(data.created_at)).toISOString(),
+        ...(data.type === 'depanner' ? { souci: data.souci } : { id: data.id }) };
+      try {
+        if (enqueue(doc, item) === 'added') changed = true;
+      } catch (e) {
+        return e && e.code === 'QUEUE_FULL' ? 'file de dépannage pleine' : short(e.message);
+      }
+      return null;
+    },
+    save() {
+      if (!changed) return null;
+      try {
+        writeQ(root, doc);
+        return null;
+      } catch (e) {
+        return short(`cannot write data/depannage-a-faire.json: ${e.message}`);
+      }
+    },
+  };
+}
+
 // The tracker row of a ref: {status, company, role}, or null.
 function trackerRow(ref) {
   const content = trackerContent();
@@ -548,7 +590,7 @@ function trackerRow(ref) {
   return null;
 }
 
-async function applyOne(entry, dryRun, { dossiers, prep, followups, cap, pipeline, analyses, kit }) {
+async function applyOne(entry, dryRun, { dossiers, prep, followups, cap, pipeline, analyses, kit, queue }) {
   const id = entry.id;
   const data = entry.data;
   const reject = (reason, seen) => ({ id, state: 'rejected', reason, applied_at: null, ...(seen ? { from_status_seen: seen } : {}) });
@@ -591,14 +633,17 @@ async function applyOne(entry, dryRun, { dossiers, prep, followups, cap, pipelin
     if (refused) return reject(refused);
     return done();
   }
-  if (data.type === 'depanner') return done();
   if (data.type === 'annuler_correction') {
     let found;
     try { found = readCorrections(getCareerOpsRoot()).items.find((c) => c.id === data.id); } catch (e) {
       return reject(short(`cannot read data/corrections.json: ${e.message}`));
     }
     if (!found) return reject('correction introuvable');
-    if (found.type !== 'code' || found.etat !== 'en_service') return reject('correction non annulable');
+    if (found.type !== 'code' || found.etat !== 'en_service' || !found.sha) return reject('correction non annulable');
+  }
+  if (data.type === 'depanner' || data.type === 'annuler_correction') {
+    const refused = queue.apply(data, id);
+    if (refused) return reject(refused);
     return done();
   }
   if (data.type === 'relance') {
@@ -649,12 +694,12 @@ function byCreated(a, b) {
  * Pending entries only, oldest first. Returns the results in the order they were applied.
  * writeStore(root, store) writes the dossier store at the end of the run (default writeDossiers; injectable for tests).
  */
-export async function applyRequests(entries, { dryRun = false, writeStore = writeDossiers, writePrep = writePrepRequests, writeFollowups = writeTextAtomic, writeCapOffres: writeCap = writeCapOffres, writePipeline = writeTextAtomic, writeCapAnalyses: writeAnalyses = writeCapAnalyses, writeFormKit = writeTextAtomic } = {}) {
+export async function applyRequests(entries, { dryRun = false, writeStore = writeDossiers, writePrep = writePrepRequests, writeFollowups = writeTextAtomic, writeCapOffres: writeCap = writeCapOffres, writePipeline = writeTextAtomic, writeCapAnalyses: writeAnalyses = writeCapAnalyses, writeFormKit = writeTextAtomic, writeDepannageQueue = writeQueue } = {}) {
   const pending = (Array.isArray(entries) ? entries : [])
     .filter((e) => isObj(e) && isObj(e.data) && e.data.state === 'pending')
     .sort(byCreated);
-  const sessions = { dossiers: dossierSession(writeStore), prep: prepSession(writePrep), followups: followupsSession(writeFollowups), cap: capSession(writeCap), pipeline: pipelineSession(writePipeline), analyses: analysesSession(writeAnalyses), kit: kitSession(writeFormKit) };
-  const sessionOf = (type) => (isDossierType(type) ? sessions.dossiers : type === 'preparer' ? sessions.prep : type === 'relance' ? sessions.followups : Object.hasOwn(SORT_VERDICT, type) ? sessions.cap : type === 'remettre_url' ? sessions.pipeline : type === 'analyser' ? sessions.analyses : type === 'kit' ? sessions.kit : null);
+  const sessions = { dossiers: dossierSession(writeStore), prep: prepSession(writePrep), followups: followupsSession(writeFollowups), cap: capSession(writeCap), pipeline: pipelineSession(writePipeline), analyses: analysesSession(writeAnalyses), kit: kitSession(writeFormKit), queue: queueSession(writeDepannageQueue) };
+  const sessionOf = (type) => (isDossierType(type) ? sessions.dossiers : type === 'preparer' ? sessions.prep : type === 'relance' ? sessions.followups : Object.hasOwn(SORT_VERDICT, type) ? sessions.cap : type === 'remettre_url' ? sessions.pipeline : type === 'analyser' ? sessions.analyses : type === 'kit' ? sessions.kit : type === 'depanner' || type === 'annuler_correction' ? sessions.queue : null);
   const out = [];
   for (const entry of pending) out.push({ result: await applyOne(entry, dryRun, sessions), version: entry.version });
   if (!dryRun) {

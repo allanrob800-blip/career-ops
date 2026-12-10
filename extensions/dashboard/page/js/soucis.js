@@ -9,6 +9,9 @@
  *     now:   ms since the epoch (or a Date).
  *
  * `repair` is what « Faire réparer » asks for: 'routine_echec', 'routine_absente', 'donnees_anciennes', else null.
+ * A repairable souci that the Cap session already repaired (snapshot.corrections: same souci, etat en_service, `at` later
+ * than the timestamp the souci comes from: routine.at for the routine soucis, generated_at for old data) keeps its title,
+ * reads « Réparé, vérifié à la prochaine routine » and has no repair (nothing to ask again).
  * The soucis, in this order:
  *   - the routine ran this morning (Paris) and noted a failure (snapshot.routine.echecs), gravite 2;
  *   - the routine has not run today (Paris), one hour after its hour (snapshot.routine.heure), gravite 1;
@@ -41,6 +44,7 @@
     reveil: 'Vos demandes attendront la routine de demain matin.',
     refus: 'Raison non précisée.',
     echec: 'Étape non précisée.',
+    repare: 'Réparé, vérifié à la prochaine routine',
   };
   // Outlook codes that mean « not connected » (refused, missing, to approve); the others are passing errors.
   const REFUSED = new Set(['needs_reauth', 'server_not_connected', 'selection_required', 'server_not_found', 'not_in_manifest',
@@ -71,6 +75,10 @@
     const snap = isObj(state) && isObj(state.snapshot) ? state.snapshot : null;
     const out = [];
     const add = (gravite, titre, action, repair = null) => out.push({ gravite, titre, action, repair });
+    // A repair in service for `souci`, done after `since` (ms): the souci is shown as repaired, with nothing to ask.
+    const fixes = snap && Array.isArray(snap.corrections) ? snap.corrections.filter(isObj) : [];
+    const repaired = (souci, since) => since !== null && fixes.some((x) => x.souci === souci && x.etat === 'en_service' && (msOf(x.at) ?? -Infinity) > since);
+    const addRepairable = (gravite, titre, action, repair, since) => (repaired(repair, since) ? add(gravite, titre, ACTIONS.repare) : add(gravite, titre, action, repair));
     const today = dayFmt.format(t);
     const [h, m] = hmFmt.format(t).split(':').map(Number);
 
@@ -79,13 +87,13 @@
       const at = msOf(r.at);
       const ranToday = at !== null && dayFmt.format(at) === today;
       const echecs = (Array.isArray(r.echecs) ? r.echecs : []).filter((e) => isObj(e) && (txt(e.cause) || txt(e.etape)));
-      if (ranToday && echecs.length) add(2, TITLES.echec, txt(echecs[0].cause) || txt(echecs[0].etape) || ACTIONS.echec, 'routine_echec');
+      if (ranToday && echecs.length) addRepairable(2, TITLES.echec, txt(echecs[0].cause) || txt(echecs[0].etape) || ACTIONS.echec, 'routine_echec', at);
       const due = (minutesOf(r.heure) ?? minutesOf(DEFAULT_HOUR)) + LATE_MIN;
-      if (!ranToday && h * 60 + m >= due) add(1, TITLES.pasTourne, ACTIONS.pasTourne, 'routine_absente');
+      if (!ranToday && h * 60 + m >= due) addRepairable(1, TITLES.pasTourne, ACTIONS.pasTourne, 'routine_absente', at);
     }
 
     const gen = snap ? msOf(snap.generated_at) : null;
-    if (gen !== null && t - gen > STALE_MS) add(1, TITLES.vieux, ACTIONS.vieux, 'donnees_anciennes');
+    if (gen !== null && t - gen > STALE_MS) addRepairable(1, TITLES.vieux, ACTIONS.vieux, 'donnees_anciennes', gen);
 
     const o = isObj(c.outlook) ? c.outlook : null;
     const cal = o && (isObj(o.calendar) ? o.calendar : o);

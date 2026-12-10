@@ -167,6 +167,10 @@
     const snap = state.snapshot;
     const apps = (Array.isArray(snap.apps) ? snap.apps : []).filter((a) => isObj(a) && Number.isInteger(a.num));
     const soucis = globalThis.CapSoucis ? CapSoucis.list(state, ctx, Date.now()) : [];
+    // A « Faire réparer » already asked is forgotten once its souci no longer offers a repair (repaired, or gone): the
+    // next failure shows the button again, not the old request line.
+    const repairs = new Set(soucis.map((s) => s.repair).filter(Boolean));
+    for (const k of [...ui.asked.keys()]) if (k.startsWith('repair:') && !repairs.has(k.slice(7))) ui.asked.delete(k);
     const proposals = CapUI.proposals.open(snap);
     const b = {
       banner: bannerHtml(soucis), repairs: repairsHtml(snap), week: weekHtml(snap), figures: figuresHtml(snap), interview: interviewHtml(ctx),

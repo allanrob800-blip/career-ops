@@ -476,3 +476,61 @@ test('no reparations group without corrections', async () => {
     } finally { await p.close(); }
   }
 });
+
+// ---- F5: a souci already repaired since the routine noted it ----
+const REPAIRED = 'Réparé, vérifié à la prochaine routine';
+const fix = (extra = {}) => ({ id: 'c-20261127-ffff', at: '2026-11-27T07:30:00.000Z', souci: 'routine_echec', cause: 'limite de débit', type: 'code', etat: 'en_service', pr: 42, sha: 'abc1234', resume: 'Pause entre deux appels', rechute: false, pr_url: null, ...extra });
+
+test('soucis: a souci repaired after the routine run reads « Réparé, vérifié à la prochaine routine », with nothing to ask', async () => {
+  const p = await openPage(browser, { url: server.url, now: NOW, manualStart: true, fake: { db: { docs: {} } } });
+  try {
+    const out = await p.page.evaluate((fixes) => {
+      const now = Date.parse('2026-11-27T10:00:00+01:00');
+      const routine = { at: '2026-11-27T06:12:00.000Z', echecs: [{ etape: 'Indeed', cause: 'limite de débit' }], heure: '07:00' };
+      const first = (corrections) => CapSoucis.list({ snapshot: { generated_at: '2026-11-27T09:00:00.000Z', routine, corrections } }, {}, now)[0];
+      return Object.fromEntries(Object.entries(fixes).map(([k, c]) => [k, first(c)]));
+    }, {
+      repaired: [fix()],
+      before: [fix({ at: '2026-11-27T06:00:00.000Z' })], // repaired before this run noted the failure: the failure is new
+      waiting: [fix({ etat: 'a_valider' })],
+      other: [fix({ souci: 'donnees_anciennes' })],
+      none: undefined,
+      hostile: [null, 'x', { souci: 'routine_echec', etat: 'en_service', at: 'pas une date' }],
+    });
+    assert.deepEqual(out.repaired, { gravite: 2, titre: 'La routine de ce matin a eu un souci', action: REPAIRED, repair: null });
+    for (const k of ['before', 'waiting', 'other', 'none', 'hostile']) {
+      assert.deepEqual(out[k], { gravite: 2, titre: 'La routine de ce matin a eu un souci', action: 'limite de débit', repair: 'routine_echec' }, k);
+    }
+  } finally { await p.close(); }
+});
+
+test('repaired souci: the banner says so and hides « Faire réparer »; a new failure brings the button back', async () => {
+  const p = await open({ docs: todayDocs({ echecs: [{ etape: 'Indeed', cause: 'limite de débit' }] }) });
+  // a new generation of the snapshot, with meta changed by `patch`
+  const sync = (patch) => p.page.evaluate(async (pt) => {
+    const db = await claude.use('db');
+    const gen = pt.gen;
+    const m = structuredClone(window.__fake.db.docs['snapshot/meta']);
+    for (const path of m.parts) {
+      const part = structuredClone(window.__fake.db.docs[path]);
+      part.generation = gen;
+      await db.doc(path).set(part);
+    }
+    await db.doc('snapshot/meta').set({ ...m, ...pt.meta, generation: gen });
+  }, patch);
+  try {
+    await p.page.locator('#repair-btn').click();
+    await p.page.waitForFunction(() => document.getElementById('repair-line')?.textContent === 'Envoyée à Claude');
+    // the session repaired it: the souci stays in the banner as repaired, no button and no stale request line
+    await sync({ gen: '2026-11-27T09:01:00.000Z', meta: { corrections: [fix()] } });
+    await p.page.locator('#today-banner .banner-action', { hasText: REPAIRED }).waitFor();
+    assert.equal(await p.page.locator('#repair-btn').count(), 0);
+    assert.equal(await p.page.locator('#repair-line').count(), 0);
+    // the next run fails again, after the repair: « Faire réparer » again, not the old « Envoyée à Claude »
+    await sync({ gen: '2026-11-27T09:02:00.000Z', meta: { routine: { at: '2026-11-27T08:40:00.000Z', echecs: [{ etape: 'Indeed', cause: 'limite de débit' }], heure: '07:00' } } });
+    await p.page.locator('#repair-btn').waitFor();
+    assert.equal(await p.page.locator('#today-banner .banner-action').innerText(), 'limite de débit');
+    assert.equal(await p.page.locator('#repair-line').count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});

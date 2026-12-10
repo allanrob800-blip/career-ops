@@ -21,6 +21,14 @@ test('gate refuses protected files inside extensions', () => {
   }
 });
 
+test('gate refuses every Markdown file under extensions (the procedures the session follows)', () => {
+  for (const p of ['extensions/agents/README.md', 'extensions/agents/depannage.md', 'extensions/dashboard/README.md',
+    'extensions/docs/specs/2026-12-10-cap-depannage-design.md', 'extensions/docs/plans/x.md', 'extensions/agents/Notes.MD']) {
+    assert.deepEqual(checkDiff({ files: [f(p)] }), { ok: false, raisons: [`fichier protégé : ${p}`] }, p);
+  }
+  assert.equal(checkDiff({ files: [f('extensions/agents/md-report.mjs')] }).ok, true, 'a non-Markdown file named md is not protected');
+});
+
 test('gate refuses files outside extensions', () => {
   const r = checkDiff({ files: [f('modes/oferta.md'), f('scan.mjs')] });
   assert.equal(r.ok, false);

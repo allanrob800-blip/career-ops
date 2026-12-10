@@ -16,6 +16,8 @@
 // remettre / ecarter write data/cap-offres.json (par_candidat) and remettre_url adds a line to data/pipeline.md, likewise once.
 // analyser writes data/cap-analyses.json (the page's « Analyser cette offre », worked off by the Cap session) and kit
 // data/form-kit.json (answers shown in the form kit), likewise once.
+// depanner and annuler_correction write nothing: they are only marked applied (the repair session acts on waking);
+// annuler_correction reads data/corrections.json to refuse a correction that cannot be undone.
 // Every non-dry-run pass also removes the recruiter contact of the dossiers whose row is Rejected, Discarded or SKIP.
 import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync, existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
@@ -34,6 +36,7 @@ import { readCapOffresForWrite, writeCapOffres, itemOf, isoOrNull } from '../age
 import { keyOf, scanIndex, pendingKeys } from './lib/cap-view.mjs';
 import { readPrepRequests, writePrepRequests } from '../agents/lib/prep-requests.mjs';
 import { readCapAnalyses, writeCapAnalyses } from '../agents/lib/cap-analyses.mjs';
+import { readCorrections } from '../agents/lib/corrections.mjs';
 import { exclusion, loadInput } from '../agents/select-for-prep.mjs';
 
 const execFileP = promisify(execFile);
@@ -68,6 +71,8 @@ const URL_MAX = 500;
 const TEXT_MAX = 20000;
 const KIT_KEYS = ['notice', 'salary_sentence', 'mobility'];
 const KIT_VALUE_MAX = 300;
+const SOUCIS = ['routine_echec', 'routine_absente', 'donnees_anciennes'];
+const CORRECTION_ID = /^c-[a-z0-9-]{8,32}$/;
 const isDossierType = (type) => typeof type === 'string' && Object.hasOwn(DOSSIER_UPDATES, type);
 
 const short = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 300) || 'set-status failed';
@@ -88,8 +93,12 @@ function isPostingUrl(url) {
 /** Returns an error string, or null when the request data is valid. */
 export function validate(data) {
   if (!isObj(data)) return 'missing or malformed data';
-  if (data.type !== 'status' && data.type !== 'note' && !isDossierType(data.type) && !REF_ONLY.has(data.type) && data.type !== 'remettre_url' && data.type !== 'analyser' && data.type !== 'kit' && !Object.hasOwn(SORT_VERDICT, data.type)) return 'unknown request type';
-  if (data.type === 'analyser') {
+  if (data.type !== 'status' && data.type !== 'note' && !isDossierType(data.type) && !REF_ONLY.has(data.type) && data.type !== 'remettre_url' && data.type !== 'analyser' && data.type !== 'kit' && data.type !== 'depanner' && data.type !== 'annuler_correction' && !Object.hasOwn(SORT_VERDICT, data.type)) return 'unknown request type';
+  if (data.type === 'depanner') {
+    if (typeof data.souci !== 'string' || !SOUCIS.includes(data.souci)) return 'souci must be routine_echec, routine_absente or donnees_anciennes';
+  } else if (data.type === 'annuler_correction') {
+    if (typeof data.id !== 'string' || !CORRECTION_ID.test(data.id)) return 'invalid correction id';
+  } else if (data.type === 'analyser') {
     if (!isPostingUrl(data.url)) return 'invalid url';
     if (data.text !== undefined && data.text !== null) {
       if (typeof data.text !== 'string' || data.text.length < 1 || data.text.length > TEXT_MAX) return 'text must be 1 to 20000 characters';
@@ -119,7 +128,7 @@ export function validate(data) {
     if (typeof data.prepared_at !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(data.prepared_at) || Number.isNaN(Date.parse(data.prepared_at))) {
       return 'prepared_at must be the ISO date of the dossier the page showed';
     }
-  } else if (isDossierType(data.type) || REF_ONLY.has(data.type) || data.type === 'remettre_url' || data.type === 'analyser' || data.type === 'kit') {
+  } else if (isDossierType(data.type) || REF_ONLY.has(data.type) || data.type === 'remettre_url' || data.type === 'analyser' || data.type === 'kit' || data.type === 'depanner' || data.type === 'annuler_correction') {
     // devalider, contacte, preparer, relance, remettre_url: nothing more to check
   } else if (Object.hasOwn(SORT_VERDICT, data.type)) {
     if (!isoOrNull(data.created_at)) return 'created_at must be an ISO timestamp';
@@ -580,6 +589,16 @@ async function applyOne(entry, dryRun, { dossiers, prep, followups, cap, pipelin
   if (data.type === 'analyser' || data.type === 'kit') {
     const refused = data.type === 'analyser' ? analyses.apply(data, id) : kit.apply(data);
     if (refused) return reject(refused);
+    return done();
+  }
+  if (data.type === 'depanner') return done();
+  if (data.type === 'annuler_correction') {
+    let found;
+    try { found = readCorrections(getCareerOpsRoot()).items.find((c) => c.id === data.id); } catch (e) {
+      return reject(short(`cannot read data/corrections.json: ${e.message}`));
+    }
+    if (!found) return reject('correction introuvable');
+    if (found.type !== 'code' || found.etat !== 'en_service') return reject('correction non annulable');
     return done();
   }
   if (data.type === 'relance') {

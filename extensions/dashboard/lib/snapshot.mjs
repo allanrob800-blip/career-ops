@@ -386,6 +386,29 @@ function analysesFor(items, now) {
     .sort((a, b) => (a.requested_at === b.requested_at ? (a.id < b.id ? -1 : 1) : a.requested_at < b.requested_at ? -1 : 1));
 }
 
+const CORRECTIONS_DAYS = 7;
+const CORRECTIONS_MAX = 20;
+const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+// The `repo` (owner/name) of data/dashboard.json, or null when absent or not that shape (and never "." / ".." parts).
+function repoOf(text) {
+  let doc = null;
+  try { doc = JSON.parse(String(text ?? '')); } catch { return null; }
+  const repo = isObj(doc) ? doc.repo : null;
+  return typeof repo === 'string' && REPO.test(repo) && repo.split('/').every((p) => p !== '.' && p !== '..') ? repo : null;
+}
+// snapshot.corrections: the repairs of the last 7 Paris days (data/corrections.json), newest first, 20 at most; pr_url
+// is the pull request link when the entry has a pr and dashboard.json names the repo.
+function correctionsFor(items, dashboardJson, now) {
+  if (!Array.isArray(items)) return [];
+  const since = addDaysIso(parisDay(now), -(CORRECTIONS_DAYS - 1));
+  const repo = repoOf(dashboardJson);
+  return items
+    .filter((it) => isObj(it) && Number.isFinite(Date.parse(it.at)) && parisDay(new Date(it.at)) >= since)
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+    .slice(0, CORRECTIONS_MAX)
+    .map((it) => ({ ...it, pr_url: repo && Number.isInteger(it.pr) && it.pr > 0 ? `https://github.com/${repo}/pull/${it.pr}` : null }));
+}
+
 export function buildSnapshot(input) {
   const now = input.now;
   const today = parisDay(now);
@@ -515,6 +538,7 @@ export function buildSnapshot(input) {
     companies,
     ecartees_triage: ecarteesTriage,
     analyses: analysesFor(input.capAnalyses, now),
+    corrections: correctionsFor(input.corrections, input.dashboardJson, now),
     routine: routineFor(input.routineState, input.profileYaml),
     bilan: computeBilan({
       scanHistoryContent: input.scanHistoryContent,

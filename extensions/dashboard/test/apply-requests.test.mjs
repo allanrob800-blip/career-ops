@@ -992,3 +992,64 @@ test('a throwing analyses or kit writer rejects only its own requests', async ()
     assert.equal(by.k.state, 'rejected'); assert.match(by.k.reason, /read-only/);
   } finally { if (prev === undefined) delete process.env.CAREER_OPS_ROOT; else process.env.CAREER_OPS_ROOT = prev; }
 });
+
+// ---- depanner / annuler_correction (Cap: ask for a repair, undo a code repair; both only noted, the session acts on waking) ----
+const corrFile = () => join(root(), 'data/corrections.json');
+const corr = (id, extra = {}) => ({ id, at: '2026-12-09T08:00:00Z', souci: 'routine_echec', cause: 'Cause fictive', type: 'code', etat: 'en_service', pr: 41, sha: 'abc1234', resume: 'Résumé fictif', rechute: false, ...extra });
+const depanner = (id, souci, extra = {}) => req(id, { type: 'depanner', souci, ...extra });
+const annuler = (id, cid, extra = {}) => req(id, { type: 'annuler_correction', id: cid, ...extra });
+const treeFiles = () => readdirSync(join(root(), 'data')).sort().join(',');
+
+test('apply-requests depanner validates souci', () => {
+  const before = treeFiles();
+  const { results } = run([
+    depanner('d1', 'routine_echec'),
+    depanner('d2', 'routine_absente'),
+    depanner('d3', 'donnees_anciennes'),
+    depanner('d4', 'outlook'),
+    depanner('d5', undefined),
+    depanner('d6', 'routine_echec; rm -rf'),
+    req('d7', { type: 'depanner', souci: ['routine_echec'] }),
+  ]);
+  assert.deepEqual(results.map((r) => r.state), ['applied', 'applied', 'applied', 'rejected', 'rejected', 'rejected', 'rejected']);
+  assert.ok(results.slice(0, 3).every((r) => r.reason === null && r.applied_at));
+  assert.equal(treeFiles(), before); // nothing written
+  assert.deepEqual(run([depanner('x', 'routine_echec')], ['--dry-run']).results.map((r) => r.state), ['would_apply']);
+});
+
+test('annuler_correction only for code en_service', () => {
+  writeFileSync(corrFile(), JSON.stringify({ schema: 1, items: [
+    corr('c-code-00000001'),
+    corr('c-code-00000002', { etat: 'annulee' }),
+    corr('c-code-00000003', { etat: 'a_valider' }),
+    corr('c-data-00000001', { type: 'donnees' }),
+    corr('c-ext-000000001', { type: 'exterieur' }),
+  ] }));
+  const before = readFileSync(corrFile(), 'utf8');
+  const { results } = run([
+    annuler('n1', 'c-code-00000001'),
+    annuler('n2', 'c-code-00000002'),
+    annuler('n3', 'c-code-00000003'),
+    annuler('n4', 'c-data-00000001'),
+    annuler('n5', 'c-ext-000000001'),
+    annuler('n6', 'c-nulle-0000001'),
+    annuler('n7', 'pas un id'),
+    req('n8', { type: 'annuler_correction' }),
+  ]);
+  assert.deepEqual(results.map((r) => r.state), ['applied', 'rejected', 'rejected', 'rejected', 'rejected', 'rejected', 'rejected', 'rejected']);
+  assert.deepEqual(results.slice(1, 5).map((r) => r.reason), Array(4).fill('correction non annulable'));
+  assert.equal(results[5].reason, 'correction introuvable');
+  assert.equal(readFileSync(corrFile(), 'utf8'), before); // read-only
+});
+
+test('annuler_correction with no registry is not found; with an unreadable one it is refused and the file is left as it is', () => {
+  assert.equal(run([annuler('n1', 'c-code-00000001')]).results[0].reason, 'correction introuvable');
+  assert.equal(existsSync(corrFile()), false);
+  writeFileSync(corrFile(), '{nope');
+  const { results } = run([annuler('n2', 'c-code-00000001'), depanner('d1', 'routine_echec')]);
+  const by = Object.fromEntries(results.map((r) => [r.id, r]));
+  assert.equal(by.n2.state, 'rejected');
+  assert.match(by.n2.reason, /corrections\.json/);
+  assert.equal(by.d1.state, 'applied');
+  assert.equal(readFileSync(corrFile(), 'utf8'), '{nope');
+});

@@ -392,3 +392,25 @@ test('export puts data/cap-analyses.json in snapshot.analyses; an unreadable fil
     assert.match(bad.stderr, /cap-analyses\.json/);
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
+
+test('unreadable corrections registry is refused and skipped by export', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'export-corr-'));
+  try {
+    const root = join(tmp, 'root');
+    cpSync(FIXTURE_ROOT, root, { recursive: true });
+    const env = { ...process.env, CAREER_OPS_ROOT: root, CAREER_OPS_TRACKER: '', CAREER_OPS_DATA_DIR: '', CAREER_OPS_PROFILE: '' };
+    const go = () => spawnSync('node', ['extensions/dashboard/export.mjs', ...PIN], { cwd: REPO, env, encoding: 'utf8' });
+    const meta = (r) => JSON.parse(r.stdout).docs.find((d) => d.path === 'snapshot/meta').data;
+    const entry = { id: 'c-20261126-aaaa', at: '2026-11-26T09:00:00Z', souci: 'routine_echec', cause: 'Cause fictive', type: 'code', etat: 'en_service', pr: null, sha: null, resume: 'Résumé fictif', rechute: false };
+    writeFileSync(join(root, 'data', 'corrections.json'), JSON.stringify({ schema: 1, items: [entry] }));
+    const ok = go();
+    assert.equal(ok.status, 0);
+    assert.deepEqual(meta(ok).corrections.map((x) => x.id), ['c-20261126-aaaa']);
+    writeFileSync(join(root, 'data', 'corrections.json'), '{nope');
+    const bad = go();
+    assert.equal(bad.status, 0);
+    assert.deepEqual(meta(bad).corrections, []);
+    assert.match(bad.stderr, /corrections\.json/);
+    assert.equal(readFileSync(join(root, 'data', 'corrections.json'), 'utf8'), '{nope');
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+});

@@ -701,3 +701,41 @@ test('requestRemettreUrl sends {type: remettre_url, url, created_at, state}; one
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });
+
+test('requestDepanner and requestAnnulerCorrection write and dedupe', async () => {
+  const p = await open({ ...gen('g1') });
+  try {
+    await settle(p);
+    await p.page.evaluate(() => Promise.all([CapData.requestDepanner('routine_echec'), CapData.requestDepanner('routine_echec')]));
+    await settle(p);
+    let reqs = await reqBodies(p);
+    assert.equal(reqs.length, 1);
+    assert.deepEqual(Object.keys(reqs[0]).sort(), ['created_at', 'souci', 'state', 'type']);
+    assert.deepEqual({ type: reqs[0].type, souci: reqs[0].souci, state: reqs[0].state }, { type: 'depanner', souci: 'routine_echec', state: 'pending' });
+    await p.page.evaluate(() => CapData.requestDepanner('routine_absente'));
+    await settle(p);
+    assert.equal((await reqBodies(p)).length, 2);
+    const r1 = await p.page.evaluate(() => Promise.all([CapData.requestAnnulerCorrection('c-code-00000001'), CapData.requestAnnulerCorrection('c-code-00000001')]));
+    assert.ok(r1[0].id && r1[0].id === r1[1].id);
+    await settle(p);
+    reqs = await reqBodies(p);
+    assert.equal(reqs.length, 3);
+    const a = reqs.find((b) => b.type === 'annuler_correction');
+    assert.deepEqual(Object.keys(a).sort(), ['created_at', 'id', 'state', 'type']);
+    assert.deepEqual([a.id, a.state], ['c-code-00000001', 'pending']);
+    await p.page.evaluate(() => CapData.requestAnnulerCorrection('c-code-00000002'));
+    await settle(p);
+    assert.equal((await reqBodies(p)).length, 4);
+    const bad = await p.page.evaluate(async () => {
+      const out = [];
+      for (const fn of [() => CapData.requestDepanner('outlook'), () => CapData.requestDepanner(''), () => CapData.requestDepanner(null), () => CapData.requestDepanner(['routine_echec']),
+        () => CapData.requestAnnulerCorrection('pas un id'), () => CapData.requestAnnulerCorrection('c-court'), () => CapData.requestAnnulerCorrection(`c-${'a'.repeat(33)}`), () => CapData.requestAnnulerCorrection('c-ABCDEFGHIJ'), () => CapData.requestAnnulerCorrection(null)]) {
+        try { await fn(); out.push('ok'); } catch (e) { out.push(e instanceof Error ? 'error' : 'other'); }
+      }
+      return out;
+    });
+    assert.deepEqual(bad, Array(9).fill('error'));
+    assert.equal((await reqBodies(p)).length, 4);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});

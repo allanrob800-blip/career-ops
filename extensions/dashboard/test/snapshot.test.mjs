@@ -841,3 +841,26 @@ test('snapshot.analyses lists the registry of the last 30 days, without the past
   ]);
   assert.deepEqual(buildSnapshot(loadFixtureInput(NOW)).analyses, []);
 });
+
+test('snapshot carries the last 7 days of corrections', () => {
+  const c = (id, at, extra = {}) => ({ id, at, souci: 'routine_echec', cause: 'Cause fictive', type: 'code', etat: 'en_service', pr: null, sha: null, resume: 'Résumé fictif', rechute: false, ...extra });
+  const items = [
+    c('c-out-00000001', '2026-11-20T22:30:00Z'), // 20 Nov 23:30 in Paris: the 8th day back
+    c('c-in-000000001', '2026-11-20T23:30:00Z'), // 21 Nov 00:30 in Paris: the 7th day
+    c('c-b-0000000002', '2026-11-26T09:00:00Z', { pr: 41 }),
+    c('c-a-0000000001', '2026-11-27T08:00:00Z', { pr: 42, type: 'donnees' }),
+  ];
+  const dashboardJson = JSON.stringify({ repo: 'exemple-org/cap.exemple' });
+  const s = buildSnapshot({ ...loadFixtureInput(NOW), corrections: items, dashboardJson });
+  assert.deepEqual(s.corrections.map((x) => x.id), ['c-a-0000000001', 'c-b-0000000002', 'c-in-000000001']);
+  assert.deepEqual(s.corrections.map((x) => x.pr_url), ['https://github.com/exemple-org/cap.exemple/pull/42', 'https://github.com/exemple-org/cap.exemple/pull/41', null]);
+  const many = Array.from({ length: 30 }, (_, i) => c(`c-m-${String(i).padStart(8, '0')}`, `2026-11-27T08:${String(i).padStart(2, '0')}:00Z`));
+  assert.equal(buildSnapshot({ ...loadFixtureInput(NOW), corrections: many }).corrections.length, 20);
+  const noRepo = (dj) => buildSnapshot({ ...loadFixtureInput(NOW), corrections: [c('c-p-00000001', '2026-11-27T08:00:00Z', { pr: 5 })], dashboardJson: dj }).corrections[0].pr_url;
+  assert.equal(noRepo('{}'), null);
+  assert.equal(noRepo(JSON.stringify({ repo: 'a/b c' })), null);
+  assert.equal(noRepo(JSON.stringify({ repo: 'a/b/../c' })), null);
+  assert.equal(noRepo('{nope'), null);
+  assert.equal(buildSnapshot({ ...loadFixtureInput(NOW), corrections: [c('c-q-00000001', '2026-11-27T08:00:00Z')], dashboardJson }).corrections[0].pr_url, null);
+  assert.deepEqual(buildSnapshot(loadFixtureInput(NOW)).corrections, []);
+});

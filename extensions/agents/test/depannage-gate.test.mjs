@@ -32,8 +32,38 @@ test('gate refuses deleted or skipped tests', () => {
   for (const line of ["test.skip('x', () => {});", "it.todo('x')", "test.only('x', fn)", "test('x', { skip: true }, fn)", "test('x', { todo: 'later' }, fn)"]) {
     assert.deepEqual(checkDiff({ files: [f('extensions/agents/test/a.test.mjs', { added: [line] })] }).raisons, ['test désactivé : extensions/agents/test/a.test.mjs'], line);
   }
+  for (const line of ["test('x', {skip: true}, fn)", "test('x', { timeout: 1000, skip: true }, fn)", '  skip: true,', "test('x', {todo:'x'}, fn)", "test.skip ('x', fn)", "describe.only ('x', fn)"]) {
+    assert.deepEqual(checkDiff({ files: [f('extensions/agents/test/a.test.mjs', { added: [line] })] }).raisons, ['test désactivé : extensions/agents/test/a.test.mjs'], line);
+  }
   assert.equal(checkDiff({ files: [f('extensions/agents/a.mjs', { added: ['x.skip(1)'] })] }).ok, true);
 });
+
+test('gate protects case-insensitively and the dependencies of protected files', () => {
+  for (const p of ['extensions/dashboard/page/js/Wake.js', 'extensions/agents/select-for-prep.mjs', 'extensions/agents/lib/x.mjs', 'extensions/dashboard/lib/db-lines.mjs', 'extensions/dashboard/lib/cap-view.mjs', 'extensions/Agents/LIB/y.mjs']) {
+    assert.deepEqual(checkDiff({ files: [f(p)] }).raisons, [`fichier protégé : ${p}`], p);
+  }
+});
+
+test('gate refuses tests removed inside a kept file, allows a move', () => {
+  const p = 'extensions/agents/test/a.test.mjs';
+  assert.deepEqual(checkDiff({ files: [f(p, { removed: ["test('a', () => {", '  assert.ok(1);', '});'], added: [] })] }).raisons, [`test supprimé : ${p}`]);
+  assert.equal(checkDiff({ files: [f(p, { removed: ["test('a', () => {"], added: ["test('a', () => {"] })] }).ok, true);
+});
+
+test('gate CLI removes a test block from a kept file and counts ++ lines', () => withRepo((d) => {
+  const base = git(d, 'rev-parse', 'HEAD');
+  const t = join(d, 'extensions', 'x', 'test', 'a.test.mjs');
+  writeFileSync(t, "test('a', () => {});\ntest('b', () => {});\n");
+  git(d, 'commit', '-qam', 'two tests');
+  const mid = git(d, 'rev-parse', 'HEAD');
+  writeFileSync(t, "test('a', () => {});\n");
+  git(d, 'commit', '-qam', 'drop b');
+  assert.deepEqual(gate(d, mid, 'HEAD').out.raisons, ['test supprimé : extensions/x/test/a.test.mjs']);
+  const before = git(d, 'rev-parse', 'HEAD');
+  writeFileSync(t, "test('a', () => {});\n++skip: true\n");
+  git(d, 'commit', '-qam', 'plus');
+  assert.deepEqual(gate(d, before, 'HEAD').out.raisons, ['test désactivé : extensions/x/test/a.test.mjs']);
+}));
 
 test('gate refuses diffs over 400 lines', () => {
   assert.equal(checkDiff({ files: [f('extensions/a.mjs', { addedCount: 300, deleted: 100 })] }).ok, true);

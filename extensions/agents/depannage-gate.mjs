@@ -5,6 +5,7 @@
 // Allowed zone: extensions/** minus PROTECTED. Refused: a file outside the zone, a protected file, a deleted test,
 // a disabled test (added line with .skip( .todo( .only( { skip { todo in *.test.mjs), more than 400 changed lines,
 // and a --base that is not the current origin/main (skipped with --no-remote-check).
+// The caller must `git fetch origin` before the remote check, and merge only the head that was checked.
 import { execFileSync } from 'node:child_process';
 import { posix } from 'node:path';
 import { isMainModule } from '../../lib/is-main-module.mjs';
@@ -25,18 +26,29 @@ export const PROTECTED = [
   'extensions/agents/depannage-gate.mjs',
   'extensions/agents/test/depannage-gate.test.mjs',
   'extensions/agents/cap-session.mjs',
+  // dependencies of the protected files
+  'extensions/agents/select-for-prep.mjs',
+  'extensions/agents/lib/**',
+  'extensions/dashboard/lib/db-lines.mjs',
+  'extensions/dashboard/lib/cap-view.mjs',
 ];
 /** Also protected: any path whose name contains this word (case-insensitive). */
 export const PROTECTED_WORD = 'lock';
-const DISABLERS = ['.skip(', '.todo(', '.only(', '{ skip', '{ todo'];
+// Fail-closed: .skip( .todo( .only( (spaces allowed) or an option key skip: todo: only: on an added test line.
+const DISABLER = /\.(skip|todo|only)\s*\(|\b(skip|todo|only)\s*:/;
+const CALL = /\b(test|it|describe)\s*\(/g;
+const countCalls = (lines) => lines.reduce((n, l) => n + (l.match(CALL) || []).length, 0);
 
 export function isProtected(path) {
   const p = path.toLowerCase();
   if (p.includes(PROTECTED_WORD)) return true;
-  return PROTECTED.some((e) => (e.endsWith('/**') ? path.startsWith(e.slice(0, -2)) : path === e));
+  return PROTECTED.some((raw) => {
+    const e = raw.toLowerCase();
+    return e.endsWith('/**') ? p.startsWith(e.slice(0, -2)) : p === e;
+  });
 }
 
-/** files: [{path, status, added: string[], deleted, addedCount}] → {ok, raisons}. Pure, no git. */
+/** files: [{path, status, added: string[], removed?: string[], deleted, addedCount}] → {ok, raisons}. Pure, no git. */
 export function checkDiff({ files }) {
   const raisons = [];
   let total = 0;
@@ -47,7 +59,11 @@ export function checkDiff({ files }) {
     if (isProtected(path)) { raisons.push(`fichier protégé : ${path}`); continue; }
     if (!path.endsWith('.test.mjs')) continue;
     if (file.status === 'D') raisons.push(`test supprimé : ${path}`);
-    else if ((file.added || []).some((l) => DISABLERS.some((d) => l.includes(d)))) raisons.push(`test désactivé : ${path}`);
+    else {
+      const added = file.added || [];
+      if (added.some((l) => DISABLER.test(l))) raisons.push(`test désactivé : ${path}`);
+      else if (countCalls(file.removed || []) > countCalls(added)) raisons.push(`test supprimé : ${path}`);
+    }
   }
   if (total > MAX_LINES) raisons.push(`diff trop long : ${total} lignes`);
   return { ok: raisons.length === 0, raisons };
@@ -76,7 +92,7 @@ export function readRange(repo, base, head) {
   const nameStatus = git(repo, ['diff', '--no-renames', '--name-status', '-z', ...range, '--']).split('\0');
   const files = new Map();
   for (let i = 0; i + 1 < nameStatus.length; i += 2) {
-    files.set(nameStatus[i + 1], { path: nameStatus[i + 1], status: nameStatus[i][0], added: [], deleted: 0, addedCount: 0 });
+    files.set(nameStatus[i + 1], { path: nameStatus[i + 1], status: nameStatus[i][0], added: [], removed: [], deleted: 0, addedCount: 0 });
   }
   const numstat = git(repo, ['diff', '--no-renames', '--numstat', '-z', ...range, '--']).split('\0').filter(Boolean);
   for (const rec of numstat) {
@@ -88,8 +104,14 @@ export function readRange(repo, base, head) {
   }
   for (const file of files.values()) {
     if (file.status === 'D' || !file.path.endsWith('.test.mjs')) continue;
-    file.added = git(repo, ['diff', '--no-renames', '-U0', ...range, '--', file.path]).split('\n')
-      .filter((l) => l.startsWith('+') && !l.startsWith('+++')).map((l) => l.slice(1));
+    // Single-file diff: everything before the first @@ is the file header; after it every +/- line is content.
+    let inHunk = false;
+    for (const l of git(repo, ['diff', '--no-renames', '-U0', ...range, '--', file.path]).split('\n')) {
+      if (l.startsWith('@@')) inHunk = true;
+      else if (!inHunk) continue;
+      else if (l.startsWith('+')) file.added.push(l.slice(1));
+      else if (l.startsWith('-')) file.removed.push(l.slice(1));
+    }
   }
   return [...files.values()];
 }

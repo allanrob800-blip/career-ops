@@ -7,7 +7,7 @@
 //   node extensions/agents/cap-session.mjs quota-status [--kind longs|depannage] [--now ISO] → {"used","max","day"}
 // data/cap-lock.json = {schema:1, held_by, since}; data/cap-session.json = {schema:1, day:'AAAA-MM-JJ', long_jobs:n, depannages?:n}.
 // Quotas per Paris day: longs 6 (default kind), depannage 3. A file without `depannages` counts 0.
-// The lock expires 120 min after `since`. The quota is 6 per Europe/Paris day. A damaged file is refused (exit 1), never overwritten.
+// The lock expires 120 min after `since`. The quotas are per Europe/Paris day: 6 long jobs, 3 dépannages. A damaged file is refused (exit 1), never overwritten.
 import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
@@ -81,12 +81,14 @@ export function releaseLock(root, who) {
 
 /** { day, used } for the Paris day of `now` and a kind (longs|depannage); a stored count from another day, or a missing field, reads as 0. */
 export function quotaStatus(root, now, kind = 'longs') {
+  if (!Object.hasOwn(KINDS, kind)) throw new Error(`unknown quota kind: ${kind}`);
   const day = parisDay(now);
   const doc = readJson(quotaPath(root), validQuota);
   return { day, used: doc && doc.day === day ? (doc[KINDS[kind].field] ?? 0) : 0 };
 }
 
 export function takeQuota(root, now, kind = 'longs') {
+  if (!Object.hasOwn(KINDS, kind)) throw new Error(`unknown quota kind: ${kind}`);
   const { field, max } = KINDS[kind];
   const day = parisDay(now);
   const doc = readJson(quotaPath(root), validQuota);

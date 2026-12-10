@@ -223,6 +223,7 @@
     ownReqs.set(id, body);
     try { await serial(`requests/${id}`, () => writeWithRetry(() => d.collection('requests').doc(id).set(body))); }
     catch (e) { ownReqs.delete(id); throw e; }
+    return { id };
   }
 
   // The status the row will have once Claude applies what is already asked: the target of its latest
@@ -258,7 +259,7 @@
     return getDb().then((d) => serial('requests:status', async () => {
       const from_status = expectedStatus(ref);
       if (!from_status) throw new Error('Candidature introuvable dans les données synchronisées');
-      await writeRequest(d, { type: 'status', ref, from_status, to_status, created_at: stamp(), state: 'pending' });
+      return writeRequest(d, { type: 'status', ref, from_status, to_status, created_at: stamp(), state: 'pending' });
     }));
   }
 
@@ -302,18 +303,22 @@
       checkRef(ref);
       if (typeof prepared_at !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(prepared_at) || Number.isNaN(Date.parse(prepared_at))) throw new Error('Dossier sans date de préparation');
     } catch (e) { return Promise.reject(e); }
-    return getDb().then((d) => writeRequest(d, { type: 'valider', ref, prepared_at, created_at: stamp(), state: 'pending' }));
+    return getDb().then((d) => serial(`wake:valider:${ref}`, () => writeRequest(d, { type: 'valider', ref, prepared_at, created_at: stamp(), state: 'pending' })));
   }
   function requestUnvalidate(ref) {
     try { checkRef(ref); } catch (e) { return Promise.reject(e); }
-    return getDb().then((d) => writeRequest(d, { type: 'devalider', ref, created_at: stamp(), state: 'pending' }));
+    return getDb().then((d) => serial(`wake:devalider:${ref}`, () => writeRequest(d, { type: 'devalider', ref, created_at: stamp(), state: 'pending' })));
   }
 
   // « J'ai contacté » (contacte), « Préparer le dossier » (preparer), « J'ai relancé » (relance): no text, only the ref.
   // Claude refuses the ones that cannot apply (no contact, a row not sent) and says why in the request.
   const noTextRequest = (type) => (ref) => {
     try { checkRef(ref); } catch (e) { return Promise.reject(e); }
-    return getDb().then((d) => writeRequest(d, { type, ref, created_at: stamp(), state: 'pending' }));
+    return getDb().then((d) => serial(`wake:${type}:${ref}`, async () => {
+      const dup = recentPending((b) => b.type === type && b.ref === ref);
+      if (dup) return { id: dup.id };
+      return writeRequest(d, { type, ref, created_at: stamp(), state: 'pending' });
+    }));
   };
   const requestContacted = noTextRequest('contacte');
   const requestPrepare = noTextRequest('preparer');
@@ -342,16 +347,17 @@
     return best ? { type: best.type, at: best.at } : null;
   }
 
-  // The latest still-pending request of this type for a row ({at}: its created_at), or null.
+  // The latest still-pending request of this type for a row ({at, id}), or null.
   function pendingOf(ref, type) {
     const best = typeof type === 'string' ? latestPending(ref, [type]) : null;
-    return best ? { at: best.at } : null;
+    return best ? { at: best.at, id: best.id } : null;
   }
 
   // ---- sort requests: « Remettre » / « Écarter » an evaluated offer (ref), « Remettre » a posting set aside at triage (url) ----
   // One request at a time per target: a second call while one is being written waits for it; a call whose verdict is
   // already the target's latest pending request writes nothing (two close clicks give one request, the latest wins).
   const SORT_TYPES = ['remettre', 'ecarter'];
+  const DEDUP_MS = 60000; // a same-target request still pending and this recent is reused, not written again
   const URL_MAX = 500;
   function latestSort(match) {
     let best = null;
@@ -371,22 +377,69 @@
     try { checkRef(ref); } catch (e) { return Promise.reject(e); }
     return getDb().then((d) => serial(`requests:sort:${ref}`, async () => {
       const last = latestSort((b) => SORT_TYPES.includes(b.type) && b.ref === ref);
-      if (last && last.type === type) return;
-      await writeRequest(d, { type, ref, created_at: stamp(), state: 'pending' });
+      if (last && last.type === type) return { id: last.id };
+      return writeRequest(d, { type, ref, created_at: stamp(), state: 'pending' });
     }));
   }
   const requestRemettre = (ref) => sortRequest('remettre', ref);
   const requestEcarter = (ref) => sortRequest('ecarter', ref);
   // The same checks as apply-requests' validate: https, at most 500 characters, no control character, space or |.
+  function checkUrl(url) {
+    let ok = typeof url === 'string' && url.length <= URL_MAX && !CONTROL.test(url) && !/[\s|]/.test(url);
+    if (ok) { try { const u = new URL(url); ok = u.protocol === 'https:' && !!u.hostname; } catch { ok = false; } }
+    if (!ok) throw new Error('Adresse d\'offre invalide');
+  }
   function requestRemettreUrl(url) {
+    try { checkUrl(url); } catch (e) { return Promise.reject(e); }
+    return getDb().then((d) => serial(`wake:remettre_url:${url}`, async () => {
+      const last = latestSort((b) => b.type === 'remettre_url' && b.url === url);
+      if (last) return { id: last.id };
+      return writeRequest(d, { type: 'remettre_url', url, created_at: stamp(), state: 'pending' });
+    }));
+  }
+
+  // The latest still-pending request matching, created in the last 60 s ({id}), or null.
+  function recentPending(match) {
+    const last = latestSort(match);
+    if (!last) return null;
+    const t = Date.parse(last.at);
+    return Date.now() - t <= DEDUP_MS ? last : null;
+  }
+
+  // « Analyser » an offer link (url, and optionally the pasted text of the posting): the same checks as apply-requests.
+  const TEXT_MAX = 20000;
+  function requestAnalyse(url, text) {
+    let body;
     try {
-      let ok = typeof url === 'string' && url.length <= URL_MAX && !CONTROL.test(url) && !/[\s|]/.test(url);
-      if (ok) { try { const u = new URL(url); ok = u.protocol === 'https:' && !!u.hostname; } catch { ok = false; } }
-      if (!ok) throw new Error('Adresse d\'offre invalide');
+      checkUrl(url);
+      body = { type: 'analyser', url };
+      if (text !== undefined && text !== null && !(typeof text === 'string' && !text.trim())) {
+        if (typeof text !== 'string') throw new Error('Texte invalide');
+        if (text.length > TEXT_MAX) throw new Error('Texte trop long (20 000 caractères maximum)');
+        if (/[\u0000-\u0008\u000B-\u001F\u007F]/.test(text)) throw new Error('Texte : caractères de contrôle interdits');
+        body.text = text;
+      }
     } catch (e) { return Promise.reject(e); }
-    return getDb().then((d) => serial(`requests:url:${url}`, async () => {
-      if (latestSort((b) => b.type === 'remettre_url' && b.url === url)) return;
-      await writeRequest(d, { type: 'remettre_url', url, created_at: stamp(), state: 'pending' });
+    return getDb().then((d) => serial(`wake:analyser:${url}`, async () => {
+      const dup = recentPending((b) => b.type === 'analyser' && b.url === url);
+      if (dup) return { id: dup.id };
+      return writeRequest(d, { ...body, created_at: stamp(), state: 'pending' });
+    }));
+  }
+
+  // A kit value (notice, salary_sentence, mobility) the candidate confirmed: one line, 1 to 300 characters.
+  const KIT_KEYS = ['notice', 'salary_sentence', 'mobility'];
+  function requestKit(key, value) {
+    try {
+      if (!KIT_KEYS.includes(key)) throw new Error('Champ inconnu');
+      if (typeof value !== 'string' || !value.trim()) throw new Error('Valeur vide');
+      if (value.length > 300) throw new Error('Valeur trop longue (300 caractères maximum)');
+      if (CONTROL.test(value)) throw new Error('Valeur : une seule ligne, sans caractères de contrôle');
+    } catch (e) { return Promise.reject(e); }
+    return getDb().then((d) => serial(`wake:kit:${key}`, async () => {
+      const dup = recentPending((b) => b.type === 'kit' && b.key === key && b.value === value);
+      if (dup) return { id: dup.id };
+      return writeRequest(d, { type: 'kit', key, value, created_at: stamp(), state: 'pending' });
     }));
   }
 
@@ -463,6 +516,6 @@
   }
 
   globalThis.CapData = { start, stop, getState: currentState, requestStatus, requestNote, requestWhy, requestRetouche,
-    requestValidate, requestUnvalidate, requestContacted, requestPrepare, requestRelance, requestRemettre, requestEcarter, requestRemettreUrl,
+    requestAnalyse, requestKit, requestValidate, requestUnvalidate, requestContacted, requestPrepare, requestRelance, requestRemettre, requestEcarter, requestRemettreUrl,
     pendingValidation, pendingOf, expectedStatus, savePrefs, saveVisit, markHandled, handledIds, encodeSeg, STATUSES };
 })();

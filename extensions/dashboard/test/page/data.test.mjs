@@ -507,7 +507,7 @@ test('requestValidate / requestUnvalidate write {type, ref, (prepared_at,) creat
   } finally { await p.close(); }
 });
 
-test('pendingOf(ref, type): the latest still-pending request of that type, this page\'s own included; {at} only', async () => {
+test('pendingOf(ref, type): the latest still-pending request of that type, this page\'s own included; {at, id}', async () => {
   const p = await open({ ...withApps(APPS),
     'requests/n1': { type: 'note', ref: 4, note: 'a', created_at: '2026-11-25T08:00:00Z', state: 'pending' },
     'requests/n2': { type: 'note', ref: 4, note: 'b', created_at: '2026-11-26T08:00:00Z', state: 'pending' },
@@ -523,9 +523,9 @@ test('pendingOf(ref, type): the latest still-pending request of that type, this 
         applied: CapData.pendingOf(5, 'note'), unknown: CapData.pendingOf(99, 'note'), bad: CapData.pendingOf('4', 'note') };
     });
     assert.equal(out.before, null);
-    assert.deepEqual(Object.keys(out.own), ['at']);
+    assert.deepEqual(Object.keys(out.own), ['at', 'id']);
     assert.match(out.own.at, /^\d{4}-\d\d-\d\dT/);
-    assert.deepEqual(out.four, { at: '2026-11-26T08:00:00Z' });
+    assert.deepEqual(out.four, { at: '2026-11-26T08:00:00Z', id: out.four.id });
     assert.equal(out.other, null);
     assert.equal(out.applied, null);
     assert.equal(out.unknown, null);
@@ -561,7 +561,7 @@ test('requestContacted / requestPrepare / requestRelance refuse a bad ref and wr
       assert.equal(r.state, 'pending');
       assert.ok(!Number.isNaN(Date.parse(r.created_at)));
     }
-    assert.deepEqual(out.pend, [['at'], ['at'], ['at']]);
+    assert.deepEqual(out.pend, [['at', 'id'], ['at', 'id'], ['at', 'id']]);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });

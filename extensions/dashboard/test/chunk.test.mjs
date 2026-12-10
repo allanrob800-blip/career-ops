@@ -175,6 +175,29 @@ test('metaFits agrees with the toDocs meta check', () => {
   assert.doesNotThrow(() => toDocs(snap));
 });
 
+// Each db_write is retyped by an agent into a tool call: parts aim at about 16 KB so one write stays small,
+// while a single larger item (a full dossier) still gets a part of its own, up to maxBytes.
+test('toDocs aims parts at the 16 KB target; a larger single item gets its own part, up to maxBytes', () => {
+  const s = fakeSnapshot();
+  s.apps = Array.from({ length: 10 }, (_, i) => ({ num: i, note: 'y'.repeat(5000) }));
+  s.apps.push({ num: 99, note: 'z'.repeat(30000) });
+  const parts = toDocs(s).filter((d) => d.path !== 'snapshot/meta');
+  const big = parts.filter((d) => d.data.items.some((it) => it.num === 99));
+  assert.equal(big.length, 1);
+  assert.equal(big[0].data.items.length, 1, 'the oversized item is alone');
+  for (const d of parts) if (d !== big[0]) assert.ok(size(d.data) <= 16000, `${d.path} is ${size(d.data)} bytes`);
+  assert.deepEqual(parts.flatMap((d) => d.data.items.map((it) => it.num)), [...Array(10).keys(), 99]);
+});
+
+test('syncPlan: every write of new parts stays within the 16 KB target unless it holds a single op', () => {
+  const s = fakeSnapshot({ apps: 300, reports: 60 });
+  const { batches } = syncPlan(toDocs(s), []);
+  const setBatches = batches.slice(0, -1);
+  assert.ok(setBatches.length > 1);
+  for (const b of setBatches) assert.ok(b.length === 1 || size(b) <= 16000, `batch of ${b.length} ops is ${size(b)} bytes`);
+  assert.equal(batches.at(-1)[0].path, 'snapshot/meta');
+});
+
 test('toDocs: ecartees_triage gets its own parts like proposals; routine stays in snapshot/meta', () => {
   const s = { ...fakeSnapshot({ apps: 1 }), routine: { at: null, echecs: [], heure: '07:00' },
     ecartees_triage: [{ url: 'https://jobs.exemple.test/1', company: 'Exemple', role: null, raison: 'Hors zone', at: '2026-11-26T06:00:00.000Z' }] };

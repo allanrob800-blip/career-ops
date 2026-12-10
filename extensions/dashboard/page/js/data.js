@@ -259,6 +259,8 @@
     return getDb().then((d) => serial('requests:status', async () => {
       const from_status = expectedStatus(ref);
       if (!from_status) throw new Error('Candidature introuvable dans les données synchronisées');
+      const dup = recentPending((b) => b.type === 'status' && b.ref === ref, (b) => b.to_status === to_status);
+      if (dup) return { id: dup.id };
       return writeRequest(d, { type: 'status', ref, from_status, to_status, created_at: stamp(), state: 'pending' });
     }));
   }
@@ -280,7 +282,11 @@
       checkRef(ref);
       note = oneLine(raw, 'Note'); // a Return in the field is a space in the tracker's one-line cell
     } catch (e) { return Promise.reject(e); }
-    return getDb().then((d) => writeRequest(d, { type: 'note', ref, note, created_at: stamp(), state: 'pending' }));
+    return getDb().then((d) => serial(`wake:note:${ref}`, async () => {
+      const dup = recentPending((b) => b.type === 'note' && b.ref === ref, (b) => b.note === note);
+      if (dup) return { id: dup.id };
+      return writeRequest(d, { type: 'note', ref, note, created_at: stamp(), state: 'pending' });
+    }));
   }
 
   // why (« Pourquoi cette entreprise ? ») and retouche texts go to the dossier store, which refuses a line break.
@@ -290,7 +296,11 @@
       checkRef(ref);
       text = oneLine(raw, 'Réponse');
     } catch (e) { return Promise.reject(e); }
-    return getDb().then((d) => writeRequest(d, { type, ref, text, created_at: stamp(), state: 'pending' }));
+    return getDb().then((d) => serial(`wake:${type}:${ref}`, async () => {
+      const dup = recentPending((b) => b.type === type && b.ref === ref, (b) => b.text === text);
+      if (dup) return { id: dup.id };
+      return writeRequest(d, { type, ref, text, created_at: stamp(), state: 'pending' });
+    }));
   }
   const requestWhy = (ref, raw) => requestText('why', ref, raw);
   const requestRetouche = (ref, raw) => requestText('retouche', ref, raw);
@@ -303,11 +313,19 @@
       checkRef(ref);
       if (typeof prepared_at !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(prepared_at) || Number.isNaN(Date.parse(prepared_at))) throw new Error('Dossier sans date de préparation');
     } catch (e) { return Promise.reject(e); }
-    return getDb().then((d) => serial(`wake:valider:${ref}`, () => writeRequest(d, { type: 'valider', ref, prepared_at, created_at: stamp(), state: 'pending' })));
+    return getDb().then((d) => serial(`wake:valider:${ref}`, async () => {
+      const dup = recentPending((b) => (b.type === 'valider' || b.type === 'devalider') && b.ref === ref, (b) => b.type === 'valider' && b.prepared_at === prepared_at);
+      if (dup) return { id: dup.id };
+      return writeRequest(d, { type: 'valider', ref, prepared_at, created_at: stamp(), state: 'pending' });
+    }));
   }
   function requestUnvalidate(ref) {
     try { checkRef(ref); } catch (e) { return Promise.reject(e); }
-    return getDb().then((d) => serial(`wake:devalider:${ref}`, () => writeRequest(d, { type: 'devalider', ref, created_at: stamp(), state: 'pending' })));
+    return getDb().then((d) => serial(`wake:valider:${ref}`, async () => {
+      const dup = recentPending((b) => (b.type === 'valider' || b.type === 'devalider') && b.ref === ref, (b) => b.type === 'devalider');
+      if (dup) return { id: dup.id };
+      return writeRequest(d, { type: 'devalider', ref, created_at: stamp(), state: 'pending' });
+    }));
   }
 
   // « J'ai contacté » (contacte), « Préparer le dossier » (preparer), « J'ai relancé » (relance): no text, only the ref.
@@ -367,7 +385,7 @@
       seen.add(id);
       if (!isObj(b) || b.state !== 'pending' || !match(b)) return;
       const t = str(b.created_at) || '';
-      if (!best || t > best.at || (t === best.at && id > best.id)) best = { at: t, id, type: b.type };
+      if (!best || t > best.at || (t === best.at && id > best.id)) best = { at: t, id, type: b.type, body: b };
     };
     for (const [id, b] of reqDocs) consider(id, b);
     for (const [id, b] of ownReqs) consider(id, b);
@@ -399,9 +417,11 @@
   }
 
   // The latest still-pending request matching, created in the last 60 s ({id}), or null.
-  function recentPending(match) {
+  // `same(body)` also has to hold for the LATEST pending request matching, so a different request in between
+  // (valider, devalider, valider) is still written.
+  function recentPending(match, same) {
     const last = latestSort(match);
-    if (!last) return null;
+    if (!last || (same && !same(last.body))) return null;
     const t = Date.parse(last.at);
     return Date.now() - t <= DEDUP_MS ? last : null;
   }
@@ -421,7 +441,7 @@
       }
     } catch (e) { return Promise.reject(e); }
     return getDb().then((d) => serial(`wake:analyser:${url}`, async () => {
-      const dup = recentPending((b) => b.type === 'analyser' && b.url === url);
+      const dup = recentPending((b) => b.type === 'analyser' && b.url === url, (b) => b.text === body.text);
       if (dup) return { id: dup.id };
       return writeRequest(d, { ...body, created_at: stamp(), state: 'pending' });
     }));
@@ -437,7 +457,7 @@
       if (CONTROL.test(value)) throw new Error('Valeur : une seule ligne, sans caractères de contrôle');
     } catch (e) { return Promise.reject(e); }
     return getDb().then((d) => serial(`wake:kit:${key}`, async () => {
-      const dup = recentPending((b) => b.type === 'kit' && b.key === key && b.value === value);
+      const dup = recentPending((b) => b.type === 'kit' && b.key === key, (b) => b.value === value);
       if (dup) return { id: dup.id };
       return writeRequest(d, { type: 'kit', key, value, created_at: stamp(), state: 'pending' });
     }));

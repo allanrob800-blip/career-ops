@@ -103,3 +103,75 @@ test('requestKit writes key and value', async () => {
     assert.equal((await reqs(p)).length, 1);
   } finally { await p.close(); }
 });
+
+const openDocs = async (docs) => {
+  const p = await openPage(browser, { url: server.url, manualStart: true, fake: { db: { docs } } });
+  await p.page.evaluate(() => { CapData.start(() => {}); });
+  return p;
+};
+const gen1 = () => ({
+  'snapshot/apps-0': { generation: 'g', items: [{ num: 3, company: 'Co', status: 'Evaluated' }] },
+  'snapshot/meta': { schema: 1, generation: 'g', generated_at: '2026-11-21T10:00:00Z', profile: {}, stats: {}, timeline: [], followups_due: [], companies: [], parts: ['snapshot/apps-0'] },
+});
+const sleep = (p, ms) => p.page.evaluate((ms) => new Promise((r) => setTimeout(r, ms)), ms);
+
+test('double tap on status, note, why, retouche, valider and devalider writes one request and one wake', async () => {
+  const p = await openDocs(gen1());
+  try {
+    await sleep(p, 100);
+    const out = await p.page.evaluate(async () => {
+      const two = (f) => Promise.all([CapWake.after(f(), document.body), CapWake.after(f(), document.body)]);
+      const P = '2026-11-25T08:00:00Z';
+      const r = [];
+      r.push(await two(() => CapData.requestStatus(3, 'Applied')));
+      r.push(await two(() => CapData.requestNote(3, 'une note')));
+      r.push(await two(() => CapData.requestWhy(3, 'une raison')));
+      r.push(await two(() => CapData.requestRetouche(3, 'un texte')));
+      r.push(await two(() => CapData.requestValidate(3, P)));
+      r.push(await two(() => CapData.requestUnvalidate(3)));
+      return r.map(([a, b]) => a.id === b.id && a.woke && b.woke);
+    });
+    assert.deepEqual(out, Array(6).fill(true));
+    assert.equal((await reqs(p)).length, 6);
+    assert.equal((await sent(p)).length, 6);
+    // valider -> devalider -> valider still writes three
+    await p.page.evaluate(async () => { await CapData.requestValidate(3, '2026-11-25T08:00:00Z'); });
+    assert.equal((await reqs(p)).length, 7);
+    // different content is a new request
+    await p.page.evaluate(async () => { await CapData.requestNote(3, 'autre note'); await CapData.requestStatus(3, 'Interview'); });
+    assert.equal((await reqs(p)).length, 9);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('dedup: kit, remettre_url, analyser with new text; a request older than 60 s is not reused', async () => {
+  const old = new Date(Date.now() - 61000).toISOString();
+  const fresh = new Date(Date.now() - 5000).toISOString();
+  const p = await openDocs({
+    'requests/old-p': { type: 'preparer', ref: 7, created_at: old, state: 'pending' },
+    'requests/new-p': { type: 'preparer', ref: 8, created_at: fresh, state: 'pending' },
+  });
+  try {
+    await sleep(p, 100);
+    const out = await p.page.evaluate(async () => {
+      const k = await Promise.all([CapData.requestKit('mobility', 'Télétravail'), CapData.requestKit('mobility', 'Télétravail')]);
+      const k2 = await CapData.requestKit('mobility', 'Sur site');
+      const u = 'https://jobs.exemple.test/offre/9';
+      const ru = await Promise.all([CapData.requestRemettreUrl(u), CapData.requestRemettreUrl(u)]);
+      const a1 = await CapData.requestAnalyse(u);
+      const a2 = await CapData.requestAnalyse(u);
+      const a3 = await CapData.requestAnalyse(u, 'texte collé');
+      const a4 = await CapData.requestAnalyse(u, 'texte collé');
+      const old7 = await CapData.requestPrepare(7);
+      const new8 = await CapData.requestPrepare(8);
+      return { k: k[0].id === k[1].id, k2: k2.id !== k[0].id, ru: ru[0].id === ru[1].id, a2: a2.id === a1.id, a3: a3.id !== a1.id, a4: a4.id === a3.id, old7: old7.id !== 'old-p', new8: new8.id === 'new-p' };
+    });
+    assert.deepEqual(out, { k: true, k2: true, ru: true, a2: true, a3: true, a4: true, old7: true, new8: true });
+    const rs = await reqs(p);
+    assert.equal(rs.filter((r) => r.type === 'preparer').length, 3);
+    assert.equal(rs.filter((r) => r.type === 'analyser').length, 2);
+    assert.equal(rs.filter((r) => r.type === 'kit').length, 2);
+    assert.equal(rs.filter((r) => r.type === 'remettre_url').length, 1);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});

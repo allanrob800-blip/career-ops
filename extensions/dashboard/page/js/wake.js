@@ -1,6 +1,6 @@
 /*
  * CapWake: after a request is written, ping the Claude session by posting a comment on the artifact
- * (`comments.sendToClaude`). Anything that stops it (no capability, no consent, no session, a refusal) is a normal
+ * (`comments.sendToClaude`), anchored on what the viewer tapped (`anchorFor`, asked at the gesture itself). Anything that stops it (no capability, no consent, no session, a refusal) is a normal
  * fallback: the request stays in the db and the morning routine picks it up. Never throws, never retries.
  */
 (() => {
@@ -28,30 +28,52 @@
 
   const why = (e) => (e && (e.code || e.message)) ? String(e.code || e.message) : 'unknown';
 
-  async function wake(id, anchorEl) {
+  // At the viewer's gesture (called while the click is handled): the namespace, whether Claude can be woken, and the
+  // anchor of `el` (the element tapped; the page itself only when it has already left the page). Resolves
+  // {c, anchor} or {reason}; never rejects. Nothing is posted here: sendToClaude waits for the request to be written.
+  function prepare(anchorEl) {
+    const el = anchorEl instanceof Element && anchorEl.isConnected ? anchorEl : document.getElementById('main') || document.body;
+    return (async () => {
+      try {
+        const c = await ns();
+        if (!c) return { reason: 'none' };
+        if (typeof c.canSendToClaude !== 'function' || typeof c.anchorFor !== 'function') return { reason: 'none' };
+        let anchor; // asked now, at the gesture, alongside the status
+        try { anchor = Promise.resolve(c.anchorFor(el)); } catch (e) { anchor = Promise.reject(e); }
+        anchor.catch(() => {});
+        let s;
+        try { s = await c.canSendToClaude(); } catch { s = 'off'; }
+        if (!STATUSES.includes(s)) s = 'off';
+        if (s !== 'available') return { reason: s };
+        return { c, anchor: await anchor };
+      } catch (e) { return { reason: why(e) }; }
+    })();
+  }
+
+  async function wake(id, early) {
     try {
-      const c = await ns();
-      if (!c) return { id, woke: false, reason: 'none' };
-      const s = await status();
-      if (s !== 'available') return { id, woke: false, reason: s };
-      // the element may have left the page meanwhile (a repaint): the comment then anchors on the page itself
-      const el = anchorEl instanceof Element && anchorEl.isConnected ? anchorEl : document.getElementById('main') || document.body;
-      const anchor = await c.anchorFor(el);
-      await c.sendToClaude({ anchor, text: FIXED + id });
+      const p = await early;
+      if (!p.c) return { id, woke: false, reason: p.reason };
+      await p.c.sendToClaude({ anchor: p.anchor, text: FIXED + id });
       return { id, woke: true, reason: null };
     } catch (e) { return { id, woke: false, reason: why(e) }; }
   }
 
-  // requestPromise: a CapData.request* promise resolving {id}. Always resolves; {id: null} when the request itself failed.
-  async function after(requestPromise, anchorEl) {
-    let id;
-    try {
-      const r = await requestPromise;
-      id = r && typeof r.id === 'string' ? r.id : null;
-    } catch (e) { return { id: null, woke: false, reason: why(e) }; }
-    if (!id) return { id: null, woke: false, reason: 'no_id' };
-    if (!results.has(id)) results.set(id, wake(id, anchorEl));
-    return results.get(id);
+  // requestPromise: a CapData.request* promise resolving {id}; anchorEl: the element tapped. Call it from the click
+  // handler, right after starting the request: the anchor is taken at the gesture, then the request is awaited, then
+  // Claude is woken on it (one sendToClaude per request id). Always resolves; {id: null} when the request itself failed.
+  function after(requestPromise, anchorEl) {
+    const early = prepare(anchorEl);
+    return (async () => {
+      let id;
+      try {
+        const r = await requestPromise;
+        id = r && typeof r.id === 'string' ? r.id : null;
+      } catch (e) { return { id: null, woke: false, reason: why(e) }; }
+      if (!id) return { id: null, woke: false, reason: 'no_id' };
+      if (!results.has(id)) results.set(id, wake(id, early));
+      return results.get(id);
+    })();
   }
 
   globalThis.CapWake = { status, after };

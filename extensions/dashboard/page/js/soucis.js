@@ -15,7 +15,8 @@
  *   - Outlook's calendar is unavailable or refused (not a passing error), gravite 3;
  *   - the page cannot wake Claude (ctx.wake other than 'available'), gravite 2;
  *   - a request refused since the visit stored before this page session (state.visit_previous, CapData; none stored:
- *     every refusal; not known yet: none, so nothing flickers in), gravite 2.
+ *     every refusal; not known yet: none, so nothing flickers in), gravite 2. Its action reads « {entreprise} : {raison} »,
+ *     the reason in the page's words (CapUI.refusal), the company from the snapshot row (or the link's host).
  */
 (() => {
   'use strict';
@@ -51,6 +52,17 @@
   const dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
   const hmFmt = new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   const minutesOf = (hhmm) => { const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(typeof hhmm === 'string' ? hhmm : ''); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+
+  // « Acme : dossier pas encore prêt »: the company of the request (its row, else the host of its link), then the
+  // reason in the page's words; the reason alone when the company is unknown.
+  function refusalAction(p, apps) {
+    const UI = globalThis.CapUI;
+    const app = Number.isInteger(p.ref) ? apps.find((a) => isObj(a) && a.num === p.ref) : null;
+    const co = app ? (UI ? UI.companyLabel(app) : txt(app.company)) : (UI && UI.hostOf(p.url)) || '';
+    if (!txt(p.reason) && !co) return ACTIONS.refus;
+    const why = UI ? UI.refusal(p.reason) : txt(p.reason) || 'raison non précisée';
+    return co ? `${co} : ${why}` : why;
+  }
 
   function list(state, ctx, now) {
     const t = now instanceof Date ? now.getTime() : Number.isFinite(now) ? now : Date.now();
@@ -90,7 +102,8 @@
       .map((p) => ({ p, at: msOf(p.applied_at) }))
       .filter((x) => since === null || (x.at !== null && x.at > since))
       .sort((a, b) => (b.at ?? -Infinity) - (a.at ?? -Infinity));
-    for (const { p } of refused) add(2, TITLES.refus, txt(p.reason) || ACTIONS.refus);
+    const apps = snap && Array.isArray(snap.apps) ? snap.apps : [];
+    for (const { p } of refused) add(2, TITLES.refus, refusalAction(p, apps));
 
     return out.map((s, i) => ({ s, i })).sort((a, b) => (a.s.gravite - b.s.gravite) || (a.i - b.i)).map((x) => x.s);
   }

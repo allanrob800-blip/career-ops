@@ -194,7 +194,8 @@ test('actions follow dossier state', async () => {
     const acts = dlg.locator('[data-sec=actions]');
     assert.equal(await acts.locator('.pill').innerText(), 'Envoyée');
     assert.match(await acts.innerText(), /le \d+ \S+/);
-    assert.deepEqual(await acts.locator('button').allInnerTexts(), ['Relancer']);
+    // « Mettre à jour » (its four statuses folded), then « Relancer »
+    assert.deepEqual(await acts.locator('button:visible').allInnerTexts(), ['Mettre à jour', 'Relancer']);
     assert.equal(await acts.locator('.fiche-relance').count(), 0, 'the text shows only after « Relancer »');
     await shot(p, 'fiche-390-envoyee');
     await act(dlg, 'relance').click();
@@ -208,17 +209,18 @@ test('actions follow dossier state', async () => {
     await line(dlg).filter({ hasText: 'Envoyée à Claude' }).waitFor();
     assert.deepEqual((await reqs(p)).map((r) => [r.type, r.ref]), [['relance', 2]]);
     await shot(p, 'fiche-390-relance');
-    // a sent row without a follow-up due: the pill and the date, no button
+    // a sent row without a follow-up due: the pill and the date, « Mettre à jour » only
     await p.page.keyboard.press('Escape');
     const d3 = await sheet(p, 3);
-    assert.equal(await d3.locator('[data-sec=actions] button').count(), 0);
+    assert.deepEqual(await d3.locator('[data-sec=actions] button:visible').allInnerTexts(), ['Mettre à jour']);
     assert.equal(await d3.locator('[data-sec=actions] .pill').innerText(), 'Envoyée');
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 
   // the state of a request written elsewhere: pending, applied (no dossier yet), refused (the button comes back)
   for (const [state, extra, want, button] of [
-    ['pending', {}, 'Envoyée à Claude', false],
+    // asked before this page load: its wake is not known here (CapUI.requestLine)
+    ['pending', {}, 'Demandé', false],
     ['applied', { applied_at: '2026-11-27T08:30:00.000Z' }, 'En cours', false],
     ['rejected', { applied_at: '2026-11-27T08:30:00.000Z', reason: 'offre sans note : la routine ne la préparera pas' }, 'Refusée : offre sans note : la routine ne la préparera pas', true],
   ]) {
@@ -658,7 +660,7 @@ test('CapFiche.refresh updates the open sheet: a request delivered by the listen
     await act(dlg, 'prepare').waitFor();
     // a preparer request written by another device arrives
     await p.page.evaluate(async () => { const db = await claude.use('db'); await db.collection('requests').doc('ext1').set({ type: 'preparer', ref: 1, created_at: '2026-11-27T08:59:00.000Z', state: 'pending' }); });
-    await line(dlg).filter({ hasText: 'Envoyée à Claude' }).waitFor();
+    await line(dlg).filter({ hasText: 'Demandé' }).waitFor(); // its wake is not known on this page
     assert.equal(await act(dlg, 'prepare').count(), 0);
     // the dossier is prepared and synced: Valider / Retoucher, the thumbnails
     await p.page.evaluate(async (d) => {
@@ -707,6 +709,79 @@ test('sheet text keeps 4.5:1 in light and dark', async () => {
       });
       assert.ok(Object.keys(pairs).length >= 16, Object.keys(pairs).join(' '));
       for (const [sel, pair] of Object.entries(pairs)) assert.ok(ratio(pair) >= 4.5, `${theme} ${sel}: ${ratio(pair).toFixed(2)} (${pair})`);
+      assert.deepEqual(p.errors, []);
+    } finally { await p.close(); }
+  }
+});
+
+test('« Mettre à jour » a sent application: « Refus » writes one status request and wakes once', async () => {
+  const p = await open();
+  try {
+    const dlg = await sheet(p, 3);
+    const open1 = act(dlg, 'maj');
+    assert.equal(await open1.getAttribute('aria-expanded'), 'false');
+    const list = dlg.locator('#app-detail-maj');
+    assert.equal(await list.isVisible(), false);
+    await open1.click();
+    assert.equal(await act(dlg, 'maj').getAttribute('aria-expanded'), 'true');
+    assert.equal(await act(dlg, 'maj').getAttribute('aria-controls'), 'app-detail-maj');
+    assert.deepEqual(await list.locator('button').allInnerTexts(), ['Entretien', 'Refus', 'Offre', 'Abandon']);
+    const small = await p.page.evaluate(tooSmall, '#app-detail [data-sec=actions]');
+    assert.deepEqual(small, []);
+    await shot(p, 'fiche-390-maj');
+    await list.getByRole('button', { name: 'Refus' }).dblclick();
+    await line(dlg).filter({ hasText: 'Envoyée à Claude' }).waitFor();
+    const rs = await reqs(p);
+    assert.deepEqual(rs.map((r) => [r.type, r.ref, r.from_status, r.to_status]), [['status', 3, 'Applied', 'Rejected']]);
+    assert.deepEqual(await sent(p), [`Cap : nouvelle demande ${rs[0].id}`]);
+    assert.equal(await dlg.locator('[data-sec=actions] .fiche-status .pill').last().innerText(), 'Refusée');
+    assert.equal(await act(dlg, 'maj').count(), 0, 'no second update while this one is on its way');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  // an Interview row is not offered « Entretien »; a closed row (Rejected) has no « Mettre à jour »
+  const q = await open();
+  try {
+    const d6 = await sheet(q, 6);
+    await act(d6, 'maj').click();
+    assert.deepEqual(await d6.locator('#app-detail-maj button').allInnerTexts(), ['Refus', 'Offre', 'Abandon']);
+    await q.page.keyboard.press('Escape');
+    const d7 = await sheet(q, 7);
+    assert.equal(await act(d7, 'maj').count(), 0);
+    assert.deepEqual(q.errors, []);
+  } finally { await q.close(); }
+});
+
+test('a why applied after the snapshot keeps showing its text until the snapshot carries it', async () => {
+  const DRAFT = 'Une équipe qui construit des outils utiles. Un produit que j\'utilise déjà.';
+  const docs = docsWith((d) => patchDossier(d, 1, { why_draft: DRAFT, has_why: true }));
+  docs['requests/w1'] = { type: 'why', ref: 1, text: 'Leur mission me parle.', created_at: '2026-11-27T08:50:00.000Z', state: 'applied', applied_at: '2026-11-27T09:10:00.000Z' };
+  const p = await open({ docs });
+  try {
+    const dlg = await sheet(p, 1);
+    const why = dlg.locator('[data-sec=form] .form-row', { hasText: 'Pourquoi Acme ?' });
+    assert.equal(await why.locator('.form-value').innerText(), 'Leur mission me parle.');
+    // the state entries are never changed by the sheet
+    assert.equal(await p.page.evaluate(() => CapData.getState().pending.find((r) => r.id === 'w1').text), 'Leur mission me parle.');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+  // applied before the snapshot was made: the snapshot's own value
+  docs['requests/w1'].applied_at = '2026-11-27T08:55:00.000Z';
+  const q = await open({ docs });
+  try {
+    const dlg = await sheet(q, 1);
+    assert.equal(await dlg.locator('[data-sec=form] .form-row', { hasText: 'Pourquoi Acme ?' }).locator('.form-value').innerText(), '2 phrases');
+    assert.deepEqual(q.errors, []);
+  } finally { await q.close(); }
+});
+
+test('a request asked before this page load: « Demandé », or the routine line when Claude cannot be woken', async () => {
+  for (const [comments, want] of [[undefined, 'Demandé'], [{ can: 'no_session' }, 'Ce sera fait à la routine de demain matin']]) {
+    const docs = noDossierDocs();
+    docs['requests/x1'] = { type: 'preparer', ref: 1, created_at: '2026-11-27T08:00:00.000Z', state: 'pending' };
+    const p = await open({ docs, comments });
+    try {
+      const dlg = await sheet(p, 1);
+      await line(dlg).filter({ hasText: want }).waitFor();
       assert.deepEqual(p.errors, []);
     } finally { await p.close(); }
   }

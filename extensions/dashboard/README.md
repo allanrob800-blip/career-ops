@@ -19,7 +19,7 @@ Quatre onglets (`#aujourdhui`, `#offres`, `#candidatures`, `#documents` ; les an
 - **Offres** : le champ pour coller le lien d'une offre à analyser, puis les segments À décider, À vérifier et Écartées.
 - **Candidatures** : quatre chiffres, les relances à faire, les candidatures en cours et les terminées.
 - **Documents** : les CV et les lettres préparés, en grille, avec une visionneuse (Télécharger, Ouvrir l'offre).
-- **La fiche** : le volet d'une offre, ouvert depuis n'importe quel onglet (décision, dossier, kit de formulaire, recruteur, suivi).
+- **La fiche** : le volet d'une offre, ouvert depuis n'importe quel onglet (décision, dossier, kit de formulaire, recruteur, suivi, « Mettre à jour » le statut d'une candidature envoyée : entretien, refus, offre, abandon).
 - **Le réveil** : après chaque demande écrite dans `requests`, la page réveille la session Cap par un commentaire (capacité `comments`, voir « Capacités déclarées »). Sans réveil possible, la page dit « Ce sera fait à la routine de demain matin ».
 
 ## Synchronisation (au début de chaque session)

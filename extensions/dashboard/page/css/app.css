@@ -164,8 +164,8 @@ h1 { font: 800 34px/1.15 var(--font); letter-spacing: -.02em; overflow-wrap: any
 .fchip[aria-pressed=true] { background: var(--acc); color: var(--on-acc); }
 .fchip[aria-pressed=true] .fchip-n { color: inherit; }
 
-/* grey text inside a --fill surface (segment counts, the search placeholder) keeps 4.5:1 */
-.seg, .search, .prop-proof { --muted: var(--muted-on-fill); }
+/* grey text inside a --fill surface (segment counts, a proposal's proof) keeps 4.5:1 */
+.seg, .prop-proof { --muted: var(--muted-on-fill); }
 /* ---------- shared pieces ---------- */
 .glass, .card { background: var(--group); border-radius: var(--r); }
 .card { padding: 16px; }
@@ -193,11 +193,6 @@ h1 { font: 800 34px/1.15 var(--font); letter-spacing: -.02em; overflow-wrap: any
 .s-off, .s-base { color: var(--neutral); }
 .chip { flex: none; max-width: 100%; padding: 3px 9px; border-radius: 10px; font: 700 12px/1.3 var(--font); background: var(--acc-soft); color: var(--acc-ink); white-space: nowrap; }
 .count { color: var(--muted); font-size: 14px; }
-.search { flex: 1 1 260px; display: flex; align-items: center; gap: 8px; padding: 0 12px; min-height: 44px; border-radius: 10px; background: var(--fill); }
-.search svg { width: 18px; height: 18px; fill: none; stroke: var(--muted); stroke-width: 1.8; stroke-linecap: round; flex: none; }
-.search input { flex: 1; border: 0; background: none; font-size: 16px; min-height: 44px; outline: none; }
-.search input::placeholder { color: var(--muted); }
-.search:focus-within { outline: 3px solid var(--acc); outline-offset: 2px; }
 
 /* the data gate: loading skeletons, empty and unavailable notices */
 .empty { display: grid; justify-items: center; text-align: center; gap: 6px; padding: 40px 24px; }
@@ -318,6 +313,12 @@ h1 { font: 800 34px/1.15 var(--font); letter-spacing: -.02em; overflow-wrap: any
 .fiche-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .fiche-status .pill { max-width: none; font-size: 14px; }
 .fiche-status .pill-neutral { background: var(--group); } /* the neutral tint is the sheet's own ground */
+/* « Mettre à jour » a sent application: a disclosure, then the four statuses as buttons (two per line on a phone) */
+.fiche-maj { display: grid; gap: 10px; min-width: 0; }
+.fiche-maj-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.fiche-maj-list[hidden] { display: none; }
+.fiche-maj-list > .btn { min-height: 44px; white-space: normal; }
+.fiche-maj-open[aria-expanded=true] { text-decoration: none; }
 .fiche-date { font-size: 15px; color: var(--muted); }
 .fiche-confirm, .fiche-relance { display: grid; gap: 10px; padding: 12px 14px; border-radius: var(--r); background: var(--group); min-width: 0; }
 .fiche-confirm p { font-weight: 600; overflow-wrap: anywhere; }

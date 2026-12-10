@@ -116,7 +116,7 @@
   function sheet(v) {
     if (!globalThis.CapFiche) return;
     try {
-      CapFiche.refresh(v);
+      CapFiche.refresh(v, ctx); // ctx.wake: the sheet's state lines say when Claude cannot be woken
       const n = globalThis.CapUI ? CapUI.intent.openApp : null;
       if (n == null || !v.snapshot) return;
       delete CapUI.intent.openApp;

@@ -17,23 +17,21 @@
   'use strict';
   const Screens = (globalThis.Screens = globalThis.Screens || {});
   const EMPTY = ['Aucune offre pour l\'instant', 'Les offres apparaîtront ici après la prochaine synchronisation.'];
-  const SENT = 'Envoyée à Claude';
-  const LATER = 'Ce sera fait à la routine de demain matin';
-  const ASKED = 'Demandé';
+  const PENDING = { state: 'pending' }; // a request asked from here: its line is CapUI.requestLine(PENDING, woke, ctx.wake)
   const DAY_MS = 86400000;
   const REFUSED_DAYS = 7; // a refused link stays at the top this long
   const CLOSED = new Set(['Discarded', 'SKIP']); // in Écartées, without « Remettre »
   const SEGMENTS = [['decider', 'À décider'], ['verifier', 'À vérifier'], ['ecartees', 'Écartées']];
   const SORTS = [['score', 'Meilleure note'], ['recent', 'Plus récentes'], ['dossier', 'Dossier prêt']];
   const ANALYSE_STATES = new Set(['en_attente', 'en_cours', 'texte_requis', 'refusee', 'faite']);
-  // apply-requests' refusals of an `analyser` request, in the page's words; any other reason is shown as written
-  const REFUSALS = { 'invalid url': 'lien invalide', 'already in tracker': 'déjà dans ta liste', 'already requested': 'analyse déjà demandée' };
   const wide = globalThis.matchMedia ? matchMedia('(min-width: 900px)') : { matches: false };
   const { isObj, txt, dossierOf, expectedOf, verdictOf, isKept, isValidated } = CapUI.rowParts;
   const ui = { seg: 'decider', sort: 'score', textOpen: false, busy: false, justSent: false, refocus: null };
-  const said = new Map(); // a row acted on here ('n<num>' | 'u<url key>') -> {text (ASKED, then SENT or LATER), id of its request}
+  const said = new Map(); // a row acted on here ('n<num>' | 'u<url key>') -> {woke (CapWake's answer, undefined meanwhile), id of its request}
   const asked = new Map(); // url key -> {id, url, at}: analyses asked here, before the listener has them
   let lastState = null;
+  let lastCtx = {}; // the screens' context (ctx.wake: CapWake.status())
+  const line = (woke) => CapUI.requestLine(PENDING, woke, lastCtx.wake);
 
   // The key of a posting link, the same on both sides of every comparison here: https only, host without www,
   // path without its trailing slash, query kept, fragment dropped. null for anything else.
@@ -148,7 +146,7 @@
         map.set(key, { key, url: r.url, state: 'en_cours', raison: '', at: str(r.created_at) });
       } else if (r.state === 'rejected' && !cur) {
         const why = str(r.reason).trim();
-        map.set(key, { key, url: r.url, state: 'refusee', raison: REFUSALS[why] || why, at: str(r.applied_at) || str(r.created_at) });
+        map.set(key, { key, url: r.url, state: 'refusee', raison: CapUI.refusal(why), at: str(r.applied_at) || str(r.created_at) });
       }
     }
     for (const [key, x] of asked) { // written here, not delivered yet
@@ -183,7 +181,7 @@
       ? CapUI.rowHtml({ logo: it.logo, title: it.title, sub: it.sub, href: it.url, attrs: { 'data-url': it.url } })
       : appRow(it, shown);
     if (it.closed) return row;
-    const done = (said.get(it.key) || {}).text || (askedSort(it, state) ? ASKED : '');
+    const done = said.has(it.key) ? line(said.get(it.key).woke) : askedSort(it, state) ? line(undefined) : '';
     const btn = (act, label) => `<button type="button" class="btn btn-soft" data-act="${act}">${label}</button>`;
     const acts = done ? `<span class="acts-done" role="status" tabindex="-1">${esc(done)}</span>`
       : it.seg === 'verifier' ? btn('remettre', 'Garder') + btn('ecarter', 'Écarter') : btn(it.triage ? 'remettre_url' : 'remettre', 'Remettre');
@@ -253,8 +251,9 @@
     <aside class="offres-pane" id="offres-pane" aria-label="Fiche de l'offre"></aside></div>`;
   // The paste field shows whenever a request can be written: a snapshot, or an empty db (no snapshot yet). Loading,
   // unavailable and a cut-short sync keep the shared gate.
-  function render(root, state) {
+  function render(root, state, ctx) {
     lastState = state;
+    if (ctx && typeof ctx === 'object') lastCtx = ctx; // a repaint from here (a segment, a chip) keeps the last one
     const blank = !!state && state.status === 'empty' && !state.snapshot;
     if (!blank && !CapUI.gate(root, state, EMPTY)) return;
     if (!root.querySelector('#offres-split')) {
@@ -270,7 +269,7 @@
     const shown = globalThis.CapFiche && CapFiche.shown ? CapFiche.shown() : null;
     const list = root.querySelector('#offres-list');
     const sig = JSON.stringify([state.snapshot && state.snapshot.generation, state.pending.map((p) => p.id + p.state), ui.seg, ui.sort, shown,
-      [...said].map(([k, v]) => [k, v.text]), [...asked.keys()], state.visit_previous && state.visit_previous.at, blank]);
+      [...said].map(([k, v]) => [k, v.woke]), [...asked.keys()], state.visit_previous && state.visit_previous.at, blank, lastCtx.wake]);
     const again = focusToken(list); // CapUI.rebuild restores focus by id only: rows and their actions have none
     const built = CapUI.rebuild(list, 'offres-list', sig, () => {
       list.innerHTML = blank && !all.length && !analyses.length ? CapUI.emptyBlock(...EMPTY) : listHtml(state, all, analyses);
@@ -355,10 +354,10 @@
       field.value = '';
       area.value = '';
       setTextOpen(root, false);
-      say(root, ASKED, false);
+      say(root, line(undefined), false);
       repaint();
       const w = wake ? await wake : null;
-      say(root, w && w.woke ? SENT : LATER, false);
+      say(root, line(!!(w && w.woke)), false);
     } catch (e) {
       say(root, (e && e.message) || 'La demande n\'a pas pu être enregistrée.', true);
     } finally {
@@ -402,7 +401,7 @@
         ui.refocus = row;
         repaint();
         const w = wake ? await wake : null;
-        CapUI.toast(w && w.woke ? SENT : LATER);
+        CapUI.toast(line(!!(w && w.woke)));
       } catch (ex) {
         busy = false;
         if (send.isConnected) send.disabled = false;
@@ -411,8 +410,8 @@
     });
   }
 
-  // « Garder » / « Écarter » / « Remettre »: one request, its buttons disabled meanwhile, then « Demandé » and what
-  // CapWake answered (« Envoyée à Claude » or « Ce sera fait à la routine de demain matin »).
+  // « Garder » / « Écarter » / « Remettre »: one request, its buttons disabled meanwhile, then its state line
+  // (CapUI.requestLine: « Demandé », then « Envoyée à Claude » or « Ce sera fait à la routine de demain matin »).
   async function act(root, btn) {
     const li = btn.closest('li.row-acts');
     if (!li || li.dataset.busy || !lastState) return;
@@ -427,8 +426,9 @@
     const here = `li.row-acts${sel('data-key', key)} .acts > *`;
     ui.refocus = here; // a rebuild while the buttons are disabled must not drop the focus
     let id = null;
-    const showDone = (text) => {
-      said.set(key, { text, id });
+    const showDone = (woke) => {
+      said.set(key, { woke, id });
+      const text = line(woke);
       const cur = [...root.querySelectorAll('li.row-acts')].find((x) => x.dataset.key === key);
       const acts = cur && cur.querySelector('.acts');
       if (!acts) return;
@@ -443,9 +443,9 @@
       CapUI.toast((e && e.message) || 'La demande n\'a pas pu être enregistrée.', 'error');
       return;
     }
-    showDone(ASKED);
+    showDone(undefined);
     const w = wake ? await wake : null;
-    showDone(w && w.woke ? SENT : LATER);
+    showDone(!!(w && w.woke));
     if (document.activeElement && document.activeElement.closest && document.activeElement.closest('.acts')) ui.refocus = here;
     repaint();
   }
@@ -490,5 +490,5 @@
   // Crossing 900px: the pane shows or hides (CSS); the rows' « shown » mark follows.
   if (typeof wide.addEventListener === 'function') wide.addEventListener('change', repaint);
 
-  Screens.offres = { render(root, state) { render(root, state); } };
+  Screens.offres = { render(root, state, ctx) { render(root, state, ctx); } };
 })();

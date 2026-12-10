@@ -173,3 +173,34 @@ test('grid columns at 390 and 1280', async () => {
     assert.deepEqual(b.errors, []);
   } finally { await b.close(); }
 });
+
+test('a dossier to check or being redone reads « À revoir »; an offer given up before it was sent is not shown', async () => {
+  const d = docsFor();
+  Object.assign(appOf(d, 1).dossier, { state: 'a_verifier', check_reasons: ['un chiffre à confirmer'] });
+  Object.assign(appOf(d, 3).dossier, { state: 'a_refaire', validated_at: null });
+  // Borealis given up after it was sent stays; Echo given up before it was sent, with a CV, is not shown
+  Object.assign(appOf(d, 2), { status: 'Discarded' });
+  Object.assign(appOf(d, 5), { status: 'Discarded', applied_on: null, cv_pages: [blob(51)], cv_url: PDF_OF(5) });
+  const p = await open({ docs: d });
+  try {
+    assert.deepEqual(await cards(p), [[3, 'Cobalt SAS', 'À revoir'], [1, 'Acme', 'À revoir'], [2, 'Borealis', 'Envoyé le 10 nov.']]);
+    assert.equal(await p.page.locator(`${B} .doc-card[data-num="5"]`).count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('the viewer dialog is named by its heading', async () => {
+  const p = await open();
+  try {
+    await p.page.locator(`${B} .doc-card[data-num="3"]`).click();
+    const dlg = p.page.locator('#doc-viewer[role=dialog]');
+    await dlg.waitFor();
+    const named = await p.page.evaluate(() => {
+      const d = document.getElementById('doc-viewer');
+      const h = document.getElementById(d.getAttribute('aria-labelledby'));
+      return h && d.contains(h) ? [h.tagName, h.textContent] : null;
+    });
+    assert.deepEqual(named, ['H2', 'CV Cobalt SAS']);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});

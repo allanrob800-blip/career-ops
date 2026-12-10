@@ -176,19 +176,42 @@ test('dedup: kit, remettre_url, analyser with new text; a request older than 60 
   } finally { await p.close(); }
 });
 
-test('a detached anchor falls back to the page', async () => {
+test('an anchor already detached at the gesture falls back to the page', async () => {
   const p = await open();
   try {
     const out = await p.page.evaluate(() => {
       const b = document.createElement('button');
       document.body.append(b);
-      const r = CapWake.after(CapData.requestRelance(2), b);
-      b.remove(); // the row was repainted before the wake asked for its anchor
-      return r;
+      b.remove(); // the row was repainted before the tap was handled
+      return CapWake.after(CapData.requestRelance(2), b);
     });
     assert.equal(out.woke, true);
     const anchors = await p.page.evaluate(() => window.__calls.filter((c) => c.fn === 'anchorFor').map((c) => c.args[0]));
     assert.deepEqual(anchors, ['main']);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('the anchor is taken at the gesture, before the write lands; the wake follows the write', async () => {
+  const p = await openPage(browser, { url: server.url, manualStart: true, fake: { db: { docs: {}, writeLatencyMs: 150 } } });
+  try {
+    await p.page.evaluate(() => { CapData.start(() => {}); });
+    const out = await p.page.evaluate(() => {
+      const b = document.createElement('button');
+      document.body.append(b);
+      const r = CapWake.after(CapData.requestPrepare(3), b);
+      b.remove(); // repainted after the tap: the anchor was asked for the button itself
+      return r;
+    });
+    assert.equal(out.woke, true);
+    const calls = await p.page.evaluate(() => window.__calls.map((c) => `${c.fn}${c.fn.startsWith('doc.set') ? ':' + c.args[0].split('/')[0] : ''}`));
+    const at = (name) => calls.indexOf(name);
+    assert.ok(at('anchorFor') >= 0 && at('doc.set.done:requests') >= 0, calls.join(' '));
+    assert.ok(at('anchorFor') < at('doc.set.done:requests'), `anchorFor before the write landed: ${calls.join(' ')}`);
+    assert.ok(at('doc.set.done:requests') < at('sendToClaude'), `the wake after the write: ${calls.join(' ')}`);
+    assert.equal(calls.filter((c) => c === 'sendToClaude').length, 1);
+    const anchors = await p.page.evaluate(() => window.__calls.filter((c) => c.fn === 'anchorFor').map((c) => c.args[0]));
+    assert.deepEqual(anchors, ['button']);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });

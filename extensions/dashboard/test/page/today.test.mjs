@@ -237,13 +237,31 @@ test('a request refused since the stored visit shows in the banner, and stays af
     await p.page.waitForFunction(() => CapData.getState().visit.at === '2026-11-27T09:00:00.000Z');
     await settle(p);
     assert.equal(await banner.locator('.banner-title').innerText(), 'Une demande a été refusée');
-    assert.equal(await banner.locator('.banner-action').innerText(), 'statut déjà changé');
+    // the company of the row, then the reason (not an apply-requests code: shown as written)
+    assert.equal(await banner.locator('.banner-action').innerText(), 'Borealis : statut déjà changé');
     assert.equal(await banner.locator('.banner-more').count(), 0, 'the older refusal, before the stored visit, is not a souci');
     assert.doesNotMatch(await banner.innerText(), /trop ancien/);
     // a later state change (Outlook refetch) repaints: still there
     await p.page.evaluate(() => window.__mcpRefetch());
     await settle(p);
-    assert.equal(await banner.locator('.banner-action').innerText(), 'statut déjà changé');
+    assert.equal(await banner.locator('.banner-action').innerText(), 'Borealis : statut déjà changé');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('a refusal in the banner reads « entreprise : raison », the reason in the page\'s words', async () => {
+  const docs = todayDocs({ proposals: [] });
+  docs['settings/visite'] = { at: '2026-11-27T05:00:00.000Z' };
+  docs['requests/r-fr'] = { type: 'preparer', ref: 3, created_at: '2026-11-26T18:00:00.000Z', state: 'rejected', reason: 'dossier already prepared', applied_at: '2026-11-27T06:20:00.000Z' };
+  docs['requests/r-url'] = { type: 'analyser', url: 'https://jobs.exemple.test/offre/5', created_at: '2026-11-26T18:00:00.000Z', state: 'rejected', reason: 'already in tracker', applied_at: '2026-11-27T06:10:00.000Z' };
+  const p = await open({ docs });
+  try {
+    const banner = p.page.locator('#today-banner');
+    await banner.waitFor();
+    assert.equal(await banner.locator('.banner-action').innerText(), 'Cobalt SAS : dossier déjà prêt');
+    await banner.locator('#soucis-more').click();
+    assert.match(await banner.locator('#soucis-list').innerText(), /jobs\.exemple\.test : déjà dans ta liste/);
+    assert.doesNotMatch(await banner.innerText(), /already/);
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
 });

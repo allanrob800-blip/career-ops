@@ -1,7 +1,7 @@
 /* Cap — Aujourd'hui. Top to bottom on a phone, each block left out when it has nothing to show:
  *   1. the banner of soucis (CapSoucis): the most serious, what to do, the others behind « Voir les N soucis »;
  *   2. « Cette semaine » (snapshot.bilan): four bars proportional to the postings seen, then the last run's line;
- *   3. two figures: candidatures envoyées, relances à faire (snapshot.followups_due);
+ *   3. two figures: candidatures envoyées, relances à faire (CapUI.suivi: the rows and « À relancer » of Candidatures);
  *   4. « Prochain entretien »: the first Outlook event within 14 days, or « Autoriser Outlook » when the calendar
  *      waits for the candidate's approval;
  *   5. « Réponses des recruteurs »: the open status proposals, « Confirmer » / « Ignorer » (CapUI.proposals);
@@ -59,9 +59,9 @@
       <div class="card wk"><ul class="wk-list">${rows}</ul>${last ? `<p class="wk-last">${esc(last)}</p>` : ''}</div></section>`;
   }
 
-  function figuresHtml(snap, apps) {
-    const sent = apps.filter((a) => CapUI.inSuivi(a)).length;
-    const due = (Array.isArray(snap.followups_due) ? snap.followups_due : []).filter(isObj).length;
+  // The same figures as Candidatures (CapUI.suivi): its rows, and the rows of its « À relancer ».
+  function figuresHtml(snap) {
+    const { envoyees: sent, due } = CapUI.suivi(snap);
     if (!sent && !due) return '';
     const fig = (n, one, many, cls) => `<a class="fig${cls}" href="#candidatures"><span class="fig-n">${CapUI.esc(CapUI.fmtNum(n))}</span> <span class="fig-l">${n > 1 ? many : one}</span></a>`;
     return `<nav class="figs" id="figures" data-block="figures" aria-label="En chiffres">${fig(sent, 'candidature envoyée', 'candidatures envoyées', '')}${fig(due, 'relance à faire', 'relances à faire', due ? ' fig-warn' : '')}</nav>`;
@@ -135,7 +135,7 @@
     const soucis = globalThis.CapSoucis ? CapSoucis.list(state, ctx, Date.now()) : [];
     const proposals = CapUI.proposals.open(snap);
     const b = {
-      banner: bannerHtml(soucis), week: weekHtml(snap), figures: figuresHtml(snap, apps), interview: interviewHtml(ctx),
+      banner: bannerHtml(soucis), week: weekHtml(snap), figures: figuresHtml(snap), interview: interviewHtml(ctx),
       answers: answersHtml(proposals, apps), offers: offersHtml(topOffers(apps)),
     };
     const main = b.banner + b.answers + b.interview;

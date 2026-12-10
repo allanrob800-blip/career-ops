@@ -1,11 +1,10 @@
 /*
- * Candidatures. Top to bottom:
- *   1. four figures: « envoyées » (Applied and after, Rejected included), « entretien(s) », « refus », « à relancer »
- *      (snapshot.followups_due);
+ * Candidatures: the sent applications (CapUI.suivi, the same rows and figures as Aujourd'hui). Top to bottom:
+ *   1. four figures: « envoyées » (every row below), « entretien(s) », « refus », « à relancer » (the rows of 2);
  *   2. « À relancer »: a sent row whose follow-up is due, « Envoyée le … » and its age in days, « Relancer » → the text
  *      with « Copier » and « J'ai relancé » (a `relance` request through CapWake);
- *   3. « En cours »: Applied, Responded, Assessment, Interview, Offer, newest first, with a status pill;
- *   4. « Terminées »: Rejected, Discarded, Hired, folded.
+ *   3. « En cours »: Speculative, Applied, Responded, Assessment, Interview, Offer, newest first, with a status pill;
+ *   4. « Terminées »: Rejected, Hired, and a sent application given up (Discarded with its applied_on), folded.
  * A row opens the application's sheet: a dialog on a phone (CapApp.openApp), the pane next to the list from 900px
  * (CapFiche.mount / show). The status of a row counts the requests still pending (CapUI.rowParts.expectedOf). Classic script.
  */
@@ -13,19 +12,14 @@
   'use strict';
   const Screens = (globalThis.Screens = globalThis.Screens || {});
   const EMPTY = ['Aucune candidature pour l\'instant', 'Les candidatures envoyées apparaîtront ici.'];
-  const SENT = 'Envoyée à Claude';
-  const LATER = 'Ce sera fait à la routine de demain matin';
-  const ASKED = 'Demandé';
-  const ACTIVE = new Set(['Applied', 'Responded', 'Assessment', 'Interview', 'Offer']);
-  const DONE = new Set(['Rejected', 'Discarded', 'Hired']);
-  const SENT_STATUSES = new Set(['Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected']);
-  const RELANCE = new Set(['Applied', 'Responded', 'Assessment', 'Interview']);
+  const PENDING = { state: 'pending' }; // a relance asked: its line is CapUI.requestLine(PENDING, woke, ctx.wake)
   const wide = globalThis.matchMedia ? matchMedia('(min-width: 900px)') : { matches: false };
   const { esc } = CapUI;
-  const { isObj, txt, expectedOf } = CapUI.rowParts;
+  const { txt } = CapUI.rowParts;
   const ui = { open: new Set(), doneOpen: false, refocus: null }; // open: the rows whose follow-up text is shown
-  const said = new Map(); // num -> {text (ASKED, then SENT or LATER), id}: a relance asked from here
+  const said = new Map(); // num -> {woke (CapWake's answer, undefined meanwhile), id}: a relance asked from here
   let lastState = null;
+  let lastCtx = {}; // the screens' context (ctx.wake: CapWake.status())
 
   const day = (a) => (CapUI.isoDay(a.applied_on) ? a.applied_on : null);
   const sentLine = (a, withAge = false) => {
@@ -36,27 +30,12 @@
   };
   const newest = (x, y) => String(y.applied_on || '').localeCompare(String(x.applied_on || '')) || y.num - x.num;
 
-  // The rows, from the snapshot: { relancer, encours, terminees, counts }.
+  // The rows, from the snapshot (CapUI.suivi), sorted: { relancer, encours, terminees, envoyees, entretiens, refus, due }.
   function model(state) {
-    const snap = state.snapshot || {};
-    const due = new Map();
-    for (const f of Array.isArray(snap.followups_due) ? snap.followups_due : []) if (isObj(f) && Number.isInteger(f.num)) due.set(f.num, f);
-    const m = { relancer: [], encours: [], terminees: [], envoyees: 0, entretiens: 0, refus: 0 };
-    for (const a of Array.isArray(snap.apps) ? snap.apps : []) {
-      if (!isObj(a) || !Number.isInteger(a.num)) continue;
-      const st = expectedOf(a);
-      if (SENT_STATUSES.has(st)) m.envoyees++;
-      if (st === 'Interview') m.entretiens++;
-      if (st === 'Rejected') m.refus++;
-      const row = { a, st };
-      if (due.has(a.num) && RELANCE.has(st)) m.relancer.push({ ...row, f: due.get(a.num) });
-      else if (ACTIVE.has(st)) m.encours.push(row);
-      else if (DONE.has(st)) m.terminees.push(row);
-    }
+    const m = CapUI.suivi(state.snapshot);
     m.relancer.sort((x, y) => String(x.f.due || '').localeCompare(String(y.f.due || '')) || x.a.num - y.a.num);
     m.encours.sort((x, y) => newest(x.a, y.a));
     m.terminees.sort((x, y) => String(y.a.last_change || y.a.applied_on || '').localeCompare(String(x.a.last_change || x.a.applied_on || '')) || y.a.num - x.a.num);
-    m.due = m.relancer.length;
     return m;
   }
 
@@ -80,7 +59,8 @@
   function relanceRow(it, state, shown) {
     const a = it.a;
     const line = row(a, sentLine(a, true), null, shown);
-    const done = (said.get(a.num) || {}).text || (globalThis.CapData && CapData.pendingOf && CapData.pendingOf(a.num, 'relance') ? ASKED : '');
+    const asked = said.has(a.num) || !!(globalThis.CapData && CapData.pendingOf && CapData.pendingOf(a.num, 'relance'));
+    const done = asked ? CapUI.requestLine(PENDING, (said.get(a.num) || {}).woke, lastCtx.wake) : '';
     const open = !done && ui.open.has(a.num);
     const acts = done ? `<span class="acts-done" role="status" tabindex="-1">${esc(done)}</span>`
       : `<button type="button" class="btn btn-soft" data-act="relance" aria-expanded="${open}" aria-controls="relance-${a.num}">Relancer</button>`;
@@ -107,8 +87,9 @@
   // ---- render ----
   const SKELETON = `<div class="cand-split" id="cand-split"><div class="cand-main" id="cand-main"><div class="cand-list" id="cand-list"></div></div>
     <aside class="cand-pane" id="cand-pane" aria-label="Fiche de la candidature"></aside></div>`;
-  function render(root, state) {
+  function render(root, state, ctx) {
     lastState = state;
+    if (ctx && typeof ctx === 'object') lastCtx = ctx; // a repaint from here (« Relancer ») keeps the last one
     if (!CapUI.gate(root, state, EMPTY)) return;
     const m = model(state);
     if (!m.relancer.length && !m.encours.length && !m.terminees.length) { // nothing sent: the same empty state as no data
@@ -125,7 +106,7 @@
     const list = root.querySelector('#cand-list');
     const shown = globalThis.CapFiche && CapFiche.shown ? CapFiche.shown() : null;
     const sig = JSON.stringify([state.snapshot && state.snapshot.generation, state.pending.map((p) => p.id + p.state), [...ui.open], ui.doneOpen, shown,
-      [...said].map(([k, v]) => [k, v.text])]);
+      [...said].map(([k, v]) => [k, v.woke]), lastCtx.wake]);
     const again = focusToken(list); // CapUI.rebuild restores focus by id only: rows and their actions have none
     const built = CapUI.rebuild(list, 'candidatures-list', sig, () => { list.innerHTML = listHtml(state); });
     if (built) restoreFocus(list, ui.refocus || again);
@@ -180,10 +161,10 @@
       return;
     }
     ui.open.delete(num);
-    said.set(num, { text: ASKED, id });
+    said.set(num, { woke: undefined, id });
     repaint();
     const w = wake ? await wake : null;
-    said.set(num, { text: w && w.woke ? SENT : LATER, id });
+    said.set(num, { woke: !!(w && w.woke), id });
     ui.refocus = here;
     repaint();
   }
@@ -223,5 +204,5 @@
   }
   if (typeof wide.addEventListener === 'function') wide.addEventListener('change', repaint);
 
-  Screens.candidatures = { render(root, state) { render(root, state); } };
+  Screens.candidatures = { render(root, state, ctx) { render(root, state, ctx); } };
 })();

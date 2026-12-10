@@ -55,8 +55,9 @@ const nums = (p, sel) => p.page.locator(`${sel} [data-open]`).evaluateAll((l) =>
 test('figures count statuses', async () => {
   const p = await open();
   try {
-    // envoyées: Applied and after (Rejected included, Discarded and Evaluated not); entretien; refus; à relancer
-    assert.deepEqual(await texts(p.page.locator(`${B} .fig`)), ['8 envoyées', '1 entretien', '1 refus', '3 à relancer']);
+    // envoyées: every row of the screen (CapUI.suivi): Applied and after, Rejected, and 10 (Discarded after it was
+    // sent); Evaluated and SKIP not; entretien; refus; à relancer
+    assert.deepEqual(await texts(p.page.locator(`${B} .fig`)), ['9 envoyées', '1 entretien', '1 refus', '3 à relancer']);
     // groups: À relancer (the three follow-ups), En cours (newest first, the others), Terminées folded
     assert.deepEqual(await texts(p.page.locator(`${B} .group-title, ${B} summary`)), ['À relancer', 'En cours', 'Terminées 3']);
     assert.deepEqual(await nums(p, '#cand-relancer'), [5, 2, 6]);
@@ -251,6 +252,63 @@ test('no follow-up due: no empty group, every sent row in En cours', async () =>
   try {
     assert.equal(await p.page.locator(`${B} #cand-relancer`).count(), 0);
     assert.deepEqual(await nums(p, '#cand-encours'), [4, 3, 6, 9, 2, 5]);
-    assert.deepEqual(await texts(p.page.locator(`${B} .fig`)), ['8 envoyées', '1 entretien', '1 refus', '0 à relancer']);
+    assert.deepEqual(await texts(p.page.locator(`${B} .fig`)), ['9 envoyées', '1 entretien', '1 refus', '0 à relancer']);
   } finally { await p.close(); }
+});
+
+test('a Discarded row never sent is not in Candidatures; a sent one is in Terminées', async () => {
+  const docs = candDocs();
+  appsPart(docs).items.push({ num: 13, company: 'November Exemple', role: 'Analyste', status: 'Discarded', applied_on: null, last_change: '2026-11-26' });
+  const p = await open({ docs });
+  try {
+    await p.page.locator(`${B} details#cand-terminees summary`).click();
+    assert.deepEqual(await nums(p, '#cand-terminees'), [7, 10, 11]);
+    assert.equal(await p.page.locator(`${B} [data-open="13"]`).count(), 0);
+    assert.equal((await texts(p.page.locator(`${B} .fig`)))[0], '9 envoyées');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('a Speculative row is in En cours, and both screens give the same figures', async () => {
+  const docs = candDocs();
+  appsPart(docs).items.push({ num: 14, company: 'Oscar Exemple', role: 'Directrice des opérations', status: 'Speculative', applied_on: '2026-11-26' });
+  const p = await open({ docs });
+  try {
+    assert.deepEqual(await nums(p, '#cand-encours'), [14, 4, 3, 9]);
+    assert.equal(await p.page.locator(`${B} #cand-encours [data-open="14"] .pill`).innerText(), 'Spontanée');
+    const figs = await texts(p.page.locator(`${B} .fig`));
+    assert.deepEqual(figs, ['10 envoyées', '1 entretien', '1 refus', '3 à relancer']);
+    // Aujourd'hui: « candidatures envoyées » and « relances à faire » are the same counts
+    await p.page.evaluate(() => { location.hash = 'aujourdhui'; });
+    await p.page.locator('#figures').waitFor();
+    assert.deepEqual(await texts(p.page.locator('#figures .fig')), ['10 candidatures envoyées', '3 relances à faire']);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('relances à faire counts the rows Candidatures shows, not every follow-up of the snapshot', async () => {
+  const docs = candDocs();
+  // a follow-up left in the snapshot for a row that is no longer waiting (Offer) and for a row that is not there
+  docs['snapshot/meta'].followups_due = [...docs['snapshot/meta'].followups_due, { num: 9, due: '2026-11-25' }, { num: 99, due: '2026-11-25' }];
+  const p = await open({ docs });
+  try {
+    assert.equal((await texts(p.page.locator(`${B} .fig`)))[3], '3 à relancer');
+    assert.deepEqual(await nums(p, '#cand-relancer'), [5, 2, 6]);
+    await p.page.evaluate(() => { location.hash = 'aujourdhui'; });
+    await p.page.locator('#figures').waitFor();
+    assert.equal((await texts(p.page.locator('#figures .fig')))[1], '3 relances à faire');
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('a relance asked before this page load reads « Demandé », or the routine line when Claude cannot be woken', async () => {
+  const docs = candDocs();
+  docs['requests/r-old'] = { type: 'relance', ref: 2, created_at: '2026-11-27T08:00:00.000Z', state: 'pending' };
+  for (const [comments, want] of [[undefined, 'Demandé'], [{ can: 'no_session' }, 'Ce sera fait à la routine de demain matin']]) {
+    const p = await open({ docs, comments });
+    try {
+      await p.page.locator(`${B} li[data-num="2"] .acts-done`).filter({ hasText: want }).waitFor();
+      assert.deepEqual(p.errors, []);
+    } finally { await p.close(); }
+  }
 });

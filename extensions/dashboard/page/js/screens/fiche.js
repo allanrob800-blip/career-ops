@@ -6,8 +6,8 @@
  *            one), salary or « Salaire non publié », the posting's age;
  *   actions  by state: no dossier « Préparer le dossier » (under 4/5, a question first); a ready dossier « Valider »
  *            and « Retoucher »; validated « J'ai postulé » and « Annuler la validation »; sent the status and its date,
- *            then « Relancer » when a follow-up is due; a request on its way: « Envoyée à Claude », « En cours »,
- *            « Refusée : raison ». Every request goes through CapWake (« Ce sera fait à la routine de demain matin »
+ *            « Mettre à jour » (Entretien, Refus, Offre, Abandon), then « Relancer » when a follow-up is due; a request
+ *            on its way: CapUI.requestLine (« Demandé », « Envoyée à Claude », « En cours », « Refusée : raison »). Every request goes through CapWake (« Ce sera fait à la routine de demain matin »
  *            when Claude cannot be woken);
  *   dossier  « Ton dossier »: CV and letter thumbnails, which open the page viewer (« Télécharger »);
  *   form     « Pour le formulaire »: rows to tap to copy. A value never confirmed is a field to fill, never guessed;
@@ -22,27 +22,21 @@
   'use strict';
   const { contactOf, dossierOf, validationOf, expectedOf, cvPages, isObj, txt, parisDay } = CapUI.rowParts;
   const { esc } = CapUI;
-  const SENT = 'Envoyée à Claude';
-  const LATER = 'Ce sera fait à la routine de demain matin';
-  const ASKED = 'Demandé';
-  const BUSY = 'En cours';
+  const BUSY = CapUI.REQ.BUSY;
   const FAILED = 'La demande n\'a pas pu être enregistrée.';
   const KIT_ROWS = [['notice', 'Disponibilité'], ['salary_sentence', 'Prétentions'], ['mobility', 'Mobilité']];
   const RELANCE_STATUSES = new Set(['Applied', 'Responded', 'Assessment', 'Interview']);
-  // apply-requests' refusals that are not already in French
-  const REFUSALS = {
-    'dossier not ready': 'dossier pas encore prêt', 'dossier changed since you looked at it': 'dossier modifié depuis',
-    'no dossier for this application': 'pas de dossier pour cette offre', 'no contact for this dossier': 'pas de contact pour ce dossier',
-    'dossier already prepared': 'dossier déjà prêt', 'only an evaluated offer can be prepared': 'offre déjà traitée',
-    'row not found': 'offre introuvable', 'not sent yet': 'candidature pas encore envoyée',
-  };
+  // « Mettre à jour » a sent application: the statuses offered, on a row that is not closed yet
+  const UPDATES = [['Interview', 'Entretien'], ['Rejected', 'Refus'], ['Offer', 'Offre'], ['Discarded', 'Abandon']];
+  const UPDATABLE = new Set(['Speculative', 'Applied', 'Responded', 'Assessment', 'Interview', 'Offer']);
   const one = new Intl.NumberFormat('fr-FR', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
   const fmtScore = (s) => one.format(s);
   const score = (a) => (typeof a.score === 'number' && Number.isFinite(a.score) ? a.score : null);
   const ms = (v) => { const t = Date.parse(typeof v === 'string' ? v : ''); return Number.isNaN(t) ? null : t; };
 
   let current = null; // the last state handed to refresh()
-  const woke = new Map(); // request id -> ASKED while Claude is being woken, then SENT or LATER
+  let ctx = {}; // the screens' context handed to refresh() (ctx.wake: CapWake.status())
+  const woke = new Map(); // request id -> what CapWake answered (true / false); absent while Claude is being woken
   const local = new Map(); // 'kit:<key>' | 'why:<num>' -> {id, value}: written here, before the listener has it
   const busy = new Set(); // '<num>:<action>' while its request is being written and Claude woken
   let detail = null; // the dialog's sheet
@@ -66,13 +60,9 @@
   }
   // applied after the snapshot was made: its result is not on the page yet
   const appliedAfter = (r, snap) => r.state === 'applied' && (ms(r.applied_at) ?? 0) > (ms(snap.generated_at) ?? 0);
-  const reason = (r) => { const w = txt(r.reason); return REFUSALS[w] || w || 'raison non précisée'; };
-  function lineText(r) {
-    if (!r) return BUSY;
-    if (r.state === 'pending') return woke.get(r.id) || SENT;
-    if (r.state === 'rejected') return `Refusée : ${reason(r)}`;
-    return BUSY;
-  }
+  // CapUI.requestLine: « Demandé » / « Envoyée à Claude » / « Ce sera fait à la routine de demain matin » / « En cours » /
+  // « Refusée : raison »; no request (a dossier being prepared by the routine): « En cours ».
+  const lineText = (r) => (r ? CapUI.requestLine(r, woke.get(r.id), ctx.wake) : BUSY);
   const lineHtml = (r, text) => `<p class="fiche-req${r && r.state === 'rejected' ? ' is-refused' : ''}" role="status" tabindex="-1">${esc(text || lineText(r))}</p>`;
 
   // ---- top, head, facts ----
@@ -119,9 +109,24 @@
     const t = CapUI.tone(s);
     return CapUI.pillHtml(CapUI.statusLabel(s), t === 'good' || t === 'acc' ? t : 'neutral');
   }
+  // « Mettre à jour » (a disclosure) and its four statuses, or the status asked and its state line while on its way.
+  function majHtml(sh, a, snap, state) {
+    if (!UPDATABLE.has(a.status)) return '';
+    const st = latestReq(a.num, state, ['status']);
+    if (st && st.to_status && st.to_status !== a.status && (st.state === 'pending' || appliedAfter(st, snap))) {
+      return `<p class="fiche-status">${statusPill(st.to_status)}</p>${lineHtml(st)}`;
+    }
+    const open = sh.ui.maj;
+    const list = UPDATES.filter(([s]) => s !== a.status)
+      .map(([s, label]) => `<button type="button" class="btn btn-soft" data-act="set-status" data-status="${s}">${esc(label)}</button>`).join('');
+    return `<div class="fiche-maj"><button type="button" class="fiche-link fiche-maj-open" data-act="maj" aria-expanded="${open}" aria-controls="${sh.idp}-maj">Mettre à jour</button>
+      <div class="fiche-maj-list" id="${sh.idp}-maj" role="group" aria-label="Nouveau statut"${open ? '' : ' hidden'}>${list}</div>
+      ${st && st.state === 'rejected' ? lineHtml(st) : ''}</div>`;
+  }
   function sentHtml(sh, a, snap, state) {
     const day = CapUI.SENT.has(a.status) || a.status === 'Speculative' ? a.applied_on : a.last_change;
-    const head = `<p class="fiche-status">${statusPill(a.status)}${CapUI.isoDay(day) ? `<span class="fiche-date">le ${esc(CapUI.fmtDay(day))}</span>` : ''}</p>`;
+    const head = `<p class="fiche-status">${statusPill(a.status)}${CapUI.isoDay(day) ? `<span class="fiche-date">le ${esc(CapUI.fmtDay(day))}</span>` : ''}</p>`
+      + majHtml(sh, a, snap, state);
     const f = (Array.isArray(snap.followups_due) ? snap.followups_due : []).find((x) => isObj(x) && x.num === a.num);
     if (!f || !RELANCE_STATUSES.has(a.status)) return head;
     const rl = latestReq(a.num, state, ['relance']);
@@ -207,11 +212,12 @@
     if (own && !state.pending.some((r) => r.id === own.id)) best = { id: own.id, type: 'kit', key, value: own.value, state: 'pending', created_at: '' };
     return best;
   }
+  // The latest why request of a row, with the text typed here when the listener has not delivered it yet (a copy:
+  // the state's own entries are never changed).
   function latestWhy(num, state) {
     const r = latestReq(num, state, ['why']);
     const own = local.get(`why:${num}`);
-    if (r && own && r.id === own.id && !r.text) r.text = own.value;
-    return r;
+    return r && own && r.id === own.id && !r.text ? { ...r, text: own.value } : r;
   }
   function formHtml(sh, a, snap, state) {
     const d = dossierOf(a);
@@ -245,7 +251,8 @@
       const label = `Pourquoi ${co} ?`;
       const answer = d.answers.find((x) => /pourquoi/i.test(x.q) && x.origin !== 'annonce');
       const wr = latestWhy(a.num, state);
-      const sent = wr && wr.state === 'pending' ? txt(wr.text) : '';
+      // pending, or applied after the snapshot was made: the text sent stays until the snapshot carries it
+      const sent = wr && (wr.state === 'pending' || appliedAfter(wr, snap)) ? txt(wr.text) : '';
       const text = sent || (answer ? answer.a : '') || d.why_draft || '';
       if (text) rows.push(copyRow(label, CapUI.plainText(text)));
       else if (d.has_why && !sh.ui.fill.has('why')) rows.push(`<li><span class="row form-row row-static"><span class="form-label">${esc(label)}</span><span class="form-value">Déjà donnée</span></span></li>`);
@@ -304,6 +311,7 @@
   // A selector that finds the twin of `el` after its section is rebuilt.
   function twinOf(el) {
     if (el.id) return `#${CSS.escape(el.id)}`;
+    if (el.dataset && el.dataset.status) return `[data-status="${CSS.escape(el.dataset.status)}"]`;
     for (const k of ['act', 'fill', 'copy', 'view']) if (el.dataset && el.dataset[k]) return `[data-${k}="${CSS.escape(el.dataset[k])}"]`;
     if (el.matches && el.matches('form [type=submit]')) return `form[data-key="${CSS.escape(el.closest('form').dataset.key)}"] [type=submit]`;
     return null;
@@ -339,8 +347,8 @@
   const repaint = () => live().forEach(paint);
 
   // ---- gestures ----
-  // One request: written, then Claude woken on it (CapWake). The section shows « Demandé », then « Envoyée à Claude »
-  // or « Ce sera fait à la routine de demain matin ». A second tap while it runs does nothing.
+  // One request: written, then Claude woken on it (CapWake, from the tap itself). The section shows « Demandé », then
+  // « Envoyée à Claude » or « Ce sera fait à la routine de demain matin ». A second tap while it runs does nothing.
   async function run(sh, key, make, anchor, onId) {
     const k = `${sh.num}:${key}`;
     if (busy.has(k)) return false;
@@ -356,11 +364,10 @@
       CapUI.toast((e && e.message) || FAILED, 'error');
       return false;
     }
-    woke.set(id, ASKED);
     if (onId) onId(id);
     repaint();
     const w = wake ? await wake : null;
-    woke.set(id, w && w.woke ? SENT : LATER);
+    woke.set(id, !!(w && w.woke));
     busy.delete(k);
     repaint();
     return true;
@@ -412,6 +419,13 @@
       case 'retouche': sh.ui.retouche = true; paint(sh); focusIn(sh, `#${sh.idp}-retouche`); return;
       case 'retouche-cancel': sh.ui.retouche = false; paint(sh); focusIn(sh, '[data-act=retouche]'); return;
       case 'applied': run(sh, 'status', () => CapData.requestStatus(num, 'Applied'), b); return;
+      case 'maj': sh.ui.maj = !sh.ui.maj; paint(sh); focusIn(sh, '[data-act=maj]'); return;
+      case 'set-status': {
+        const to = b.dataset.status;
+        if (!UPDATES.some(([s]) => s === to)) return;
+        run(sh, 'status', () => CapData.requestStatus(num, to), b).then((ok) => { if (ok) { sh.ui.maj = false; paint(sh); } });
+        return;
+      }
       case 'relance': sh.ui.relance = true; paint(sh); focusIn(sh, '[data-act=relance-copy], [data-act=relanced]'); return;
       case 'relance-copy': { const p = sh.root.querySelector('.relance-text'); if (p) copy(p.textContent, b, p); return; }
       case 'relanced': run(sh, 'relance', () => CapData.requestRelance(num), b).then((ok) => { if (ok) { sh.ui.relance = false; paint(sh); } }); return;
@@ -492,7 +506,7 @@
   // Builds the live sheet object inside `container` ({el: the dialog or the pane block, scroller}).
   function makeSheet(kind, num, el, scroller) {
     const sh = { kind, num, el, scroller, idp: kind === 'dialog' ? 'app-detail' : 'app-pane', root: el.querySelector('.fiche'), a: null, copy: null, message: '',
-      ui: { confirm: false, retouche: false, relance: false, fill: new Set() }, views: {}, shown: null, scrollBack: 0 };
+      ui: { confirm: false, retouche: false, relance: false, maj: false, fill: new Set() }, views: {}, shown: null, scrollBack: 0 };
     const main = sh.root.querySelector('.fiche-main');
     sh.showView = (k) => {
       const a = sh.a;
@@ -590,6 +604,8 @@
     const extra = offer ? `<button type="button" class="btn btn-soft" data-act="offer">${esc('Ouvrir l\'offre')}</button>` : '';
     const dlg = CapUI.dialog({ id: 'doc-viewer', title: `${v.label} ${a.company ?? ''}`.trim(), html: viewHtml(kind, a, pages, extra, false) });
     dlg.el.querySelector('.dlg-head').remove();
+    // the dialog is named by aria-labelledby="doc-viewer-title": a heading kept for assistive technologies only
+    dlg.el.querySelector('.dlg-panel').insertAdjacentHTML('afterbegin', `<h2 class="sr-only" id="doc-viewer-title">${esc(`${v.label} ${a.company ?? ''}`.trim())}</h2>`);
     dlg.el.classList.add('dlg-fiche', 'is-cv');
     wireView(dlg.el.querySelector('.cv-view'));
     dlg.el.addEventListener('click', (e) => {
@@ -606,7 +622,7 @@
   // app.js hands it the state on every paint (refresh) and asks it to open an application's sheet (open, a dialog);
   // Offres gives it the pane of its split view (mount) and shows a row there (show; shown() is the row shown, or null).
   globalThis.CapFiche = {
-    refresh(state) { current = state; if (detail && !detail.root.isConnected) detail = null; repaint(); },
+    refresh(state, context) { current = state; ctx = context && typeof context === 'object' ? context : {}; if (detail && !detail.root.isConnected) detail = null; repaint(); },
     open: openDetail,
     viewer,
     mount,

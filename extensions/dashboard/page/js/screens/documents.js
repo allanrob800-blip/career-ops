@@ -3,8 +3,9 @@
  *   1. segments « CV » and « Lettres », each with its count: the applications with a CV page image (`cv_pages`), the
  *      dossiers with a letter page image (`dossier.letter_pages`). An application with no image is not shown;
  *   2. a grid of first pages (2 columns on a phone, 4 to 6 from 900px), newest first (`dossier.prepared_at`, otherwise
- *      the application's `date`). Each card: the first page, the company and a state: « Prêt, à relire », « Validé »,
- *      « Envoyé le … » (`applied_on`);
+ *      the application's `date`). Each card: the first page, the company and a state: « Prêt, à relire », « À revoir »
+ *      (a dossier to check or being redone), « Validé », « Envoyé le … » (`applied_on`). An offer given up before it
+ *      was sent (Discarded, no `applied_on`) is not shown, as in Candidatures;
  *   3. a tap opens the viewer (CapFiche.viewer): the pages, « Télécharger » where the host saves files, « Ouvrir l'offre »
  *      (CapApp.openApp).
  * Every value of the snapshot is untrusted: images are only /_blob/ URLs (CapUI.rowParts), text goes through esc().
@@ -17,7 +18,7 @@
   const NONE = { cv: 'Aucun CV pour l\'instant.', letter: 'Aucune lettre pour l\'instant.' };
   const KINDS = [{ id: 'cv', label: 'CV', one: 'CV' }, { id: 'letter', label: 'Lettres', one: 'Lettre' }];
   const { esc } = CapUI;
-  const { isObj, txt, dossierOf, cvPages, validationOf } = CapUI.rowParts;
+  const { isObj, dossierOf, cvPages, validationOf, expectedOf } = CapUI.rowParts;
   const ui = { kind: 'cv' };
   let lastState = null;
 
@@ -31,13 +32,16 @@
   function stateOf(a) {
     if (CapUI.isoDay(a.applied_on)) return `Envoyé le ${CapUI.fmtDay(a.applied_on)}`;
     const d = dossierOf(a);
+    if (d && (d.state === 'a_verifier' || d.state === 'a_refaire')) return 'À revoir';
     return d && validationOf(a.num, d).on ? 'Validé' : 'Prêt, à relire';
   }
+  // An offer given up before it was sent (pending requests counted): its documents are not shown.
+  const givenUp = (a) => expectedOf(a) === 'Discarded' && !CapUI.isoDay(a.applied_on);
   // { cv: [app…], letter: [app…] }, each newest first.
   function model(state) {
     const m = { cv: [], letter: [] };
     for (const a of Array.isArray(state.snapshot && state.snapshot.apps) ? state.snapshot.apps : []) {
-      if (!isObj(a) || !Number.isInteger(a.num)) continue;
+      if (!isObj(a) || !Number.isInteger(a.num) || givenUp(a)) continue;
       for (const k of KINDS) if (pagesOf(a, k.id).length) m[k.id].push(a);
     }
     for (const k of KINDS) m[k.id].sort((x, y) => stamp(y) - stamp(x) || y.num - x.num);

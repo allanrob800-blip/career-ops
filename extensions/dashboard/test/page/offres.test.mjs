@@ -366,14 +366,24 @@ test('verifier and ecartees actions write one request each and say whether Claud
     assert.equal(await actRow(p, '[data-num="10"]').locator('.acts-done').innerText(), 'Envoyée à Claude');
     assert.deepEqual(p.errors, []);
   } finally { await p.close(); }
-  // no session: the routine will do it; a request pending on load reads « Demandé »
+  // a request pending on load (its wake not known here) reads « Demandé »; with no session, the routine will do it
   const docs = { ...offresDocs(), 'requests/r1': { type: 'remettre', ref: 9, created_at: '2026-11-27T08:00:00.000Z', state: 'pending' },
     'requests/r2': { type: 'remettre_url', url: 'https://careers.hotel-exemple.test/offres/77', created_at: '2026-11-27T08:00:00.000Z', state: 'pending' } };
+  const o = await open({ docs });
+  try {
+    await seg(o, 'ecartees').click();
+    await o.page.waitForFunction(() => window.__calls.some((c) => c.fn === 'canSendToClaude'));
+    await settle(o);
+    for (const sel of ['[data-num="9"]', '[data-url="https://careers.hotel-exemple.test/offres/77"]']) {
+      assert.equal(await actRow(o, sel).locator('.acts-done').innerText(), 'Demandé', sel);
+    }
+    assert.deepEqual(o.errors, []);
+  } finally { await o.close(); }
   const q = await open({ docs, comments: { can: 'no_session' } });
   try {
     await seg(q, 'ecartees').click();
     for (const sel of ['[data-num="9"]', '[data-url="https://careers.hotel-exemple.test/offres/77"]']) {
-      assert.equal(await actRow(q, sel).locator('.acts-done').innerText(), 'Demandé', sel);
+      await actRow(q, sel).locator('.acts-done', { hasText: 'Ce sera fait à la routine de demain matin' }).waitFor();
       assert.equal(await actRow(q, sel).locator('button[data-act]').count(), 0, sel);
     }
     const row12 = actRow(q, '[data-num="12"]');

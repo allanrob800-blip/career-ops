@@ -20,6 +20,8 @@
  *   CollectionReference {id, path, doc(id?) (mints an id), add(data), where, orderBy, limit, get(), onSnapshot(next, error?)}
  *        QuerySnapshot {docs, size, empty, docChanges(), metadata}; docs ordered by id unless orderBy.
  *   window.__fake.db.latencyMs (optional) delays the FIRST delivery of every listener (setTimeout).
+ *   window.__fake.db.writeLatencyMs (optional) delays every set(): the body lands and the promise resolves that much
+ *        later; each landed set() is then logged in __calls as {ns:'db', fn:'doc.set.done', args:[path]} after its 'doc.set'.
  *   onSnapshot fires asynchronously (microtask, independent of timers) on subscribe, then only when a document
  *        under the listener's own path changes (a doc listener: that doc; a collection listener: its direct children).
  *   mcp (frozen; `claude.use('mcp')` is null when mode === 'null'). Only the server 'Microsoft 365' with the tools
@@ -139,7 +141,14 @@
     return Object.freeze({
       id: segs[segs.length - 1], path,
       async get() { rec('db', 'doc.get', [path]); return docSnap(path); },
-      async set(data) { rec('db', 'doc.set', [path, data]); let b; try { b = validBody(data); } catch (e) { return Promise.reject(e); } write('set', b); },
+      async set(data) {
+        rec('db', 'doc.set', [path, data]);
+        let b; try { b = validBody(data); } catch (e) { return Promise.reject(e); }
+        const lat = (fake.db && fake.db.writeLatencyMs) || 0; // optional: the write lands (and resolves) this much later
+        if (lat > 0) await new Promise((r) => setTimeout(r, lat));
+        write('set', b);
+        if (lat > 0) rec('db', 'doc.set.done', [path]); // the write has landed: the order against comments calls is testable
+      },
       async update(data) {
         rec('db', 'doc.update', [path, data]);
         let b; try { b = validBody(data); } catch (e) { return Promise.reject(e); }

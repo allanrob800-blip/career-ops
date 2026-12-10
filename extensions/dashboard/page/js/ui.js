@@ -386,9 +386,61 @@
 
   const rowParts = { contactOf, dossierOf, validationOf, expectedOf, cvPages, isObj, txt, parisDay, verdictOf, isKept, isValidated };
 
-  // ---- Sent applications (Speculative included, Rejected too), pending requests counted: « Candidatures envoyées » on Aujourd'hui.
+  // ---- Sent applications, pending requests counted: Speculative to Hired, Rejected, and a Discarded row that was sent
+  // (applied_on: an application given up). « Candidatures envoyées » on Aujourd'hui and every row of Candidatures.
   const SUIVI_STATUSES = new Set(['Speculative', 'Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected']);
-  const inSuivi = (a) => isObj(a) && Number.isInteger(a.num) && SUIVI_STATUSES.has(expectedOf(a));
+  const inSuivi = (a, st = isObj(a) ? expectedOf(a) : null) => isObj(a) && Number.isInteger(a.num)
+    && (SUIVI_STATUSES.has(st) || (st === 'Discarded' && !!isoDay(a.applied_on)));
+  // The applications of Candidatures, pending requests counted: { relancer, encours, terminees } (each [{a, st, f?}]),
+  // and the figures { envoyees, entretiens, refus, due }. relancer: a follow-up due (snapshot.followups_due) on a row
+  // still waiting (Applied to Interview); encours: Speculative to Offer; terminees: Rejected, Hired, a sent Discarded.
+  // Aujourd'hui's « candidatures envoyées » and « relances à faire » are envoyees and due.
+  const RELANCE_STATUSES = new Set(['Applied', 'Responded', 'Assessment', 'Interview']);
+  const ACTIVE_STATUSES = new Set(['Speculative', 'Applied', 'Responded', 'Assessment', 'Interview', 'Offer']);
+  function suivi(snap) {
+    const s = isObj(snap) ? snap : {};
+    const due = new Map();
+    for (const f of Array.isArray(s.followups_due) ? s.followups_due : []) if (isObj(f) && Number.isInteger(f.num)) due.set(f.num, f);
+    const m = { relancer: [], encours: [], terminees: [], envoyees: 0, entretiens: 0, refus: 0, due: 0 };
+    for (const a of Array.isArray(s.apps) ? s.apps : []) {
+      if (!isObj(a) || !Number.isInteger(a.num)) continue;
+      const st = expectedOf(a);
+      if (!inSuivi(a, st)) continue;
+      m.envoyees++;
+      if (st === 'Interview') m.entretiens++;
+      if (st === 'Rejected') m.refus++;
+      if (due.has(a.num) && RELANCE_STATUSES.has(st)) m.relancer.push({ a, st, f: due.get(a.num) });
+      else if (ACTIVE_STATUSES.has(st)) m.encours.push({ a, st });
+      else m.terminees.push({ a, st });
+    }
+    m.due = m.relancer.length;
+    return m;
+  }
+
+  // ---- the state line of a request asked from the page: one rule for the sheet, Offres and Candidatures ----
+  const REQ = { ASKED: 'Demandé', SENT: 'Envoyée à Claude', LATER: 'Ce sera fait à la routine de demain matin', BUSY: 'En cours' };
+  // apply-requests' refusals that are not already in French, in the page's words; any other reason is shown as written
+  const REFUSALS = {
+    'dossier not ready': 'dossier pas encore prêt', 'dossier changed since you looked at it': 'dossier modifié depuis',
+    'no dossier for this application': 'pas de dossier pour cette offre', 'no contact for this dossier': 'pas de contact pour ce dossier',
+    'dossier already prepared': 'dossier déjà prêt', 'only an evaluated offer can be prepared': 'offre déjà traitée',
+    'only an evaluated offer can be sorted': 'offre déjà traitée', 'row not found': 'offre introuvable',
+    'row not found or status unknown': 'offre introuvable', 'not sent yet': 'candidature pas encore envoyée',
+    'invalid url': 'lien invalide', 'already in tracker': 'déjà dans ta liste', 'already requested': 'analyse déjà demandée',
+    'already in pipeline': 'déjà en attente d\'analyse', 'not in discard log': 'offre introuvable parmi les écartées',
+  };
+  const refusal = (reason) => { const w = txt(reason); return (Object.hasOwn(REFUSALS, w) ? REFUSALS[w] : w) || 'raison non précisée'; };
+  // requestLine(r, woke, wake): r a request ({state, reason}); woke what CapWake answered for it on this page (true,
+  // false), undefined when not known (still waking, or asked before this page load); wake ctx.wake (CapWake.status()).
+  //   rejected → « Refusée : raison »; applied → « En cours »; woke → « Envoyée à Claude », not woke → « Ce sera fait à
+  //   la routine de demain matin »; not known → « Demandé », or the routine line when the page cannot wake Claude.
+  function requestLine(r, woke, wake) {
+    if (r && r.state === 'rejected') return `Refusée : ${refusal(r.reason)}`;
+    if (r && r.state === 'applied') return REQ.BUSY;
+    if (woke === true) return REQ.SENT;
+    if (woke === false) return REQ.LATER;
+    return typeof wake === 'string' && wake !== 'available' ? REQ.LATER : REQ.ASKED;
+  }
 
   const statusChip = (s) => `<span class="status s-${tone(s)}">${esc(statusLabel(s))}</span>`;
 
@@ -574,7 +626,7 @@
   globalThis.CapUI = {
     logo, rowHtml, groupHtml, pillHtml, segHtml, chipsHtml,
     esc, safeHref, blobHref, hostOf, fold, companyLabel, toast, dialog, closeDialog, trapTab, gate, rebuild, reduced, emptyBlock, incompleteNote, INCOMPLETE,
-    STATUSES, statusLabel, statusChip, tone, SENT, CLOSED, inSuivi, proposals, upcomingEvents,
+    STATUSES, statusLabel, statusChip, tone, SENT, CLOSED, inSuivi, suivi, proposals, upcomingEvents, REQ, REFUSALS, refusal, requestLine,
     today, parisHour, isoDay, addDays, daysBetween, fmtDay, fmtLong, fmtStamp, fmtNum, plural,
     ICON, cleanBullet, ageBadge, rowParts, intent, downloads, canDownload, downloadAsset, pdfName, copyText, COPY_FAILED, plainText, isLinkedInProfileUrl, isLinkedInSearchUrl,
   };

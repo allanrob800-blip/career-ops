@@ -25,6 +25,7 @@
   --text: light-dark(#111114, #F2F2F7);
   --text-2: light-dark(#3A3A3C, #D1D1D6);
   --muted: light-dark(#6C6C73, #98989D);
+  --muted-on-fill: light-dark(#5F5F66, #A1A1A6); /* grey text on --fill: #6C6C73 there is only 4.07:1 */
   --chev: light-dark(#C4C4C9, #5A5A5F);
   /* tones (pills, badges): ink on its own tint. The green ink is a shade darker than #1E8E3E so it keeps 4.5:1. */
   --good: light-dark(#197A35, #5BD685);
@@ -163,6 +164,9 @@ h1 { font: 800 34px/1.15 var(--font); letter-spacing: -.02em; overflow-wrap: any
 .fchip-n { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .fchip[aria-pressed=true] { background: var(--acc); color: var(--on-acc); }
 .fchip[aria-pressed=true] .fchip-n { color: inherit; }
+
+/* grey text inside a --fill surface (segment counts, the search placeholder, legacy fact tiles and marks) keeps 4.5:1 */
+.seg, .search, .facts div, .prop-proof, .score, .report-box, .cv-mark, .strat { --muted: var(--muted-on-fill); }
 
 /* ---------- shared pieces ---------- */
 .glass, .card { background: var(--group); border-radius: var(--r); }

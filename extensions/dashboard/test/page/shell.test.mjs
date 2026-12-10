@@ -280,7 +280,9 @@ test('pills, muted text and the accent keep 4.5:1 in light and dark', async () =
       const c = await p.page.evaluate(() => {
         const host = document.createElement('div');
         host.innerHTML = CapUI.groupHtml('Titre', ['good', 'warn', 'neutral', 'acc'].map((t) => CapUI.rowHtml({ title: t, sub: 'sous-titre', pill: CapUI.pillHtml(t, t) })).join(''))
-          + CapUI.chipsHtml('c', [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], 'a') + CapUI.segHtml('s', [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], 'a');
+          + CapUI.chipsHtml('c', [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }], 'a') + CapUI.segHtml('s', [{ id: 'a', label: 'A', count: 3 }, { id: 'b', label: 'B', count: 12 }], 'a')
+          + '<label class="search"><input id="probe-search" type="search" placeholder="Entreprise, poste…"></label>'
+          + '<dl class="facts"><div><dt>Note</dt><dd>4</dd></div></dl><span class="cv-mark">CV</span>';
         document.querySelector('#main').append(host);
         const col = (el, k = 'color') => getComputedStyle(el)[k];
         const g = host.querySelector('.group-list');
@@ -291,12 +293,18 @@ test('pills, muted text and the accent keep 4.5:1 in light and dark', async () =
           title: [col(host.querySelector('.row-title')), col(g, 'backgroundColor')],
           chipOn: [col(host.querySelector('.chips [aria-pressed=true]')), col(host.querySelector('.chips [aria-pressed=true]'), 'backgroundColor')],
           tab: [col(document.querySelector('#nav [aria-current=page]')), col(document.body, 'backgroundColor')],
+          // a segment count off and on (the pressed one sits on its own white/grey button)
+          segN: [col(host.querySelector('.seg [aria-pressed=false] .seg-n')), col(host.querySelector('.seg'), 'backgroundColor')],
+          segNOn: [col(host.querySelector('.seg [aria-pressed=true] .seg-n')), col(host.querySelector('.seg [aria-pressed=true]'), 'backgroundColor')],
+          placeholder: [getComputedStyle(host.querySelector('#probe-search'), '::placeholder').color, col(host.querySelector('.search'), 'backgroundColor')],
+          factsDt: [col(host.querySelector('.facts dt')), col(host.querySelector('.facts div'), 'backgroundColor')],
+          cvMark: [col(host.querySelector('.cv-mark')), col(host.querySelector('.cv-mark'), 'backgroundColor')],
         };
         host.remove();
         return out;
       });
       for (const [cls, fg, bg] of c.pills) assert.ok(contrast(fg, bg) >= 4.5, `${theme} ${cls}: ${contrast(fg, bg).toFixed(2)}`);
-      for (const k of ['sub', 'gtitle', 'title', 'chipOn', 'tab']) assert.ok(contrast(...c[k]) >= 4.5, `${theme} ${k}: ${contrast(...c[k]).toFixed(2)} (${c[k]})`);
+      for (const k of ['sub', 'gtitle', 'title', 'chipOn', 'tab', 'segN', 'segNOn', 'placeholder', 'factsDt', 'cvMark']) assert.ok(contrast(...c[k]) >= 4.5, `${theme} ${k}: ${contrast(...c[k]).toFixed(2)} (${c[k]})`);
       assert.deepEqual(p.errors, []);
     } finally { await p.close(); }
   }
@@ -336,5 +344,87 @@ test('the stub screens gate on the data: loading, empty, then their body', async
       assert.ok(await p.page.locator(`#screen-${r} .empty`).isVisible(), r);
     }
     assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+// ---- opening: <html class="cap-boot"> hides #stage (CSS, motion allowed) until the first data and the stored prefs
+// are known; app.js lifts it then, or after BOOT_MS (1 s) without an answer; a CSS failsafe shows it after 1.5 s if
+// app.js never runs. A veil that never lifts would hide the whole page.
+const booting = (p) => p.page.evaluate(() => document.documentElement.classList.contains('cap-boot'));
+const stageOpacity = (p) => p.page.evaluate(() => getComputedStyle(document.getElementById('stage')).opacity);
+// Records when the veil lifts (performance.now(), from the start of the navigation).
+const recordLift = () => {
+  window.__liftAt = null;
+  document.addEventListener('DOMContentLoaded', () => { window.__dcl = performance.now(); }); // app.js (the last script) has run
+  const mo = new MutationObserver(() => {
+    const h = document.documentElement;
+    if (h && !h.classList.contains('cap-boot') && window.__liftAt === null) { window.__liftAt = performance.now(); mo.disconnect(); }
+  });
+  mo.observe(document, { subtree: true, attributes: true, attributeFilter: ['class'], childList: true });
+};
+
+test('opening: the stage shows as soon as the data and the stored prefs are known (no visit needed), before the 1 s timer', async () => {
+  const docs = structuredClone(DOCS);
+  delete docs['settings/visite']; // the opening no longer waits for the last visit
+  const p = await open({ device: PHONE, reducedMotion: false, docs, init: recordLift });
+  try {
+    await p.page.waitForFunction(() => !document.documentElement.classList.contains('cap-boot'));
+    const at = await p.page.evaluate(() => window.__liftAt);
+    const appAt = await p.page.evaluate(() => window.__dcl);
+    assert.ok(at !== null && at - appAt < 900, `lifted ${Math.round(at - appAt)} ms after the scripts ran: by the data, not the timer`);
+    await waitScreen(p, 'aujourdhui');
+    await p.page.waitForFunction(() => document.getAnimations().length === 0 && !document.querySelector('.is-entering'));
+    assert.equal(await stageOpacity(p), '1');
+    assert.equal(await p.page.locator('#nav').isVisible(), true);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('opening with prefers-reduced-motion: the stage is shown at once and nothing animates', async () => {
+  const p = await open({ device: PHONE, reducedMotion: true, manualStart: true });
+  try {
+    assert.equal(await booting(p), false, 'no veil under reduced motion, even before any data');
+    assert.equal(await stageOpacity(p), '1');
+    await p.page.evaluate(() => CapApp.connect());
+    await waitScreen(p, 'aujourdhui');
+    await p.page.waitForTimeout(100);
+    assert.equal(await p.page.evaluate(() => document.getAnimations().length), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('stored « réduire les animations »: nothing animates at opening and the page is shown', async () => {
+  const docs = { ...structuredClone(DOCS), 'settings/prefs': { weekly_goal: 3, reduced_motion: true } };
+  const p = await open({ device: PHONE, reducedMotion: false, docs });
+  try {
+    await p.page.waitForFunction(() => document.documentElement.dataset.motion === 'reduce');
+    await waitScreen(p, 'aujourdhui');
+    await p.page.waitForTimeout(250);
+    assert.equal(await booting(p), false);
+    assert.equal(await stageOpacity(p), '1');
+    assert.equal(await p.page.evaluate(() => document.getAnimations().length), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('no database answer: the page stops waiting after about 1 s and shows itself', async () => {
+  const p = await open({ device: PHONE, reducedMotion: false, manualStart: true });
+  try {
+    assert.equal(await booting(p), true);
+    assert.equal(await stageOpacity(p), '0');
+    await p.page.waitForFunction(() => !document.documentElement.classList.contains('cap-boot'), null, { timeout: 2000 });
+    assert.equal(await stageOpacity(p), '1');
+    assert.equal(await p.page.locator('#nav').isVisible(), true);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('CSS failsafe: when app.js never runs, the page still shows itself after about 1.5 s', async () => {
+  const p = await open({ device: PHONE, reducedMotion: false, block: /\/js\/app\.js$/ });
+  try {
+    assert.equal(await p.page.evaluate(() => typeof globalThis.CapApp), 'undefined');
+    assert.equal(await booting(p), true);
+    assert.equal(await stageOpacity(p), '0');
+    await p.page.waitForFunction(() => getComputedStyle(document.getElementById('stage')).opacity === '1', null, { timeout: 2500 });
   } finally { await p.close(); }
 });

@@ -76,7 +76,7 @@
   // ---- in-page dialog (no alert/confirm/prompt) ----
   let current = null;
   const FOCUSABLE = 'a[href], button:not([disabled]), select, textarea, input, [tabindex]:not([tabindex="-1"])';
-  // Keeps Tab / Shift+Tab inside `box` (dialog, palette, « Plus » sheet). Returns true when it handled the key.
+  // Keeps Tab / Shift+Tab inside `box` (dialog, « Plus » sheet). Returns true when it handled the key.
   function trapTab(box, e) {
     if (e.key !== 'Tab') return false;
     const f = [...box.querySelectorAll(FOCUSABLE)].filter((n) => !n.closest('[hidden]') && n.getClientRects().length);
@@ -304,28 +304,11 @@
     return `<span class="badge age-badge${n > AGE_RED_DAYS ? ' badge-late' : ''}">${label}</span>`;
   }
 
-  // ---- the pieces of an application row and of its sheet (Offres rows, the sheet): CV mark, dossier badge, pending badges ----
-  const pendingFor = (state, num) => state.pending.filter((p) => p.ref === num && (p.state === 'pending' || p.state === 'rejected'));
-
-  const REQ_LABEL = {
-    note: 'note', why: 'pourquoi cette entreprise', retouche: 'retouche', valider: 'validation pour envoi', devalider: 'annulation de la validation',
-    contacte: 'contact effectué', preparer: 'préparation du dossier', relance: 'relance',
-  };
-  function pendingHtml(list) {
-    const { esc } = CapUI;
-    return list.map((p) => {
-      const what = p.type === 'status' ? `statut → ${statusLabel(p.to_status)}` : REQ_LABEL[p.type] || 'note';
-      if (p.state === 'rejected') return `<span class="badge badge-warn" title="${esc(p.reason || '')}">Demande refusée (${esc(what)})${p.reason ? ` : ${esc(p.reason)}` : ''}</span>`;
-      return `<span class="badge badge-pending"><i class="pulse" aria-hidden="true"></i>En attente de synchronisation <span class="badge-sub">(${esc(what)})</span></span>`;
-    }).join('');
-  }
-
   // The CV is shown as its page images (/_blob/<asset id>, PNG): the frame refuses PDF links, downloads, <object>,
   // <embed> and window.open, so cv_url (the PDF) is never linked. Only exact /_blob/<id> strings, at most 6 pages.
   const CV_MAX_PAGES = 6;
   const blobPages = (list) => (Array.isArray(list) ? list.map((v) => blobHref(v)).filter(Boolean).slice(0, CV_MAX_PAGES) : []);
   const cvPages = (a) => blobPages(a.cv_pages);
-  const cvMark = (a) => (cvPages(a).length ? '<span class="cv-mark" title="CV disponible">CV</span>' : '');
 
   // ---- the prepared dossier (apps[i].dossier, untrusted): only the expected shapes are kept ----
   const DOSSIER_STATES = { pret: ['Prête', 'badge-good'], a_verifier: ['À vérifier', 'badge-warn'], a_refaire: ['Retouche demandée', 'badge-pending'] };
@@ -395,31 +378,21 @@
   }
   // The status the row will have once the pending requests are applied, else its snapshot status.
   const expectedOf = (a) => (globalThis.CapData && CapData.expectedStatus && CapData.expectedStatus(a.num)) || a.status;
-  // The dossier badge; a ready dossier the candidate validated, of an application still Evaluated, says « Validée ».
-  function dossierBadge(d, a) {
-    if (!d) return '';
-    const [label, cls] = d.state === 'pret' && a && expectedOf(a) === 'Evaluated' && validationOf(a.num, d).on ? ['Validée', 'badge-good'] : DOSSIER_STATES[d.state];
-    return `<span class="badge ${cls} dossier-badge">${esc(label)}</span>`;
-  }
-
   // The sort (apps[i].tri, the effective verdict: the export already folds in the candidate's choice); null without one.
   const verdictOf = (a) => (a && isObj(a.tri) && typeof a.tri.verdict === 'string' ? a.tri.verdict : null);
   // A kept offer: Evaluated (pending requests counted) with the verdict « garde » or none.
   const isKept = (a, st = expectedOf(a)) => st === 'Evaluated' && (verdictOf(a) === null || verdictOf(a) === 'garde');
   const isValidated = (a) => { const d = dossierOf(a); return !!(d && validationOf(a.num, d).on); };
-  // « À décider », the same on Accueil (its figure) and Offres (its chip): kept, without a dossier validated for sending.
-  const isADecider = (a) => isKept(a) && !isValidated(a);
 
-  const rowParts = { contactOf, cvMark, dossierOf, dossierBadge, pendingFor, pendingHtml, validationOf, expectedOf, cvPages, isObj, txt, parisDay, verdictOf, isKept, isValidated, isADecider };
+  const rowParts = { contactOf, dossierOf, validationOf, expectedOf, cvPages, isObj, txt, parisDay, verdictOf, isKept, isValidated };
 
-  // ---- Suivi: an application sent (Speculative included, Rejected too: it shows only there), pending requests counted.
-  // The Suivi tab is shown once one row has one of these (app.js); Accueil's figures count their own sets.
+  // ---- Sent applications (Speculative included, Rejected too), pending requests counted: « Candidatures envoyées » on Aujourd'hui.
   const SUIVI_STATUSES = new Set(['Speculative', 'Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected']);
   const inSuivi = (a) => isObj(a) && Number.isInteger(a.num) && SUIVI_STATUSES.has(expectedOf(a));
 
   const statusChip = (s) => `<span class="status s-${tone(s)}">${esc(statusLabel(s))}</span>`;
 
-  // ---- status proposals (snapshot.proposals, untrusted): Accueil « À confirmer » and the Suivi cards ----
+  // ---- status proposals (snapshot.proposals, untrusted): Aujourd'hui « À confirmer » and the Candidatures cards ----
   const PROPOSAL_ID = /^p-[0-9a-f]{16}$/;
   const settledProposals = new Set(); // confirmed or ignored on this page, hidden before the handled/ listener delivers
   // The well-formed proposals not handled yet, whose target is not already the expected status (unknown row: none).
@@ -436,8 +409,8 @@
     });
   }
   // One proposal row: [company], the move (from → to), the e-mail it comes from, « Confirmer » and « Ignorer ».
-  // `app` is its row of the snapshot (or undefined). The Suivi card leaves the company out (its title says it) and the
-  // ids (Accueil's rows keep theirs: the same proposal may be on both screens).
+  // `app` is its row of the snapshot (or undefined). The Candidatures card leaves the company out (its title says it) and the
+  // ids (Aujourd'hui's rows keep theirs: the same proposal may be on both screens).
   function proposalHtml(p, app, { company = true, ids = true } = {}) {
     const name = app && (txt(p.company) === '?' || !txt(p.company)) ? companyLabel(app) : txt(p.company) || 'Entreprise non précisée';
     const from = STATUSES.includes(p.from_status) ? p.from_status : app && app.status;
@@ -495,7 +468,7 @@
   const proposals = { open: openProposals, html: proposalHtml, settle: settleProposal };
 
   // ---- Outlook interviews (CapOutlook state): the events from `today` to `days` days later, soonest first, as
-  // {e, t (start ms), day}. Accueil « Entretiens à venir » and the Suivi cards; [] while the calendar is not readable.
+  // {e, t (start ms), day}. Aujourd'hui « Entretiens à venir » and the Candidatures cards; [] while the calendar is not readable.
   function eventStart(e) {
     if (e && Number.isFinite(e.startMs)) return e.startMs; // CapOutlook resolves the {dateTime, timeZone} pair
     const t = Date.parse(e && e.start && typeof e.start.dateTime === 'string' ? e.start.dateTime : '');
@@ -595,14 +568,13 @@
   }
 
   // cross-screen requests: { openApp: 3 } (app.js opens that application's sheet over the current tab, once the
-  // snapshot holds it), { offerQuery: 'Acme' } for Offres, { offerChip: 'decider' } for Offres (that chip),
-  // { offerGroup: 'verifier' } for Offres (that group, unfolded)
+  // snapshot holds it)
   const intent = {};
 
   globalThis.CapUI = {
     logo, rowHtml, groupHtml, pillHtml, segHtml, chipsHtml,
     esc, safeHref, blobHref, hostOf, fold, companyLabel, toast, dialog, closeDialog, trapTab, gate, rebuild, reduced, emptyBlock, incompleteNote, INCOMPLETE,
-    STATUSES, statusLabel, statusChip, tone, SENT, CLOSED, SUIVI_STATUSES, inSuivi, proposals, upcomingEvents,
+    STATUSES, statusLabel, statusChip, tone, SENT, CLOSED, inSuivi, proposals, upcomingEvents,
     today, parisHour, isoDay, addDays, daysBetween, fmtDay, fmtLong, fmtStamp, fmtNum, plural,
     ICON, cleanBullet, ageBadge, rowParts, intent, downloads, canDownload, downloadAsset, pdfName, copyText, COPY_FAILED, plainText, isLinkedInProfileUrl, isLinkedInSearchUrl,
   };

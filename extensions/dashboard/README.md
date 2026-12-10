@@ -1,6 +1,6 @@
 # Cap : tableau de bord de recherche d'emploi
 
-Cap est une page (artefact claude.ai) qui montre les données de career-ops sur téléphone et sur ordinateur : accueil (ce qu'il y a à faire aujourd'hui), offres (une liste, avec la fiche de chaque offre : décision, documents, kit de copier-coller, recruteur, suivi) et messages Outlook. Elle lit une base de l'artefact que Claude remplit au début de chaque session career-ops, et elle lit Outlook en direct, en lecture seule, par le connecteur Microsoft 365.
+Cap est une page (artefact claude.ai) qui montre les données de career-ops sur téléphone et sur ordinateur, en quatre onglets : Aujourd'hui, Offres, Candidatures et Documents (voir « Écrans »). Elle lit une base de l'artefact que Claude remplit au début de chaque session career-ops, et elle lit Outlook en direct, en lecture seule, par le connecteur Microsoft 365 (les réponses des recruteurs et les entretiens à venir).
 
 La page n'écrit jamais dans le tracker. Un changement de statut ou une note saisis sur la page deviennent une **demande** (`requests/<id>`), que Claude applique à la session suivante par `set-status.mjs`, le seul chemin d'écriture du tracker.
 
@@ -10,6 +10,17 @@ La page n'écrit jamais dans le tracker. Un changement de statut ou une note sai
 - `test/` : les tests, sur des données fictives (`test/fixtures/root`).
 
 Le slug de l'artefact n'est pas dans ce dépôt : il est dans la couche utilisateur, `{DATA_ROOT}/data/dashboard.json` (`{"slug": "…", "cv_assets": {…}}`, voir « CV des candidatures »).
+
+## Écrans
+
+Quatre onglets (`#aujourdhui`, `#offres`, `#candidatures`, `#documents` ; les anciens liens `#accueil`, `#suivi` et `#messages` mènent à Aujourd'hui ou à Candidatures) : barre d'onglets en bas sur téléphone, barre latérale à partir de 900 px.
+
+- **Aujourd'hui** : le bandeau des soucis, « Cette semaine » (si le bilan est dans l'instantané), deux chiffres (candidatures envoyées, relances à faire), le prochain entretien (Outlook), les réponses des recruteurs à confirmer et les meilleures offres.
+- **Offres** : le champ pour coller le lien d'une offre à analyser, puis les segments À décider, À vérifier et Écartées.
+- **Candidatures** : quatre chiffres, les relances à faire, les candidatures en cours et les terminées.
+- **Documents** : les CV et les lettres préparés, en grille, avec une visionneuse (Télécharger, Ouvrir l'offre).
+- **La fiche** : le volet d'une offre, ouvert depuis n'importe quel onglet (décision, dossier, kit de formulaire, recruteur, suivi).
+- **Le réveil** : après chaque demande écrite dans `requests`, la page réveille la session Cap par un commentaire (capacité `comments`, voir « Capacités déclarées »). Sans réveil possible, la page dit « Ce sera fait à la routine de demain matin ».
 
 ## Synchronisation (au début de chaque session)
 
@@ -85,7 +96,7 @@ form_kit:
 
 ## CV des candidatures
 
-Chaque candidature peut montrer son CV adapté : la fiche de la candidature (ligne du tableau, ou `CapApp.openApp(num)`) a un bouton « Voir le CV », et la ligne porte une petite marque « CV ». Le CV s'affiche dans la fiche elle-même, page par page, en images (« ← Retour » ou Échap revient à la fiche).
+Chaque candidature peut montrer son CV adapté : la fiche de la candidature (ouverte depuis une ligne d'Offres, de Candidatures ou d'Aujourd'hui, ou par `CapApp.openApp(num)`) a un bouton « Voir le CV », et le CV de la fiche se voit aussi dans l'onglet Documents. Le CV s'affiche dans la fiche elle-même, page par page, en images (« ← Retour » ou Échap revient à la fiche).
 
 Pourquoi des images et pas le PDF : le cadre où claude.ai affiche la page refuse d'ouvrir un lien vers la page elle-même dans un nouvel onglet (« Impossible d'ouvrir ce lien ici. »), refuse les téléchargements lancés par la page, `<object>`, `<embed>` et `window.open`. Il accepte en revanche l'adresse `/_blob/<id>` d'un fichier de l'artefact (un *asset*) comme source d'une image. Le PDF n'est donc ni ouvrable ni téléchargeable depuis le tableau de bord ; la fiche le dit, et c'est Claude qui le fournit dans la session.
 
@@ -102,7 +113,7 @@ Quand Claude a envoyé un nouveau CV adapté pour une candidature :
 
 ## Publier la page
 
-Depuis les fichiers, avec `publish_files` : chaque fichier de `extensions/dashboard/page/` avec pour `as` son chemin sous `page/` (`index.html`, `css/app.css`, `js/data.js`, `js/screens/accueil.js`, …). Un fichier nouveau va dans la liste à publier et dans la liste des scripts d'`index.html`.
+Depuis les fichiers, avec `publish_files` : chaque fichier de `extensions/dashboard/page/` avec pour `as` son chemin sous `page/` (`index.html`, `css/app.css`, `js/data.js`, `js/screens/aujourdhui.js`, …). Les fichiers publiés, dans l'ordre des scripts d'`index.html` : `index.html`, `css/app.css`, `js/data.js`, `js/wake.js`, `js/match.js`, `js/ui.js`, `js/soucis.js`, `js/screens/aujourdhui.js`, `js/screens/offres.js`, `js/screens/fiche.js`, `js/screens/candidatures.js`, `js/screens/documents.js`, `js/outlook.js`, `js/app.js`. Un fichier nouveau va dans la liste à publier et dans la liste des scripts d'`index.html`.
 
 La page est publiée par la **session Cap** (`extensions/agents/cap-session.md`), ou surveillée par elle (`watch` sur le slug) : c'est ce qui la réveille quand la page lui envoie un commentaire.
 

@@ -297,14 +297,12 @@ test('pills, muted text and the accent keep 4.5:1 in light and dark', async () =
           segN: [col(host.querySelector('.seg [aria-pressed=false] .seg-n')), col(host.querySelector('.seg'), 'backgroundColor')],
           segNOn: [col(host.querySelector('.seg [aria-pressed=true] .seg-n')), col(host.querySelector('.seg [aria-pressed=true]'), 'backgroundColor')],
           placeholder: [getComputedStyle(host.querySelector('#probe-search'), '::placeholder').color, col(host.querySelector('.search'), 'backgroundColor')],
-          factsDt: [col(host.querySelector('.facts dt')), col(host.querySelector('.facts div'), 'backgroundColor')],
-          cvMark: [col(host.querySelector('.cv-mark')), col(host.querySelector('.cv-mark'), 'backgroundColor')],
         };
         host.remove();
         return out;
       });
       for (const [cls, fg, bg] of c.pills) assert.ok(contrast(fg, bg) >= 4.5, `${theme} ${cls}: ${contrast(fg, bg).toFixed(2)}`);
-      for (const k of ['sub', 'gtitle', 'title', 'chipOn', 'tab', 'segN', 'segNOn', 'placeholder', 'factsDt', 'cvMark']) assert.ok(contrast(...c[k]) >= 4.5, `${theme} ${k}: ${contrast(...c[k]).toFixed(2)} (${c[k]})`);
+      for (const k of ['sub', 'gtitle', 'title', 'chipOn', 'tab', 'segN', 'segNOn', 'placeholder']) assert.ok(contrast(...c[k]) >= 4.5, `${theme} ${k}: ${contrast(...c[k]).toFixed(2)} (${c[k]})`);
       assert.deepEqual(p.errors, []);
     } finally { await p.close(); }
   }

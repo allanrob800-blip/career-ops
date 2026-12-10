@@ -133,17 +133,3 @@ test('touch targets: buttons, links, summaries and fields in screens are >= 44px
 
 
 // The offer sheet itself (blocks, actions, viewer, form rows) is tested in fiche.test.mjs.
-
-test('request labels: contacte, preparer and relance read in French, never « note »', async () => {
-  const p = await open();
-  try {
-    await go(p, 'offres');
-    const html = await p.page.evaluate(() => CapUI.rowParts.pendingHtml([
-      { type: 'contacte', state: 'pending' }, { type: 'preparer', state: 'pending' }, { type: 'relance', state: 'rejected', reason: 'not sent yet' },
-    ]));
-    assert.match(html, /\(contact effectué\)/);
-    assert.match(html, /\(préparation du dossier\)/);
-    assert.match(html, /Demande refusée \(relance\) : not sent yet/);
-    assert.doesNotMatch(html, /\(note\)/);
-  } finally { await p.close(); }
-});

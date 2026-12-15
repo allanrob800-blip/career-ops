@@ -113,3 +113,41 @@ test('old quota file without depannages counts 0', () => withRoot((r) => {
   assert.deepEqual(run(r, ['quota-take', '--kind', 'depannage', '--now', T0]).out, { ok: true, used: 1, max: 3 });
   assert.deepEqual(JSON.parse(readFileSync(join(r, 'data', 'cap-session.json'), 'utf8')), { schema: 1, day: '2026-12-10', long_jobs: 4, depannages: 1 });
 }));
+
+test('quota envoi allows 5 then refuses and keeps the other counters', () => withRoot((r) => {
+  run(r, ['quota-take', '--now', T0]);
+  run(r, ['quota-take', '--kind', 'depannage', '--now', T0]);
+  assert.deepEqual(run(r, ['quota-status', '--kind', 'envoi', '--now', T0]).out, { used: 0, max: 5, day: '2026-12-10' });
+  for (let i = 1; i <= 5; i++) assert.deepEqual(run(r, ['quota-take', '--kind', 'envoi', '--now', T0]).out, { ok: true, used: i, max: 5 });
+  const x = run(r, ['quota-take', '--kind', 'envoi', '--now', T0]);
+  assert.equal(x.code, 3);
+  assert.deepEqual(x.out, { ok: false, used: 5, max: 5 });
+  assert.deepEqual(JSON.parse(readFileSync(join(r, 'data', 'cap-session.json'), 'utf8')), { schema: 1, day: '2026-12-10', long_jobs: 1, depannages: 1, envois: 5 });
+  assert.deepEqual(run(r, ['quota-take', '--now', T0]).out, { ok: true, used: 2, max: 6 });
+  assert.equal(run(r, ['quota-status', '--kind', 'envoi', '--now', T0]).out.used, 5);
+  assert.deepEqual(run(r, ['quota-status', '--kind', 'envoi', '--now', '2026-12-11T08:00:00Z']).out, { used: 0, max: 5, day: '2026-12-11' });
+}));
+
+test('old quota file without envois counts 0', () => withRoot((r) => {
+  writeFileSync(join(r, 'data', 'cap-session.json'), JSON.stringify({ schema: 1, day: '2026-12-10', long_jobs: 4, depannages: 2 }));
+  assert.deepEqual(run(r, ['quota-status', '--kind', 'envoi', '--now', T0]).out, { used: 0, max: 5, day: '2026-12-10' });
+  assert.deepEqual(run(r, ['quota-take', '--kind', 'envoi', '--now', T0]).out, { ok: true, used: 1, max: 5 });
+  assert.deepEqual(JSON.parse(readFileSync(join(r, 'data', 'cap-session.json'), 'utf8')), { schema: 1, day: '2026-12-10', long_jobs: 4, depannages: 2, envois: 1 });
+}));
+
+test('lock --who envoi is refused while the session holds it, and unlock --who envoi releases only its own', () => withRoot((r) => {
+  run(r, ['lock', '--who', 'session', '--now', T0]);
+  const b = run(r, ['lock', '--who', 'envoi', '--now', '2026-12-10T08:10:00Z']);
+  assert.equal(b.code, 3);
+  assert.deepEqual(b.out, { ok: false, held_by: 'session', since: T0_ISO });
+  assert.equal(run(r, ['unlock', '--who', 'envoi']).code, 0);
+  assert.equal(run(r, ['status', '--now', T0]).out.held_by, 'session');
+  run(r, ['unlock', '--who', 'session']);
+  const c = run(r, ['lock', '--who', 'envoi', '--now', T0]);
+  assert.deepEqual(c.out, { ok: true, who: 'envoi', since: T0_ISO });
+  assert.equal(run(r, ['lock', '--who', 'routine', '--now', '2026-12-10T08:10:00Z']).out.held_by, 'envoi');
+  assert.equal(run(r, ['unlock', '--who', 'session']).code, 0);
+  assert.equal(run(r, ['status', '--now', T0]).out.held_by, 'envoi');
+  assert.equal(run(r, ['unlock', '--who', 'envoi']).code, 0);
+  assert.deepEqual(run(r, ['status', '--now', T0]).out, { held_by: null, since: null, expired: false });
+}));

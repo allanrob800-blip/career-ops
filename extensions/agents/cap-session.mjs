@@ -3,11 +3,11 @@
 //   node extensions/agents/cap-session.mjs lock --who routine|session [--now ISO]  → exit 0 {"ok":true,"who","since"} | exit 3 {"ok":false,"held_by","since"}
 //   node extensions/agents/cap-session.mjs unlock --who routine|session            → exit 0 (no-op when the other holds it)
 //   node extensions/agents/cap-session.mjs status [--now ISO]                      → {"held_by","since","expired"}
-//   node extensions/agents/cap-session.mjs quota-take [--kind longs|depannage] [--now ISO]   → exit 0 {"ok":true,"used","max"} | exit 3 {"ok":false,"used","max"}
-//   node extensions/agents/cap-session.mjs quota-status [--kind longs|depannage] [--now ISO] → {"used","max","day"}
-// data/cap-lock.json = {schema:1, held_by, since}; data/cap-session.json = {schema:1, day:'AAAA-MM-JJ', long_jobs:n, depannages?:n}.
-// Quotas per Paris day: longs 6 (default kind), depannage 3. A file without `depannages` counts 0.
-// The lock expires 120 min after `since`. The quotas are per Europe/Paris day: 6 long jobs, 3 dépannages. A damaged file is refused (exit 1), never overwritten.
+//   node extensions/agents/cap-session.mjs quota-take [--kind longs|depannage|envoi] [--now ISO]   → exit 0 {"ok":true,"used","max"} | exit 3 {"ok":false,"used","max"}
+//   node extensions/agents/cap-session.mjs quota-status [--kind longs|depannage|envoi] [--now ISO] → {"used","max","day"}
+// data/cap-lock.json = {schema:1, held_by, since}; data/cap-session.json = {schema:1, day:'AAAA-MM-JJ', long_jobs:n, depannages?:n, envois?:n}.
+// Quotas per Paris day: longs 6 (default kind), depannage 3, envoi 5. A file without `depannages` or `envois` counts 0.
+// The lock expires 120 min after `since`. The quotas are per Europe/Paris day: 6 long jobs, 3 dépannages, 5 envois. A damaged file is refused (exit 1), never overwritten.
 import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
@@ -19,11 +19,13 @@ const SCHEMA = 1;
 export const LOCK_MINUTES = 120;
 export const QUOTA_MAX = 6;
 export const DEPANNAGE_MAX = 3;
+export const ENVOI_MAX = 5;
 const KINDS = {
   longs: { field: 'long_jobs', max: QUOTA_MAX },
   depannage: { field: 'depannages', max: DEPANNAGE_MAX },
+  envoi: { field: 'envois', max: ENVOI_MAX },
 };
-const WHO = ['routine', 'session'];
+const WHO = ['routine', 'session', 'envoi'];
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const validTime = (s) => typeof s === 'string' && !Number.isNaN(Date.parse(s));
 
@@ -56,7 +58,8 @@ function readJson(file, valid) {
 
 const validLock = (d) => isObj(d) && d.schema === SCHEMA && (d.held_by === null || WHO.includes(d.held_by)) && (d.held_by === null || validTime(d.since));
 const validQuota = (d) => isObj(d) && d.schema === SCHEMA && /^\d{4}-\d{2}-\d{2}$/.test(d.day) && Number.isInteger(d.long_jobs) && d.long_jobs >= 0
-  && (d.depannages === undefined || (Number.isInteger(d.depannages) && d.depannages >= 0));
+  && (d.depannages === undefined || (Number.isInteger(d.depannages) && d.depannages >= 0))
+  && (d.envois === undefined || (Number.isInteger(d.envois) && d.envois >= 0));
 
 /** Current lock state at `now` (a Date): { held_by, since, expired }. An expired lock still reports its holder. */
 export function lockStatus(root, now) {
@@ -95,12 +98,12 @@ export function takeQuota(root, now, kind = 'longs') {
   const same = doc && doc.day === day ? doc : { long_jobs: 0 };
   const used = same[field] ?? 0;
   if (used >= max) return { ok: false, used, max };
-  const next = { schema: SCHEMA, day, long_jobs: same.long_jobs, ...(same.depannages !== undefined ? { depannages: same.depannages } : {}), [field]: used + 1 };
+  const next = { schema: SCHEMA, day, long_jobs: same.long_jobs, ...(same.depannages !== undefined ? { depannages: same.depannages } : {}), ...(same.envois !== undefined ? { envois: same.envois } : {}), [field]: used + 1 };
   writeAtomic(quotaPath(root), next);
   return { ok: true, used: used + 1, max };
 }
 
-const USAGE = 'Usage: node extensions/agents/cap-session.mjs lock|unlock --who routine|session [--now ISO] | status [--now ISO] | quota-take [--kind longs|depannage] [--now ISO] | quota-status [--kind longs|depannage] [--now ISO]';
+const USAGE = 'Usage: node extensions/agents/cap-session.mjs lock|unlock --who routine|session|envoi [--now ISO] | status [--now ISO] | quota-take [--kind longs|depannage|envoi] [--now ISO] | quota-status [--kind longs|depannage|envoi] [--now ISO]';
 
 if (isMainModule(import.meta.url)) {
   const [cmd, ...rest] = process.argv.slice(2);

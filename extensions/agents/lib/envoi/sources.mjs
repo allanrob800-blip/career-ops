@@ -80,20 +80,35 @@ export function loadSources(root, num) {
 
 const fold = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
-/** Equality after lower case, accents removed, punctuation and spaces folded. Two empty texts are not equal. */
+// Comparison signs are words: « < 10 ans » is not « 10 ans », « + 3 mois » is not « 3 mois », « -5 » is not « 5 ».
+const signed = (s) => fold(s).replace(/[≤]/g, ' lte ').replace(/[≥]/g, ' gte ').replace(/</g, ' lt ').replace(/>/g, ' gt ')
+  .replace(/\+/g, ' plus ').replace(/^\s*[-−–]\s*(?=\d)/, 'minus ');
+
+/** Equality after lower case, accents removed, punctuation and spaces folded; signs < > + and a leading - are kept. Two empty texts are not equal. */
 export function sameChoice(a, b) {
-  const n = (s) => fold(s).replace(/[^a-z0-9]+/g, ' ').trim();
+  const n = (s) => signed(s).replace(/[^a-z0-9]+/g, ' ').trim();
   const x = n(a);
   return x !== '' && x === n(b);
 }
 
-// The numbers of a salary option, in euros: spaces, no-break spaces, « € » and thousands dots removed; k is x1000.
+// ---- salary ----
+
+const PERIOD = /mois|mensuel|\/\s*m\b|\bjour|journalier|\/\s*j\b|heure|horaire|\/\s*h\b|semaine|hebdo/;
+const MIN_ANNUAL = 10_000;
+
+// The numbers of a salary option, in euros: spaces, no-break spaces, « € » and thousands dots removed; k is x1000;
+// in « 30 - 35 000 » the small number is thousands too.
 function salaryNumbers(option) {
   let t = fold(option).replace(/€|eur(os?)?\b/g, ' ');
-  t = t.replace(/(?<=\d)[\s  ]+(?=\d{3}(?!\d))/g, '').replace(/(?<=\d)\.(?=\d{3}(?!\d))/g, '');
+  t = t.replace(/(?<=\d)[\s\u00a0\u202f]+(?=\d{3}(?!\d))/g, '').replace(/(?<=\d)\.(?=\d{3}(?!\d))/g, '');
   const found = [...t.matchAll(/(\d+(?:[.,]\d+)?)\s*(k)?/g)].map((m) => ({ n: parseFloat(m[1].replace(',', '.')), k: Boolean(m[2]) }));
   const anyK = found.some((x) => x.k);
-  return found.map((x) => (x.k || (anyK && x.n < 1000) ? x.n * 1000 : x.n));
+  const nums = found.map((x) => (x.k || (anyK && x.n < 1000) ? x.n * 1000 : x.n));
+  if (nums.length === 2 && Math.max(...nums) >= 1000 && Math.min(...nums) < 1000) {
+    const i = nums[0] < nums[1] ? 0 : 1;
+    nums[i] *= 1000;
+  }
+  return nums;
 }
 
 // {lo, hi} (inclusive) read from a salary option, or null when it does not read with certainty.
@@ -104,45 +119,66 @@ function salaryRange(option) {
   if (nums.length === 2) return { lo: Math.min(...nums), hi: Math.max(...nums) };
   const [x] = nums;
   if (/inferieur|moins de|jusqu|maximum|au plus|^\s*</.test(t)) return { lo: -Infinity, hi: x };
-  if (/superieur|plus de|a partir|au moins|minimum|^\s*>|\+/.test(t)) return { lo: x, hi: Infinity };
+  if (/superieur|plus de|a partir|au moins|minimum|au-dela|au dela|et plus|^\s*>|\+/.test(t)) return { lo: x, hi: Infinity };
   return { lo: x, hi: x };
 }
 
-/** The option of `options` whose range holds `digits`, only when exactly one does (a border value gives null). */
+/**
+ * The option of `options` whose range holds `digits` (euros a year), only when exactly one does. A border value gives
+ * null; so does a list that speaks of months, days or hours, or whose lower bound is under 10 000.
+ */
 export function salaryOption(options, digits) {
   if (!Array.isArray(options)) return null;
-  const s = String(digits ?? '').replace(/[\s  ]/g, '');
+  const s = String(digits ?? '').replace(/[\s\u00a0\u202f]/g, '');
   if (!/^\d+$/.test(s)) return null;
+  if (options.some((o) => PERIOD.test(fold(o)))) return null;
   const n = Number(s);
-  const hits = options.filter((o) => { const r = salaryRange(o); return r && n >= r.lo && n <= r.hi; });
+  const ranges = options.map(salaryRange);
+  if (ranges.some((r) => r && Number.isFinite(r.lo) && r.lo < MIN_ANNUAL)) return null;
+  const hits = options.filter((o, i) => ranges[i] && n >= ranges[i].lo && n <= ranges[i].hi);
   return hits.length === 1 ? hits[0] : null;
 }
 
-// A duration in days read from text: « immédiate » 0, « N jours », « N semaines » (7N), « N mois » (30N); else null.
-function noticeDays(raw) {
-  const t = fold(raw);
-  const m = t.match(/(\d+)\s*(jours?|j\b|semaines?|sem\b|mois)/);
-  if (m) return Number(m[1]) * (/^(jour|j)/.test(m[2]) ? 1 : /^sem/.test(m[2]) ? 7 : 30);
-  if (/immediat|disponible/.test(t)) return 0;
-  return null;
-}
-const openEnded = (raw) => /^\s*(\+|>|plus de|au[- ]dela)/.test(fold(raw));
-const noticeNorm = (raw) => fold(raw).replace(/\+\s*/g, 'plus ').replace(/[^a-z0-9]+/g, ' ').trim();
+// ---- notice ----
 
-/** The option of `options` that says the same notice period as `notice`, only when exactly one does. */
+const UNIT_DAYS = (u) => (/^(jour|j$)/.test(u) ? 1 : /^sem/.test(u) ? 7 : 30);
+const DUR = '(jours?|j|semaines?|sem|mois)\\b';
+const UPPER = /inferieur|moins de|jusqu|maximum|au plus|^\s*</;
+const LOWER_INCL = /et plus|au moins|minimum|a partir de/;
+const LOWER = /superieur|plus de|au-dela|au dela|^\s*>|^\s*\+/;
+
+// How a notice option reads: {lo, hi, loOpen, hiOpen} in days (open: the bound itself is not inside), or null.
+function noticeRange(raw) {
+  const t = fold(raw);
+  const span = t.match(new RegExp(`(\\d+)\\s*(?:a|et|-|–)\\s*(\\d+)\\s*${DUR}`));
+  if (span) {
+    const u = UNIT_DAYS(span[3]);
+    return { lo: Number(span[1]) * u, hi: Number(span[2]) * u, loOpen: false, hiOpen: false };
+  }
+  const one = t.match(new RegExp(`(\\d+)\\s*${DUR}`));
+  if (!one) return /immediat|disponible/.test(t) ? { lo: 0, hi: 0, loOpen: false, hiOpen: false } : null;
+  const d = Number(one[1]) * UNIT_DAYS(one[2]);
+  if (UPPER.test(t)) return { lo: -Infinity, hi: d, loOpen: false, hiOpen: !/jusqu|maximum|au plus/.test(t) };
+  if (LOWER_INCL.test(t)) return { lo: d, hi: Infinity, loOpen: false, hiOpen: false };
+  if (LOWER.test(t)) return { lo: d, hi: Infinity, loOpen: true, hiOpen: false };
+  return { lo: d, hi: d, loOpen: false, hiOpen: false };
+}
+const plainNotice = (raw) => {
+  const r = noticeRange(raw);
+  return r && r.lo === r.hi && Number.isFinite(r.lo) ? r.lo : null;
+};
+const noticeNorm = (raw) => signed(raw).replace(/[^a-z0-9]+/g, ' ').trim();
+
+/** The option of `options` that truly contains the notice period `notice`, only when exactly one does. */
 export function noticeOption(options, notice) {
   if (!Array.isArray(options) || noticeNorm(notice) === '') return null;
-  const days = noticeDays(notice);
-  const open = openEnded(notice);
+  const days = plainNotice(notice);
   const hits = options.filter((o) => {
-    if (openEnded(o)) {
-      const limit = noticeDays(o);
-      if (open) return noticeNorm(o) === noticeNorm(notice);
-      return limit !== null && days !== null && days > limit;
-    }
-    if (noticeNorm(o) !== '' && noticeNorm(o) === noticeNorm(notice)) return true;
-    const d = noticeDays(o);
-    return !open && d !== null && days !== null && d === days;
+    const r = noticeRange(o);
+    if (days === null || !r) return noticeNorm(o) !== '' && noticeNorm(o) === noticeNorm(notice);
+    const aboveLo = r.loOpen ? days > r.lo : days >= r.lo;
+    const belowHi = r.hiOpen ? days < r.hi : days <= r.hi;
+    return aboveLo && belowHi;
   });
   return hits.length === 1 ? hits[0] : null;
 }

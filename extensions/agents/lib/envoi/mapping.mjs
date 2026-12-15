@@ -56,8 +56,17 @@ const isSingleBox = (f) => f.type === 'checkbox' && (!hasOptions(f) || f.options
 const isChoice = (f) => f.type === 'radio' || f.type === 'select' || f.type === 'combobox' || (f.type === 'checkbox' && !isSingleBox(f));
 
 // The reason a mapping entry does not fit its field (rules 4 and 5), or null.
+const IDENTITY_ROLE = { prenom: 'identite.prenom', nom: 'identite.nom', email: 'identite.email', telephone: 'identite.telephone', civilite: 'identite.civilite' };
+const IDENTITY_SOURCES = new Set(Object.values(IDENTITY_ROLE));
+const CURRENCY = /€|\beur|\$|£|\dk\b|\bk\b/i;
+
 function fitError(f, e) {
   if (e.source === 'vide') return e.option === undefined ? null : 'vide takes no option';
+  // The source suits the role of the field: an identity field takes its own identity source, a letter field the letter.
+  if (IDENTITY_ROLE[f.role] && e.source !== IDENTITY_ROLE[f.role]) return 'an identity field takes its own identity source';
+  if (IDENTITY_SOURCES.has(e.source) && IDENTITY_ROLE[f.role] !== e.source) return 'an identity source fills its own field only';
+  if (f.role === 'lettre' && e.source !== 'lettre' && e.source !== 'lettre.texte') return 'a letter field takes the letter';
+  if (e.source === 'kit.salary_digits' && isChoice(f) && !(hasOptions(f) && f.options.some((o) => CURRENCY.test(o)))) return 'salary digits only pick an amount option';
   if (e.source === 'consentement' && f.role !== 'consentement') return 'consentement only on a consent box';
   if (f.type === 'file') {
     if (e.option !== undefined) return 'a file takes no option';
@@ -84,6 +93,7 @@ function fitError(f, e) {
 
 // Rule 6: the option has to say what the source says.
 function repeats(f, e, value) {
+  if (!['kit.salary_digits', 'kit.notice'].includes(e.source) && f.options.filter((o) => sameChoice(o, value)).length !== 1) return false;
   if (e.source === 'kit.salary_digits') return salaryOption(f.options, value) === e.option;
   if (e.source === 'kit.notice') return noticeOption(f.options, value) === e.option;
   return sameChoice(e.option, value);
@@ -103,6 +113,7 @@ export function checkMapping(inspection, mapping, sources) {
 
   // 2. Every key is a field of the form, once; every source is one with a value.
   const byKey = new Map(fields.map((f) => [f.key, f]));
+  if (byKey.size !== fields.length) return fail('illisible');
   const entries = new Map();
   for (const e of mapping.fields) {
     if (!byKey.has(e.key) || entries.has(e.key) || !Object.hasOwn(values, e.source)) return fail('illisible');
@@ -112,6 +123,10 @@ export function checkMapping(inspection, mapping, sources) {
   // 3. A required box that commits the candidate beyond this application stops everything. Such a box is never ticked.
   const forbidden = fields.find((f) => f.role === 'engagement' && f.required);
   if (forbidden) return fail('case_interdite', forbidden.label);
+  // A required letter field needs the letter in its own form: the file for a file field, the text for the others.
+  for (const f of fields) {
+    if (f.required && f.role === 'lettre' && !(f.type === 'file' ? values.lettre : values['lettre.texte'])) return fail('lettre', f.label);
+  }
   const active = (f) => f.role !== 'engagement' && entries.has(f.key);
 
   // 4 and 5. The source fits the field.

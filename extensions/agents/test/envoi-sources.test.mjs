@@ -503,3 +503,85 @@ test('a file field of role autre takes vide only; required, it stops the send', 
     }
   });
 });
+
+// ---- fix round 1 ----
+
+test('fix round 1: notice ranges are read with their bounds', () => {
+  const words = ['Moins de 1 mois', 'Entre 1 et 3 mois', 'Plus de 3 mois'];
+  assert.equal(noticeOption(words, '1 mois'), 'Entre 1 et 3 mois');
+  assert.equal(noticeOption(words, '2 mois'), 'Entre 1 et 3 mois');
+  assert.equal(noticeOption(words, '15 jours'), 'Moins de 1 mois');
+  assert.equal(noticeOption(words, '4 mois'), 'Plus de 3 mois');
+  const signs = ['< 1 mois', '1 à 3 mois', '> 3 mois'];
+  assert.equal(noticeOption(signs, '1 mois'), '1 à 3 mois');
+  assert.equal(noticeOption(signs, '3 mois'), '1 à 3 mois');
+  // a list where the period is on no bound or on two is refused
+  assert.equal(noticeOption(['Moins de 1 mois', '1 mois et plus'], '1 mois'), '1 mois et plus');
+  assert.equal(noticeOption(['1 à 3 mois', '3 à 6 mois'], '3 mois'), null);
+  assert.equal(noticeOption(['Moins de 1 mois', 'Plus de 3 mois'], '2 mois'), null);
+});
+
+test('fix round 1: salary lists in months, with a small lower bound or in thousands', () => {
+  assert.equal(salaryOption(['Moins de 2 000 €/mois', '2 000 - 3 000 €/mois', 'Plus de 3 000 €/mois'], '30000'), null);
+  assert.equal(salaryOption(['Moins de 30 000 €', 'Plus de 30 000 € par jour'], '20000'), null);
+  assert.equal(salaryOption(['30 - 35 000 €', 'Plus de 35 000 €'], '20000'), null);
+  assert.equal(salaryOption(['30 - 35 000 €', 'Plus de 35 000 €'], '32000'), '30 - 35 000 €');
+  assert.equal(salaryOption(['35-40 K€', '40-45 K€'], '37000'), '35-40 K€');
+  assert.equal(salaryOption(['30k - 35k', '35k - 40k'], '31000'), '30k - 35k');
+  assert.equal(salaryOption(['0 - 30 000', '30 000 - 60 000'], '42000'), null);
+  assert.equal(salaryOption(['Moins de 45 000 €', 'Au-delà de 45 000 €'], '50000'), 'Au-delà de 45 000 €');
+});
+
+test('fix round 1: sameChoice keeps signs; a plain choice needs exactly one matching option', () => {
+  assert.equal(sameChoice('< 10 ans', '10 ans'), false);
+  assert.equal(sameChoice('+ 3 mois', '3 mois'), false);
+  assert.equal(sameChoice('-5', '5'), false);
+  assert.equal(sameChoice('> 10', '>10'), true);
+  assert.equal(sameChoice('Île-de-France', 'ile de france'), true);
+  withSources((s) => {
+    const years = F({ key: 'q:annees', label: 'Années d’expérience', type: 'radio', required: true, options: ['<10', '10+', '10'] });
+    const ins = inspection([...FIELDS, years]);
+    const tenSources = { ...s, values: { ...s.values, 'kit.years_experience': { kind: 'texte', value: '10' } } };
+    const ok = checkMapping(ins, readMapping(JSON.stringify(MAP([...GOOD, { key: 'q:annees', source: 'kit.years_experience', option: '10' }]))), tenSources);
+    assert.equal(ok.ok, true, JSON.stringify(ok));
+    for (const o of ['<10', '10+']) assert.equal(checkMapping(ins, readMapping(JSON.stringify(MAP([...GOOD, { key: 'q:annees', source: 'kit.years_experience', option: o }]))), tenSources).code, 'illisible');
+    const twice = inspection([...FIELDS, { ...years, options: ['10', '10 '] }]);
+    assert.equal(checkMapping(twice, readMapping(JSON.stringify(MAP([...GOOD, { key: 'q:annees', source: 'kit.years_experience', option: '10' }]))), tenSources).code, 'illisible');
+  });
+});
+
+test('fix round 1: the source suits the role of the field', () => {
+  withSources((s) => {
+    const bad = (fields, entry) => checkMapping(inspection(fields), readMapping(JSON.stringify(MAP(GOOD.map((m) => (m.key === entry.key ? entry : m))))), s);
+    assert.equal(bad(FIELDS, { key: 'candidate[email]', source: 'identite.prenom' }).code, 'illisible');
+    assert.equal(bad(FIELDS, { key: 'candidate[first_name]', source: 'identite.nom' }).code, 'illisible');
+    assert.equal(bad(FIELDS, { key: 'q:message', source: 'identite.email' }).code, 'illisible');
+    const years = F({ key: 'q:annees', label: 'Expérience', type: 'radio', required: true, options: ['0 - 2', '3 - 5', '10 +'] });
+    const r = checkMapping(inspection([...FIELDS, years]), readMapping(JSON.stringify(MAP([...GOOD, { key: 'q:annees', source: 'kit.salary_digits', option: '10 +' }]))), s);
+    assert.equal(r.code, 'illisible');
+    // a letter field takes the letter only
+    const area = F({ key: 'q:lettre', label: 'Lettre de motivation', type: 'textarea', required: false, role: 'lettre' });
+    assert.equal(checkMapping(inspection([...FIELDS, area]), readMapping(JSON.stringify(MAP([...GOOD, { key: 'q:lettre', source: 'message' }]))), s).code, 'illisible');
+  });
+});
+
+test('fix round 1: duplicate inspection keys are refused', () => {
+  withSources((s) => {
+    const dup = [...FIELDS, { ...FIELDS[0] }];
+    assert.equal(checkMapping(inspection(dup), readMapping(JSON.stringify(MAP(GOOD))), s).code, 'illisible');
+  });
+});
+
+test('fix round 1: a required letter file with only the letter text stops with lettre', () => {
+  const letter = { state: 'prete', why: 'x', why_at: '2026-12-14T10:00:00Z', pdf: null, text: 'Voici ma lettre.' };
+  withRoot({ letter }, (root) => {
+    const s = loadSources(root, 7);
+    assert.ok(s.values['lettre.texte']);
+    assert.equal(s.values.lettre, undefined);
+    const file = F({ key: 'q:lettre', label: 'Lettre de motivation', type: 'file', required: true, role: 'lettre', accept: '.pdf' });
+    for (const extra of [[], [{ key: 'q:lettre', source: 'lettre.texte' }]]) {
+      const r = checkMapping(inspection([...FIELDS, file]), readMapping(JSON.stringify(MAP([...GOOD, ...extra]))), s);
+      assert.equal(r.code, 'lettre');
+    }
+  });
+});

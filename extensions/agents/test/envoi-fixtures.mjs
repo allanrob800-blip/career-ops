@@ -45,9 +45,10 @@ export async function startFixtureServer() {
         res.end('{"ok":true}');
         return;
       }
-      if (path === '/recaptcha/api.js') {
+      if (path.startsWith('/recaptcha/')) {
+        // api.js defines window.grecaptcha; any other captcha script leaves no trace in the page.
         res.writeHead(200, { 'content-type': 'text/javascript' });
-        res.end(RECAPTCHA_JS);
+        res.end(path === '/recaptcha/api.js' ? RECAPTCHA_JS : '/* vide */\n');
         return;
       }
       const name = ALIASES[path] || (/^\/[a-z0-9-]+\.html$/.test(path) ? path.slice(1) : null);

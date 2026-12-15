@@ -136,9 +136,12 @@ const words = (s) => fold(s).split(' ').filter(Boolean);
 // A role word is on the page as itself, or with a short ending (commercial / commerciale, chargé / chargée).
 const sameWord = (w, t) => w === t || (t.startsWith(w) && t.length - w.length <= 2) || (w.startsWith(t) && t.length >= 4 && w.length - t.length <= 2);
 
+// The labels of a host, each folded without separators: « societe-exemple.teamtailor.com:443 » → societeexemple, teamtailor, com.
+const hostLabels = (h) => String(h ?? '').toLowerCase().replace(/:\d+$/, '').split('.').map((l) => fold(l).replace(/ /g, '')).filter(Boolean);
+
 /**
  * True when the page is the posting of the report: the company name (lower case, no accents or punctuation) is in
- * the title, the h1, the hiringOrganization of the JSON-LD or a host, AND at least half the role words of 4 letters
+ * the title, the h1, the hiringOrganization of the JSON-LD or a whole label of a host, AND at least half the role words of 4 letters
  * or more are in the title, the h1 or the JSON-LD title. A role without such words compares all its words.
  */
 export function sameOffer({ company, role } = {}, { title, h1, jobPosting, hosts } = {}) {
@@ -147,7 +150,7 @@ export function sameOffer({ company, role } = {}, { title, h1, jobPosting, hosts
   const texts = [title, h1, jobPosting?.org].map(fold).filter(Boolean);
   const compactC = c.replace(/ /g, '');
   const companyFound = texts.some((t) => ` ${t} `.includes(` ${c} `))
-    || (hosts || []).some((h) => compactC.length >= 3 && fold(h).replace(/ /g, '').includes(compactC));
+    || (hosts || []).some((h) => hostLabels(h).includes(compactC));
   if (!companyFound) return false;
   const all = words(role);
   const long = all.filter((w) => w.length >= 4);
@@ -165,7 +168,7 @@ const stop = (code, label = null) => {
 
 /**
  * The verdict of an inspection, from what was observed (`o`, built by inspect.mjs). In order:
- * a refused URL → illisible; navigation failure → injoignable; entry timeout → delai; 404, 410 or closed wording →
+ * a refused URL → illisible; a local fault of the sender → erreur_interne; navigation failure → injoignable; entry timeout → delai; 404, 410 or closed wording →
  * ferme; bot wall → bloque; excluded site → site_compte | site_robots; login or password → compte; captcha →
  * captcha; a posting that is not the report's → autre_offre; listing page, form without button or without a safe
  * adapter → illisible; no form: a preliminary step cv or consentement → etape_prealable, another one → etape_inconnue,
@@ -173,6 +176,7 @@ const stop = (code, label = null) => {
  */
 export function verdictOf(o) {
   if (o.bad_url) return stop('illisible');
+  if (o.internal_error) return stop('erreur_interne');
   if (o.error) return stop('injoignable');
   if (o.timeout) return stop('delai');
   if (o.http_status === 404 || o.http_status === 410 || o.closed) return stop('ferme');

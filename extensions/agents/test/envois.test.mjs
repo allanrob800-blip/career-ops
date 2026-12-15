@@ -28,7 +28,18 @@ test('constants match the plan', () => {
   assert.equal(RAISONS.question.reessai, true);
   assert.equal(RAISONS.captcha.reessai, false);
   assert.equal(RAISONS.site_compte.texte, 'ce site demande un compte');
+  // A local fault of the sender: its own text, and a new attempt is allowed.
+  assert.deepEqual(RAISONS.erreur_interne, { texte: "erreur interne de l'envoi", reessai: true });
 });
+
+test('an a_la_main for an internal error gives its raison and allows a new request', () => withRoot(null, (r) => {
+  const doc = readEnvoisForWrite(r);
+  ask(doc, 21, 1);
+  setEnvoi(doc, 'req-21-1', { state: 'en_cours', at: AT });
+  setEnvoi(doc, 'req-21-1', { state: 'a_la_main', code: 'erreur_interne', at: AT });
+  assert.equal(doc.items[0].raison, "erreur interne de l'envoi");
+  assert.equal(refusalFor(doc, 21), null);
+}));
 
 test('envois add, transitions and proof round-trip', () => withRoot(null, (r) => {
   assert.deepEqual(readEnvois(r), { schema: 1, items: [] });

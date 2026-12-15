@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><title>Commercial terrain - Exemple</title></head>
+<body>
+<!-- Test page: a posting with a cookie banner (a lone consent box outside any form, and a form-like banner with one
+     box and one button) and a « Postuler » link. The banner is not the application: it is never ticked. -->
+<div class="bandeau-cookies">
+  <p><input type="checkbox" id="ck" name="cookies"><label for="ck">J'accepte le dépôt de cookies et le traitement de mes données personnelles</label></p>
+  <button type="button" id="tout">Tout accepter</button>
+</div>
+<form id="cmp" action="/cookies" method="post">
+  <p><input type="checkbox" id="mesure" name="mesure"><label for="mesure">Je consens à la mesure d'audience (politique de confidentialité)</label></p>
+  <p><button type="submit">Valider mes choix</button></p>
+</form>
+<main>
+  <h1>Commercial terrain</h1>
+  <p>Exemple recrute un commercial terrain.</p>
+  <a href="/generique.html">Postuler</a>
+</main>
+<script>
+  // Ticking a box, or sending the banner, would show as a POST on the server.
+  for (const id of ['ck', 'mesure']) document.getElementById(id).addEventListener('change', () => fetch('/cookie-coche', { method: 'POST', body: id }));
+  document.getElementById('cmp').addEventListener('submit', (e) => { e.preventDefault(); fetch('/cookies', { method: 'POST', body: 'choix' }); });
+</script>
+</body>
+</html>

@@ -320,13 +320,14 @@ const isCvField = (f) => f.type === 'file' && CV.test(stripStar(f.label));
 const isConsentBox = (f) => f.type === 'checkbox' && (!f.options || f.options.length <= 1) && isRecruitmentConsent(stripStar(optionsText(f)));
 
 /**
- * The preliminary step the best form stands for, or null: a form that is not an application form (formFound
- * false) with one or two fields and no e-mail. `cv`: a file field labelled as a CV; `consentement`: a box of
- * consent to the processing of data for this recruitment; else `autre`.
+ * The preliminary step the best form stands for, or null: a real <form> with exactly one submit button inside it,
+ * that is not an application form (formFound false), with one or two fields and no e-mail. `cv`: a file field
+ * labelled as a CV; `consentement`: a box of consent to the processing of data for this application; else `autre`.
  */
 export function prealableOf(best) {
   const form = best?.form;
-  if (!form || formFound(form) || form.hasEmail || form.hasPassword) return null;
+  if (!form || form.isForm !== true || form.submitCount !== 1 || !form.submitMark) return null;
+  if (formFound(form) || form.hasEmail || form.hasPassword) return null;
   const fields = form.fields || [];
   if (fields.length < 1 || fields.length > 2) return null;
   const cv = fields.find(isCvField);

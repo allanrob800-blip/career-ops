@@ -25,7 +25,8 @@ export async function launch() {
   try {
     return await chromium.launch({ headless: true });
   } catch (e) {
-    if (!existsSync(PREINSTALLED)) throw e;
+    // Only a missing browser binary falls back; any other launch error is reported as it is.
+    if (!/executable doesn't exist/i.test(String(e?.message || e)) || !existsSync(PREINSTALLED)) throw e;
     return chromium.launch({ headless: true, executablePath: PREINSTALLED });
   }
 }
@@ -110,13 +111,15 @@ const stepFound = (best) => ['cv', 'consentement'].includes(prealableOf(best)?.k
 
 /**
  * Follows « postuler / apply » links and buttons until an application form (or a preliminary CV / consent step)
- * shows: two hops at most, never a submit button (readFrame refuses them as candidates).
+ * shows: two hops at most, never a submit button (readFrame refuses them as candidates). A step seen on the posting
+ * page itself stops the hops only when the page offers no apply link: the links are tried first (a cookie banner
+ * is not the application).
  * -> {page, hops, refused_submit, mailto, read, applied_any, hop_error, bot_wall}
  */
 export async function followApply(page, context, log, { read = null } = {}) {
   const out = { page, hops: [], refused_submit: null, mailto: null, read: read || await readPage(page), applied_any: false, hop_error: null, bot_wall: null };
   const clicked = new Set();
-  while (!out.bot_wall && !formFound(out.read.best?.form) && !stepFound(out.read.best) && out.hops.length < MAX_HOPS) {
+  while (!out.bot_wall && !formFound(out.read.best?.form) && !(out.hops.length && stepFound(out.read.best)) && out.hops.length < MAX_HOPS) {
     const pick = out.read.frames.flatMap((fr) => fr.candidates.map((c) => ({ ...c, frame: fr.frame })))
       // Untried first, links before buttons, short texts first. A tried one may be clicked once more:
       // a button clicked before the page's scripts were ready does nothing.

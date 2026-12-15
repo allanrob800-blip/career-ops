@@ -37,6 +37,7 @@ function detailOf(o, v) {
       if (o.hop_error) return o.hop_error;
       return o.applied_any ? `no application form after ${o.hops.length} hop(s)` : 'no apply link or form found';
     case 'injoignable': return o.error;
+    case 'erreur_interne': return o.internal_error;
     case 'delai': return `entry timeout ${Math.round((o.timeout_ms || ENTRY_TIMEOUT) / 1000)}s`;
     case 'ferme': return o.closed ? 'closed wording' : `HTTP ${o.http_status}`;
     case 'bloque': return o.bot_wall || 'bot protection, no form';
@@ -164,6 +165,8 @@ async function observe(browser, args, o, holder) {
     o.captcha.push(...await captchaNow(page));
     await page.waitForTimeout(CAPTCHA_RECHECK_MS);
     o.captcha.push(...await captchaNow(page));
+    // A captcha seen only by its request (a script tag that removed itself) counts too.
+    o.captcha.push(...log.captcha);
     o.captcha = [...new Set(o.captcha)];
 
     if (r.best && (formFound(r.best.form) || (r.best.form.hasPassword && o.applied_any))) {
@@ -230,7 +233,8 @@ export async function inspectOffer({ url, company, role, outDir, mode = 'inspect
     ]);
   } catch (e) {
     if (e?.code === 'TIMEOUT') Object.assign(o, { timeout: true, timeout_ms: timeoutMs });
-    else if (!o.error) o.error = `inspection failed: ${firstLine(e)}`;
+    // A local fault (missing file, selector error, browser crash) is not an unreachable site.
+    else if (!o.error) o.internal_error = `inspection failed: ${firstLine(e)}`;
     // An error after the page was read is not a verdict: nothing more is trusted.
     o.form = null;
   } finally {

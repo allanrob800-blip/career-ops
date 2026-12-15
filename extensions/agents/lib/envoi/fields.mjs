@@ -12,10 +12,15 @@ const CONSENT = /donn[ée]es personnelles|politique de confidentialit[ée]|trait
 // Typographic apostrophes are read as straight ones, so « d’autres offres » is an engagement too.
 const straight = (s) => String(s ?? '').replace(/[‘’ʼ]/g, "'");
 
+// The consent must name the application: a word of the application, or the processing of the candidate's data.
+// A bare « consent » or « politique de confidentialité » (a cookie banner, a site-wide notice) is not enough.
+const APPLICATION = /candidature|recrutement|postuler|application|recruitment|traitement de (mes|vos) donn[ée]es/i;
+const COOKIE = /cookie|traceur/i;
+
 /** True for consent to the processing of data for this recruitment only (spec « Association » › consentement). */
 export function isRecruitmentConsent(label) {
   const l = straight(label);
-  return CONSENT.test(l) && !ENGAGEMENT.test(l);
+  return CONSENT.test(l) && APPLICATION.test(l) && !ENGAGEMENT.test(l) && !COOKIE.test(l);
 }
 
 export const CV = /\bcv\b|curriculum|r[ée]sum[ée]|resume/i;
@@ -25,8 +30,8 @@ const EMAIL = /e-?mail|courriel/i;
 const PHONE = /t[ée]l[ée]phone|\bphone\b|mobile|portable/i;
 const FIRST = /pr[ée]nom|first[ _-]?name/i;
 const LAST = /^nom\b|nom de famille|last[ _-]?name|surname|^name$/i;
-const CIVILITY = /civilit[ée]|^genre$|salutation/i;
-const CIVILITY_OPTION = /^(madame|monsieur|mme|m\.?|mr\.?|mrs\.?|ms\.?|mademoiselle|mlle)$/i;
+const CIVILITY = /civilit[ée]|civility|gender|^genre$|salutation/i;
+const CIVILITY_OPTION = /^(madame|monsieur|mme|m\.?|mr\.?|mrs\.?|ms\.?|mx\.?|mademoiselle|mlle)$/i;
 
 /** The label without the required marks « * », « Requis », « Obligatoire » (and « Required »). */
 export const stripStar = (s) => String(s ?? '')
@@ -60,7 +65,8 @@ function roleOf(raw, label) {
   }
   if (type === 'file') {
     if (LETTER.test(label)) return 'lettre';
-    return 'cv';
+    if (CV.test(label)) return 'cv';
+    return 'autre';
   }
   if (type === 'radio' || type === 'select' || type === 'combobox') {
     if (CIVILITY.test(label) || CIVILITY.test(name) || (options.length >= 2 && options.filter((x) => stripStar(x)).every((x) => CIVILITY_OPTION.test(stripStar(x))))) return 'civilite';

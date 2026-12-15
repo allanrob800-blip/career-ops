@@ -6,6 +6,7 @@ import {
   requestRule, excludedSite, isAllowedUrl, verdictOf, sameOffer, atsOf, UPLOAD_HOSTS,
 } from '../lib/envoi/policy.mjs';
 import { isRecruitmentConsent, formSignature, normalizeFields } from '../lib/envoi/fields.mjs';
+import { prealableOf } from '../lib/envoi/page-read.mjs';
 import { RAISONS } from '../lib/envois.mjs';
 import { pickAdapter, ADAPTERS } from '../lib/envoi/adapters/index.mjs';
 
@@ -100,6 +101,9 @@ test('verdictOf order', () => {
   assert.equal(code({ ...o, form: null, refused_submit: 'Je postule' }), 'illisible');
   assert.equal(code({ ...o, form: null }), 'illisible');
   assert.equal(code({ ...o, bad_url: true }), 'illisible');
+  // A local fault is not an unreachable site, and it comes before what was (partly) observed.
+  assert.equal(code({ ...o, internal_error: 'inspection failed: no such file', error: 'x', captcha: ['y'] }), 'erreur_interne');
+  assert.equal(RAISONS.erreur_interne.reessai, true);
   assert.deepEqual(verdictOf({ ...o, form: null, prealable: { kind: 'cv', label: 'Déposez votre CV' } }),
     { verdict: 'etape_prealable', code: null, label: 'Déposez votre CV' });
   assert.equal(verdictOf({ ...o, form: null, prealable: { kind: 'consentement', label: 'x' } }).verdict, 'etape_prealable');
@@ -109,7 +113,7 @@ test('verdictOf order', () => {
   assert.equal(code({ ...o, form: null, prealable: { kind: 'cv', label: 'CV' }, captcha: ['x'] }), 'captcha');
   // Every a_la_main code is a known raison.
   for (const x of [{ ...o, error: 'x' }, { ...o, timeout: true }, { ...o, closed: 'x' }, { ...o, bot_wall: 'x' }, { ...o, login_wall: 'x' },
-    { ...o, captcha: ['x'] }, { ...o, same_offer: false }, { ...o, adapter: null }]) {
+    { ...o, captcha: ['x'] }, { ...o, same_offer: false }, { ...o, adapter: null }, { ...o, internal_error: 'x' }]) {
     const v = verdictOf(x);
     assert.equal(v.verdict, 'a_la_main');
     assert.ok(Object.hasOwn(RAISONS, v.code), v.code);
@@ -134,6 +138,10 @@ test('sameOffer needs the company and half the role words', () => {
     { title: 'Responsable commercial - Exemple', h1: '', jobPosting: null, hosts: [] }), true);
   assert.equal(sameOffer({ company: 'Exemple', role: 'Responsable commercial grands comptes' },
     { title: 'Responsable - Exemple', h1: '', jobPosting: null, hosts: [] }), false);
+  // The company must be a whole label of a host: a short name inside another name does not count.
+  assert.equal(sameOffer({ company: 'Ex', role: 'Commercial terrain' }, { title: 'Commercial terrain', h1: '', jobPosting: null, hosts: ['exemple.fr'] }), false);
+  assert.equal(sameOffer(offer, { title: 'Commercial terrain', h1: '', jobPosting: null, hosts: ['monexemple.fr', 'exemplesansfin.teamtailor.com'] }), false);
+  assert.equal(sameOffer({ company: 'Société Exemple', role: 'Commercial terrain' }, { title: 'Commercial terrain', h1: '', jobPosting: null, hosts: ['societe-exemple.teamtailor.com:443'] }), true);
   // Nothing to compare: not the same posting.
   assert.equal(sameOffer({ company: '', role: 'Commercial' }, { title: 'Commercial', h1: '', jobPosting: null, hosts: [] }), false);
   assert.equal(sameOffer({ company: 'Exemple', role: '' }, { title: 'Exemple', h1: '', jobPosting: null, hosts: [] }), false);
@@ -143,8 +151,9 @@ test('sameOffer needs the company and half the role words', () => {
 test('isRecruitmentConsent keeps recruitment consent and refuses newsletters, partners and future offers', () => {
   for (const l of [
     "J'accepte qu'Exemple traite mes données personnelles dans le cadre de ce recrutement",
-    "J'ai lu la politique de confidentialité d'Exemple",
+    "J'ai lu la politique de confidentialité d'Exemple pour ma candidature",
     'J’accepte le traitement de mes données pour ma candidature',
+    "J'accepte le traitement de mes données personnelles",
     'I consent to Exemple processing my application',
   ]) assert.equal(isRecruitmentConsent(l), true, l);
   for (const l of [
@@ -155,6 +164,11 @@ test('isRecruitmentConsent keeps recruitment consent and refuses newsletters, pa
     'Exemple peut vous proposer d’autres offres (traitement de vos données)',
     'Je consens à recevoir des offres d’emploi qui correspondent à mon profil',
     'I consent to third-party marketing',
+    // The application is not named: a site-wide notice or a cookie banner.
+    "J'ai lu la politique de confidentialité d'Exemple",
+    'I consent',
+    "J'accepte le dépôt de cookies et le traitement de mes données personnelles pour ma candidature",
+    "Je consens à la mesure d'audience (politique de confidentialité)",
     'Ville',
     '',
   ]) assert.equal(isRecruitmentConsent(l), false, l);
@@ -213,7 +227,38 @@ test('normalizeFields gives keys and roles per adapter; pickAdapter fails closed
   assert.equal(flatchr.confirmed({ url: 'https://x/', text: 'Votre candidature a bien été envoyée' }), true);
   assert.equal(generic.confirmed({ url: 'https://exemple.fr/candidature/success', text: '' }), true);
   assert.equal(generic.confirmed({ url: 'https://exemple.fr/offre', text: 'Veuillez corriger les erreurs' }), false);
+  // A file field is a CV only when its label says so; a cover letter is a letter; anything else is autre.
+  const files = normalizeFields(generic, { fields: [
+    { label: 'Photo', type: 'file', required: false },
+    { label: 'Fichiers supplémentaires', type: 'file', required: false },
+    { label: 'Curriculum vitae *', type: 'file', required: true },
+    { label: 'Lettre de motivation', type: 'file', required: false },
+  ] });
+  assert.deepEqual(files.map((f) => f.role), ['autre', 'autre', 'cv', 'lettre']);
+  // Civility: English names, and « Mx » among the options.
+  const civ = normalizeFields(generic, { fields: [
+    { label: '', type: 'radio', required: true, options: ['Madame', 'Monsieur', 'Mx'] },
+    { label: 'Gender', type: 'select', required: true, options: ['Female', 'Male'] },
+    { label: '', type: 'radio', required: true, options: ['A', 'B'], name: 'civility' },
+    { label: '', type: 'radio', required: true, options: ['Oui', 'Non'] },
+  ] });
+  assert.deepEqual(civ.map((f) => f.role), ['civilite', 'civilite', 'civilite', 'autre']);
   assert.match('Envoyer ma candidature', teamtailor.submitText);
   assert.match('Postuler', flatchr.submitText);
   assert.doesNotMatch('Postuler maintenant', flatchr.submitText);
+});
+
+test('prealableOf needs a real form with one submit button and an application consent', () => {
+  const step = (over) => ({ form: { isForm: true, submitCount: 1, submitMark: '0', hasEmail: false, hasPassword: false, hasFile: false, fillable: 1, fields: [], ...over } });
+  const box = (label) => ({ label, type: 'checkbox', required: true });
+  const consent = box("J'accepte le traitement de mes données personnelles pour ce recrutement *");
+  assert.deepEqual(prealableOf(step({ fields: [consent] })), { kind: 'consentement', label: "J'accepte le traitement de mes données personnelles pour ce recrutement" });
+  assert.equal(prealableOf(step({ fields: [{ label: 'Votre CV *', type: 'file', required: true }], hasFile: true })).kind, 'cv');
+  // A loose box (a cookie banner outside any form), two submit buttons, or no submit button: not a step.
+  assert.equal(prealableOf(step({ fields: [consent], isForm: false })), null);
+  assert.equal(prealableOf(step({ fields: [consent], submitCount: 2 })), null);
+  assert.equal(prealableOf(step({ fields: [consent], submitCount: 0, submitMark: null })), null);
+  // A form-like cookie banner is not a consent step.
+  assert.equal(prealableOf(step({ fields: [box("J'accepte les cookies (politique de confidentialité)")] })).kind, 'autre');
+  assert.equal(prealableOf(null), null);
 });

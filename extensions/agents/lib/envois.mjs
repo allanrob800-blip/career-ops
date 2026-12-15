@@ -45,6 +45,7 @@ export const RAISONS = {
   verrou: { texte: 'verrou tenu trop longtemps', reessai: true },
   trop_ancienne: { texte: 'demande trop ancienne', reessai: true },
   quota: { texte: 'limite de 5 envois par jour atteinte', reessai: true },
+  erreur_interne: { texte: "erreur interne de l'envoi", reessai: true },
 };
 
 // A time must say its zone (Z or an offset): a zone-less time would shift the Paris-day filter of the snapshot.

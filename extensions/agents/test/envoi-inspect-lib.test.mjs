@@ -101,11 +101,31 @@ test('generic form is read, unreadable structure is illisible', { skip }, async 
   }
 });
 
-test('captcha loaded 1.5 s after load gives captcha', { skip }, async () => {
+test('captcha loaded 4 s after load gives captcha', { skip }, async () => {
+  // Later than the first read (settle): only the recheck 3 s afterwards can see it.
   const r = await run('/captcha-tardif.html');
   assert.equal(r.verdict, 'a_la_main');
   assert.equal(r.code, 'captcha');
   assert.ok(r.captcha.some((c) => /recaptcha/i.test(c)), r.captcha.join(', '));
+});
+
+test('a captcha seen only by its request gives captcha', { skip }, async () => {
+  const r = await run('/captcha-requete.html');
+  assert.equal(r.code, 'captcha', JSON.stringify({ verdict: r.verdict, captcha: r.captcha }));
+  assert.ok(r.captcha.length && r.captcha.every((c) => c.startsWith('request ')), r.captcha.join(', '));
+});
+
+test('a cookie banner is not a preliminary step: the « Postuler » link is followed, the banner never ticked', { skip }, async () => {
+  site.hits.length = 0;
+  const r = await run('/cookie.html');
+  assert.equal(r.verdict, 'simple', JSON.stringify({ code: r.code, detail: r.detail }));
+  assert.equal(r.prealable, null);
+  assert.deepEqual(r.hops.map((h) => h.text), ['Postuler']);
+  const v = await run('/cookie.html', { mode: 'reveal', prealable: { kind: 'consentement', label: 'x' } });
+  assert.equal(v.verdict, 'simple', JSON.stringify({ code: v.code, detail: v.detail }));
+  assert.equal(v.prealable, null);
+  assert.equal(v.hops.length, 1);
+  assert.deepEqual(nonGet(site.hits), []);
 });
 
 test('CV-first page gives etape_prealable cv, reveal uploads it and reads the revealed form', { skip }, async () => {
@@ -122,6 +142,10 @@ test('CV-first page gives etape_prealable cv, reveal uploads it and reads the re
   assert.deepEqual(nonGet(site.hits), ['POST /cv-upload']);
   assert.match(site.bodies.at(-1).body, /Camille Test/);
   site.hits.length = 0;
+  // A local fault (the CV file is missing) is an internal error, not an unreachable site; nothing is sent.
+  const e = await run('/prealable-cv.html', { mode: 'reveal', prealable: r.prealable, files: { cv: join(dir, 'absent.pdf') } });
+  assert.deepEqual([e.verdict, e.code], ['a_la_main', 'erreur_interne']);
+  assert.deepEqual(nonGet(site.hits), []);
 });
 
 test('consent-first page gives etape_prealable consentement', { skip }, async () => {
@@ -171,9 +195,13 @@ test('login wall gives compte', { skip }, async () => {
 test('excluded site and forbidden URL never open the browser', async () => {
   const r = await inspectOffer({ url: 'https://jobs.ashbyhq.com/exemple/1', ...OFFER, outDir: join(dir, 'x') });
   assert.deepEqual([r.verdict, r.code], ['a_la_main', 'site_robots']);
+  assert.equal(r.screenshot, null);
+  assert.equal(r.final_url, null);
+  assert.equal(existsSync(join(dir, 'x')), false);
   const h = await inspectOffer({ url: 'http://emploi.exemple.fr/offre', ...OFFER, outDir: join(dir, 'y') });
   assert.deepEqual([h.verdict, h.code], ['a_la_main', 'illisible']);
   assert.equal(h.screenshot, null);
+  assert.equal(existsSync(join(dir, 'y')), false);
 });
 
 test('inspect posts nothing; offsite posts are recorded', { skip }, async () => {

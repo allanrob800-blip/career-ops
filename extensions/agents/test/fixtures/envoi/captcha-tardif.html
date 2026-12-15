@@ -2,7 +2,8 @@
 <html lang="fr">
 <head><meta charset="utf-8"><title>Commercial terrain - Exemple</title></head>
 <body>
-<!-- Test page: a readable form whose page loads an invisible reCAPTCHA v3 script 1.5 s after load. -->
+<!-- Test page: a readable form whose page loads an invisible reCAPTCHA v3 script 4 s after load,
+     after the first read: only the recheck 3 s later sees it. -->
 <main>
   <h1>Commercial terrain</h1>
   <form action="/candidature" method="post" enctype="multipart/form-data">
@@ -18,7 +19,7 @@
     const s = document.createElement('script');
     s.src = '/recaptcha/api.js?render=exemple';
     document.head.appendChild(s);
-  }, 1500));
+  }, 4000));
 </script>
 </body>
 </html>

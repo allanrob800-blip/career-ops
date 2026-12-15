@@ -79,9 +79,9 @@ function inspection(args, o) {
 }
 
 // Does the preliminary step `pre` on the form read in `read`: the CV file, or the consent box, then the step's button.
-async function doStep(page, context, read, pre, files) {
+async function doStep(page, context, read, pre, files, company) {
   const { form, frame } = read.best;
-  const field = prealableField(read.best, pre.kind);
+  const field = prealableField(read.best, pre.kind, { company });
   if (!field || !form.submitMark) return { ok: false };
   const el = frame.frame.locator(`[${MARK}-field="${field.mark}"]`).first();
   if (pre.kind === 'cv') {
@@ -123,7 +123,7 @@ async function observe(browser, args, o, holder) {
     try { lastSeg = decodeURIComponent(new URL(first.url || url).pathname).split('/').filter(Boolean).pop() || ''; } catch { /* keep empty */ }
     if (!first.jobPostingLd && (o.http_status || 200) < 400 && LISTING_SEGMENT.test(lastSeg)) o.listing = `listing page /${lastSeg} (${first.jobLinks} job links, no JobPosting data)`;
     if (!o.bot_wall && !o.closed && !o.listing && !(o.http_status >= 400)) {
-      const f = await followApply(page, context, log, { read: r });
+      const f = await followApply(page, context, log, { read: r, company });
       ({ page } = f);
       r = f.read;
       Object.assign(o, { hops: f.hops, refused_submit: f.refused_submit, mailto: f.mailto, applied_any: f.applied_any, hop_error: f.hop_error });
@@ -132,19 +132,19 @@ async function observe(browser, args, o, holder) {
 
     // The preliminary step: described by `inspect`, done by `reveal` (one step at most, and only the inspected one).
     if (!o.bot_wall && !o.closed && !o.listing && !formFound(r.best?.form)) {
-      const pre = prealableOf(r.best);
+      const pre = prealableOf(r.best, { company });
       if (pre && mode === 'reveal') {
         const known = pre.kind === 'cv' || pre.kind === 'consentement';
         const asked = !prealable || prealable.kind === pre.kind;
         if (known && asked && (pre.kind !== 'cv' || files?.cv)) {
           for (const h of [hostOf(r.best.frame.url), r.best.form.action ? hostOf(r.best.form.action) : null]) if (h) allowed.add(h);
-          const s = await doStep(page, context, r, pre, files || {});
+          const s = await doStep(page, context, r, pre, files || {}, company);
           if (s.ok) {
             o.prealable_done = { kind: pre.kind, label: pre.label };
             page = s.page;
             r = await readPage(page);
             if (!formFound(r.best?.form)) {
-              const again = prealableOf(r.best);
+              const again = prealableOf(r.best, { company });
               if (again) o.prealable = { kind: 'autre', label: again.label, second: true };
             }
           } else {
@@ -193,7 +193,8 @@ async function observe(browser, args, o, holder) {
       const adapter = pickAdapter({ ats: o.ats, form: o.form });
       if (adapter) {
         o.adapter = adapter.name;
-        o.fields = normalizeFields(adapter, o.form);
+        // The role of a field is what the mapping trusts; the posting's company is the only one a consent may name.
+        o.fields = normalizeFields(adapter, o.form, { company });
         o.signature = formSignature(o.fields);
         const keys = o.fields.map((f) => f.key);
         if (!o.form.isForm) o.unsafe = 'fields outside a <form>';

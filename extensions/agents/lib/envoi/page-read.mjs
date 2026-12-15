@@ -2,8 +2,9 @@
 // title. Moved from the dry run (envoi-inspect.mjs) without changing how it reads fields. Additions: each field,
 // submit button and apply candidate carries a data attribute (a « mark ») so the sender can find it again; a form
 // says whether it is a real <form> and how many submit buttons it has; the page gives its h1 and the JSON-LD
-// JobPosting title and company.
-import { CV, isRecruitmentConsent, stripStar } from './fields.mjs';
+// JobPosting title and company. The label of a checkbox or a radio button is read in full (BOX_LABEL_CAP): the
+// commitment of a consent clause often comes last. A label that reaches its cap gets no role (fields.mjs).
+import { CV, isRecruitmentConsent, stripStar, reachedCap, LABEL_CAP, BOX_LABEL_CAP } from './fields.mjs';
 
 export const NAV_TIMEOUT = 40_000;
 export const MARK = 'data-envoi-inspect';
@@ -11,7 +12,11 @@ export const MARK = 'data-envoi-inspect';
 // ---------------------------------------------------------------------------------------------
 // In-page reading. Runs inside each frame; must stay self-contained (serialised by Playwright).
 // It only reads the DOM, except for the data attributes that mark fields, submit buttons and apply candidates.
-export function readFrame(markAttr) {
+// `arg`: the mark attribute, or {mark, cap, boxCap} with the lengths labels are read up to (a box: checkbox, radio).
+export function readFrame(arg) {
+  const markAttr = typeof arg === 'string' ? arg : arg.mark;
+  const LABEL_MAX = (typeof arg === 'object' && arg.cap) || 160;
+  const BOX_MAX = (typeof arg === 'object' && arg.boxCap) || 2000;
   const FIELD = `${markAttr}-field`;
   const OPT = `${markAttr}-opt`;
   const SUBMIT = `${markAttr}-submit`;
@@ -28,13 +33,13 @@ export function readFrame(markAttr) {
   const before = (a, b) => Boolean(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
   // The label-like text nearest above `el` inside its first four ancestors (layouts with the label above the field).
   // A label found below the field is only trusted next to it (first two levels).
-  const nearbyLabel = (el, depth = 4) => {
+  const nearbyLabel = (el, depth = 4, cap = LABEL_MAX) => {
     let a = el.parentElement;
     for (let i = 0; a && i < depth; i++, a = a.parentElement) {
       const ls = [...a.querySelectorAll(LABELISH)].filter((l) => !l.contains(el) && !el.contains(l) && clean(l.innerText) && !l.querySelector('input, select, textarea'));
       const prev = ls.filter((l) => before(l, el)).pop();
-      if (prev) return clean(prev.innerText);
-      if (ls[0] && i < 2) return clean(ls[0].innerText);
+      if (prev) return clean(prev.innerText, cap);
+      if (ls[0] && i < 2) return clean(ls[0].innerText, cap);
     }
     return '';
   };
@@ -48,45 +53,47 @@ export function readFrame(markAttr) {
     }
     return '';
   };
-  const labelOf = (el) => {
+  const labelOf = (el, cap = LABEL_MAX) => {
     if (el.labels && el.labels.length) {
-      const t = clean([...el.labels].map((l) => l.innerText || l.textContent).join(' '));
+      const t = clean([...el.labels].map((l) => l.innerText || l.textContent).join(' '), cap);
       if (t) return t;
     }
     const lb = el.getAttribute('aria-labelledby');
     if (lb) {
-      const t = clean(lb.split(/\s+/).map((id) => document.getElementById(id)?.innerText || '').join(' '));
+      const t = clean(lb.split(/\s+/).map((id) => document.getElementById(id)?.innerText || '').join(' '), cap);
       if (t) return t;
     }
-    if (el.getAttribute('aria-label')) return clean(el.getAttribute('aria-label'));
+    if (el.getAttribute('aria-label')) return clean(el.getAttribute('aria-label'), cap);
     const zone = el.type === 'file' ? dropZoneText(el) : '';
     if (/\bcv\b|curriculum|r[ée]sum|lettre|motivation|cover|photo/i.test(zone)) return zone;
-    return nearbyLabel(el) || zone || clean(el.getAttribute('placeholder') || el.getAttribute('name') || el.id || '');
+    return nearbyLabel(el, 4, cap) || zone || clean(el.getAttribute('placeholder') || el.getAttribute('name') || el.id || '', cap);
   };
   // Raw required signals; summarise() decides, since some sites put aria-required on optional fields.
+  // The mark is looked for where it always was, at the head of the label: a « * » deep in a long clause is a footnote.
   const REQ_MARK = /\*|^\s*requis\b|\((requis|obligatoire)\)/i; // « Requis » is Teamtailor's mark
+  const marked = (label) => REQ_MARK.test(label.slice(0, LABEL_MAX));
   const reqFlags = (el, label) => ({
     attr: Boolean(el.required),
-    star: REQ_MARK.test(label),
+    star: marked(label),
     soft: el.getAttribute('aria-required') === 'true'
       || [el.parentElement, ...(el.labels || [])].some((x) => x && /(^|[\s_-])(required|is-required|required-field|obligatoire)([\s_-]|$)/i.test(x.className || '')),
   });
   // Radios and checkboxes: one field per fieldset, else per smallest ancestor (3 levels at most) holding several of them.
   const groupOf = (el, type) => {
     const fs = el.closest('fieldset, [role="radiogroup"], [role="group"]');
-    if (fs) return { key: fs, label: clean(fs.querySelector('legend')?.innerText || fs.getAttribute('aria-label') || '') || nearbyLabel(fs, 2) };
+    if (fs) return { key: fs, label: clean(fs.querySelector('legend')?.innerText || fs.getAttribute('aria-label') || '', BOX_MAX) || nearbyLabel(fs, 2, BOX_MAX) };
     // Named inputs: the name is the group. Unnamed ones: the smallest ancestor holding only inputs of this
     // type under a question label of its own.
     let a = el.parentElement;
     for (let i = 0; a && i < 6; i++, a = a.parentElement) {
       if (el.name) {
-        if (a.querySelectorAll(`input[type="${type}"][name="${CSS.escape(el.name)}"]`).length > 1) return { key: `name:${el.name}`, label: nearbyLabel(a, 2) };
+        if (a.querySelectorAll(`input[type="${type}"][name="${CSS.escape(el.name)}"]`).length > 1) return { key: `name:${el.name}`, label: nearbyLabel(a, 2, BOX_MAX) };
         continue;
       }
       if (a.querySelector(`input:not([type="hidden"]):not([type="${type}"]), select, textarea`)) return null;
       if (a.querySelectorAll(`input[type="${type}"]`).length > 1) {
         const q = [...a.querySelectorAll(LABELISH)].find((l) => !l.querySelector('input') && clean(l.innerText) && before(l, el));
-        return q ? { key: a, label: clean(q.innerText) } : null;
+        return q ? { key: a, label: clean(q.innerText, BOX_MAX) } : null;
       }
     }
     return null;
@@ -108,12 +115,13 @@ export function readFrame(markAttr) {
     const owner = el.form || 'loose';
     if (!containers.has(owner)) { containers.set(owner, []); containerIds.set(owner, containerIds.size); }
     const list = containers.get(owner);
-    const label = labelOf(el);
-    const g = (type === 'radio' || type === 'checkbox') ? groupOf(el, type) : null;
+    const box = type === 'radio' || type === 'checkbox';
+    const label = labelOf(el, box ? BOX_MAX : LABEL_MAX);
+    const g = box ? groupOf(el, type) : null;
     if (g) {
       let f = groups.get(g.key);
       if (!f) {
-        f = { label: g.label, type, options: [], mark: `${containerIds.get(owner)}.${list.length}`, _req: { attr: false, star: REQ_MARK.test(g.label), soft: false } };
+        f = { label: g.label, type, options: [], mark: `${containerIds.get(owner)}.${list.length}`, _req: { attr: false, star: marked(g.label), soft: false } };
         if (el.name) f.name = el.name;
         groups.set(g.key, f);
         list.push(f);
@@ -131,6 +139,8 @@ export function readFrame(markAttr) {
     if (tag === 'select') f.options = [...el.options].map((o) => clean(o.textContent, 80)).filter(Boolean).slice(0, 40);
     if (type === 'file') f.accept = el.getAttribute('accept') || '';
     if (el.name) f.name = el.name;
+    // What the page says the input holds (given-name, family-name, email, tel…): fields.mjs reads it for the role.
+    if (el.getAttribute('autocomplete')) f.autocomplete = clean(el.getAttribute('autocomplete'), 60);
     list.push(f);
   }
 
@@ -165,7 +175,8 @@ export function readFrame(markAttr) {
       if (submitEl) submit = buttonText(submitEl);
     }
     if (submitEl) submitEl.setAttribute(SUBMIT, id);
-    const has = (re) => fields.some((f) => re.test(`${f.type} ${f.label} ${f.name || ''}`));
+    // On the head of the label, as before: a long clause that mentions an e-mail is not an e-mail field.
+    const has = (re) => fields.some((f) => re.test(`${f.type} ${f.label.slice(0, LABEL_MAX)} ${f.name || ''}`));
     return {
       fields,
       submit,
@@ -297,7 +308,7 @@ export async function readPage(page) {
   const frames = [];
   for (const fr of page.frames()) {
     try {
-      const r = await withTimeout(fr.evaluate(readFrame, MARK), 15_000, 'read');
+      const r = await withTimeout(fr.evaluate(readFrame, { mark: MARK, cap: LABEL_CAP, boxCap: BOX_LABEL_CAP }), 15_000, 'read');
       frames.push({ frame: fr, isMain: fr === page.mainFrame(), ...r });
     } catch { /* detached or blocked frame */ }
   }
@@ -317,14 +328,17 @@ export const formFound = (f) => Boolean(f) && !f.hasPassword && f.fillable >= 2 
 
 const optionsText = (f) => [f.label, ...(Array.isArray(f.options) ? f.options : [])].join(' ');
 const isCvField = (f) => f.type === 'file' && CV.test(stripStar(f.label));
-const isConsentBox = (f) => f.type === 'checkbox' && (!f.options || f.options.length <= 1) && isRecruitmentConsent(stripStar(optionsText(f)));
+// One box, read in full, whose whole label is the consent to the processing of data for this application.
+const isConsentBox = (f, company) => f.type === 'checkbox' && (!f.options || f.options.length <= 1) && !reachedCap(f)
+  && isRecruitmentConsent(stripStar(optionsText(f)), { company });
 
 /**
  * The preliminary step the best form stands for, or null: a real <form> with exactly one submit button inside it,
  * that is not an application form (formFound false), with one or two fields and no e-mail. `cv`: a file field
  * labelled as a CV; `consentement`: a box of consent to the processing of data for this application; else `autre`.
+ * `company` is the posting's company: the only one a consent may name (fields.mjs).
  */
-export function prealableOf(best) {
+export function prealableOf(best, { company } = {}) {
   const form = best?.form;
   if (!form || form.isForm !== true || form.submitCount !== 1 || !form.submitMark) return null;
   if (formFound(form) || form.hasEmail || form.hasPassword) return null;
@@ -332,15 +346,15 @@ export function prealableOf(best) {
   if (fields.length < 1 || fields.length > 2) return null;
   const cv = fields.find(isCvField);
   if (cv) return { kind: 'cv', label: stripStar(cv.label) };
-  const box = fields.find(isConsentBox);
+  const box = fields.find((f) => isConsentBox(f, company));
   if (box) return { kind: 'consentement', label: stripStar(optionsText(box)) };
   return { kind: 'autre', label: stripStar(fields[0].label) || stripStar(fields[0].name) || '' };
 }
 
 /** The raw field a preliminary step of `kind` acts on (with its page mark), or null. */
-export function prealableField(best, kind) {
+export function prealableField(best, kind, { company } = {}) {
   const fields = best?.form?.fields || [];
   if (kind === 'cv') return fields.find(isCvField) || null;
-  if (kind === 'consentement') return fields.find(isConsentBox) || null;
+  if (kind === 'consentement') return fields.find((f) => isConsentBox(f, company)) || null;
   return null;
 }

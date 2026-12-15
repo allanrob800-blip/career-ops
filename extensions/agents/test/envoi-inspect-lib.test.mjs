@@ -103,6 +103,37 @@ test('generic form is read, unreadable structure is illisible', { skip }, async 
   }
 });
 
+test('a box label is read in full: a commitment after 600 characters, a text beside the box, a clause over the cap', { skip }, async () => {
+  site.setVariant('long');
+  try {
+    const r = await run('/generique.html');
+    assert.equal(r.verdict, 'simple', JSON.stringify({ code: r.code, detail: r.detail }));
+    // Plain consent, however long: the one box the sender may tick.
+    const plain = byKey(r, 'donnees');
+    assert.ok(plain.label.length > 450, String(plain.label.length));
+    assert.equal(plain.role, 'consentement');
+    // The commitment comes after 600 characters of plain consent: the whole label is read, and it is no consent.
+    const rgpd = byKey(r, 'rgpd');
+    assert.ok(rgpd.label.length > 600, String(rgpd.label.length));
+    assert.match(rgpd.label, /et de recevoir nos offres$/);
+    assert.equal(rgpd.role, 'engagement');
+    // The text stands beside the box, in an element that is not its <label>.
+    const beside = byKey(r, 'suivi');
+    assert.match(beside.label, /et de participer à nos enquêtes$/);
+    assert.equal(beside.role, 'autre');
+    // A clause that reaches the reading cap was cut: no role, whatever its first 2 000 characters say.
+    const cut = byKey(r, 'charte');
+    assert.ok(cut.label.length >= 1990 && cut.label.length <= 2000, String(cut.label.length));
+    assert.equal(cut.role, 'autre');
+    // No label, but the page says what the input holds.
+    assert.equal(byKey(r, 'champ_7').role, 'nom');
+    assert.equal(byKey(r, 'prenom').role, 'prenom');
+    assert.deepEqual(nonGet(site.hits), []);
+  } finally {
+    site.setVariant(null);
+  }
+});
+
 test('captcha loaded 4 s after load gives captcha', { skip }, async () => {
   // Later than the first read (settle): only the recheck 3 s afterwards can see it.
   const r = await run('/captcha-tardif.html');

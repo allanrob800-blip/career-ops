@@ -154,6 +154,26 @@ Ces points sont tranchés par l'auteur de la conception, pas par le candidat. Il
 - **Nouvel essai.** Une raison passagère (page injoignable, délai dépassé, verrou tenu trop longtemps) ou une question sans réponse rend le bouton « Postuler » : trois essais au plus par dossier. Une raison définitive (site exclu, compte, captcha, offre fermée) ne le rend pas.
 - **Fichiers du système.** `AGENTS.md`, `modes/apply.md` et `modes/_shared.md` ne sont pas modifiés (approche A, et une mise à jour les écraserait). `envoi.md` se suffit : il ne charge pas le mode `apply` en entier, et les étapes utiles (identité de l'offre, réponses notées dans le rapport) sont faites par le script. L'exception est dans `modes/_custom.md` du candidat, que toute session lit. Risque connu : une session d'envoi peut quand même refuser de lancer l'envoi au nom de « Ethical Use ». Le premier envoi réel le dira ; dans ce cas l'entrée finit `a_la_main`, et rien n'est perdu.
 
+## Résultats de l'essai à blanc (2026-12-15)
+
+Le candidat a validé la conception le 2026-12-15. Après l'essai à blanc, il a choisi la **version complète** : tout formulaire simple, quel que soit le site. Les décisions ci-dessous complètent ce document ; en cas d'écart, elles l'emportent.
+
+1. **Chiffres réels.** Sur 42 offres, 24 formulaires ont été ouverts dans un vrai navigateur du cloud, et 8 sont simples : 4 Teamtailor, 2 Flatchr, 1 extension d'offres d'emploi WordPress, 1 Werecruit.
+   - Deux formulaires qui paraissaient simples dans leur HTML chargent un reCAPTCHA v3 invisible. La recherche de captcha se fait donc dans le navigateur, une fois les scripts chargés, et de nouveau juste avant le clic.
+   - Un parcours SmartRecruiters finit sur un mur anti-robots.
+   - Sept des huit offres simples sont notées sous 4/5 aujourd'hui. Le candidat le sait et a choisi de construire.
+2. **Liste fermée : ajouts.**
+   - `identite.civilite` : nouvelle clé du kit du profil (`form_kit.civilite` de `config/profile.yml`).
+   - `kit.agent_public` : nouvelle clé du kit, que le candidat remplit une fois sur la page.
+   - `offre.lieu` : le lieu de l'offre tel que l'évaluation l'a relevé. Il ne sert qu'à choisir parmi les lieux proposés par le formulaire lui-même.
+   - Une liste de tranches de salaire peut recevoir la prétention du kit quand exactement une option contient ce chiffre ; une liste de disponibilités, le préavis du kit quand exactement une option y correspond. Aucune option ou plusieurs : l'envoi s'arrête.
+   - Une question obligatoire en texte libre sur l'offre n'a pas de source : l'envoi s'arrête (`a_la_main`, « question sans réponse sûre »).
+   - Un fichier ou un champ de lettre de motivation obligatoire demande la lettre du dossier (`letter.state` = `prete`) ; le champ texte reçoit le texte de la lettre. Sans lettre : l'envoi s'arrête, raison « lettre demandée : écris ton pourquoi ».
+   - Les autres clés du kit envisagées (droit de travailler, niveau d'anglais, permis, années d'expérience) ne sont demandées par aucun formulaire simple : elles ne sont pas ajoutées.
+3. **Requêtes vers d'autres hôtes.** `inspect` laisse passer les requêtes autres que `GET` vers d'autres hôtes et note ces hôtes (`offsite_non_get`). `submit` les bloque, comme le dit « Requêtes du navigateur » : l'essai à blanc a montré que les bloquer n'empêchait aucun formulaire simple de fonctionner.
+4. **Étape qu'une inspection en lecture seule ne passe pas.** Deux ATS de l'essai demandent d'abord un CV, ou une case de consentement, avant de montrer leurs champs. `inspect` rend alors `etape_prealable`, avec ce qui est demandé. L'envoi peut faire cette étape seulement s'il s'agit du dépôt du CV ou du consentement au traitement des données pour ce recrutement. Il inspecte ensuite le formulaire révélé, qui demande une nouvelle association. Une étape préalable au plus.
+5. **Adaptateurs par ATS d'abord.** Teamtailor et Flatchr ont chacun leur adaptateur (reconnaissance des champs, bouton d'envoi, signes de confirmation), avec ses pages d'essai. Vient ensuite un adaptateur générique pour les formulaires HTML ordinaires. Une structure inconnue que l'adaptateur générique ne lit pas avec certitude : `a_la_main`.
+
 ## Garde-fous du réseau ouvert
 
 - **Espace à part.** L'espace cloud « envoi » ne sert qu'aux sessions d'envoi. La routine, la session Cap et les conversations restent dans l'espace au réseau limité.

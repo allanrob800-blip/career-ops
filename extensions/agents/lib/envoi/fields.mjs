@@ -17,10 +17,32 @@ const straight = (s) => String(s ?? '').replace(/[‘’ʼ]/g, "'");
 const APPLICATION = /candidature|recrutement|postuler|application|recruitment|traitement de (mes|vos) donn[ée]es/i;
 const COOKIE = /cookie|traceur/i;
 
-/** True for consent to the processing of data for this recruitment only (spec « Association » › consentement). */
+// Engagements beyond the brief's list: talent pool, job alerts, commercial offers, other or future offers, terms
+// of use of a service. Together with ENGAGEMENT, they make a box an engagement whatever else it says.
+const MORE_ENGAGEMENT = /vivier|talent ?pool|alertes?\b|job alerts?|offres commerciales|commercial offers|conditions g[ée]n[ée]rales|terms (of use|of service|and conditions)|autres offres|other (jobs|offers|positions|opportunit)|future (jobs|offers|positions|opportunit)/i;
+/** True when the label commits the candidate beyond this application (never ticked by the sender). */
+export const isEngagement = (label) => { const l = straight(label); return ENGAGEMENT.test(l) || MORE_ENGAGEMENT.test(l); };
+
+/**
+ * The preliminary step's consent (strict): consent to the processing of data that names the application, never a
+ * cookie banner, never an engagement. A loose box on a posting page can be a cookie banner, hence the strictness.
+ */
 export function isRecruitmentConsent(label) {
   const l = straight(label);
-  return CONSENT.test(l) && APPLICATION.test(l) && !ENGAGEMENT.test(l) && !COOKIE.test(l);
+  return CONSENT.test(l) && APPLICATION.test(l) && !isEngagement(l) && !COOKIE.test(l);
+}
+
+// Inside a recognised application form, a box about the handling of the applicant's personal data.
+const DATA_CONSENT = /donn[ée]es personnelles|politique de confidentialit[ée]|traitement de (mes|vos) donn[ée]es|protection des donn[ée]es|\brgpd\b|\bgdpr\b|privacy (policy|notice)|personal data|consent/i;
+
+/**
+ * The consent role of a box inside a real <form> an adapter accepted: about the applicant's personal data (privacy
+ * policy, RGPD, data processing, or the recruitment wording), and no engagement (the engagement wins when both are
+ * in one label), no cookie.
+ */
+export function isFormConsent(label) {
+  const l = straight(label);
+  return (DATA_CONSENT.test(l) || isRecruitmentConsent(l)) && !isEngagement(l) && !COOKIE.test(l);
 }
 
 export const CV = /\bcv\b|curriculum|r[ée]sum[ée]|resume/i;
@@ -59,8 +81,8 @@ function roleOf(raw, label) {
   const options = Array.isArray(raw.options) ? raw.options : [];
   if (type === 'checkbox') {
     const text = straight([label, ...options].join(' '));
-    if (ENGAGEMENT.test(text)) return 'engagement';
-    if (options.length <= 1 && isRecruitmentConsent(text)) return 'consentement';
+    if (isEngagement(text)) return 'engagement';
+    if (options.length <= 1 && isFormConsent(text)) return 'consentement';
     return 'autre';
   }
   if (type === 'file') {

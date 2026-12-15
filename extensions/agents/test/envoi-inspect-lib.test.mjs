@@ -90,6 +90,8 @@ test('generic form is read, unreadable structure is illisible', { skip }, async 
   assert.deepEqual(byKey(r, 'disponibilite').options, ['Immédiate', '1 mois', '2 mois', '3 mois', '+ 3 mois']);
   assert.ok(byKey(r, 'salaire').options.includes('35 000€ - 40 000€'));
   assert.equal(byKey(r, 'salaire').required, true);
+  // Inside the recognised form, a required privacy-policy box is the recruitment consent.
+  assert.equal(byKey(r, 'rgpd').role, 'consentement');
   site.setVariant('illisible');
   try {
     const u = await run('/generique.html');

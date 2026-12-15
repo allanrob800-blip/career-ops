@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {
   requestRule, excludedSite, isAllowedUrl, verdictOf, sameOffer, atsOf, UPLOAD_HOSTS,
 } from '../lib/envoi/policy.mjs';
-import { isRecruitmentConsent, formSignature, normalizeFields } from '../lib/envoi/fields.mjs';
+import { isRecruitmentConsent, isFormConsent, formSignature, normalizeFields } from '../lib/envoi/fields.mjs';
 import { prealableOf } from '../lib/envoi/page-read.mjs';
 import { RAISONS } from '../lib/envois.mjs';
 import { pickAdapter, ADAPTERS } from '../lib/envoi/adapters/index.mjs';
@@ -258,7 +258,32 @@ test('prealableOf needs a real form with one submit button and an application co
   assert.equal(prealableOf(step({ fields: [consent], isForm: false })), null);
   assert.equal(prealableOf(step({ fields: [consent], submitCount: 2 })), null);
   assert.equal(prealableOf(step({ fields: [consent], submitCount: 0, submitMark: null })), null);
+  // The step stays strict: a bare privacy-policy box does not name the application.
+  assert.equal(prealableOf(step({ fields: [box("J'accepte la politique de confidentialité *")] })).kind, 'autre');
   // A form-like cookie banner is not a consent step.
   assert.equal(prealableOf(step({ fields: [box("J'accepte les cookies (politique de confidentialité)")] })).kind, 'autre');
   assert.equal(prealableOf(null), null);
+});
+
+test('inside the application form, a personal-data box is consentement unless it also carries an engagement', () => {
+  const [, , generic] = ADAPTERS;
+  const box = (label) => ({ label, type: 'checkbox', required: true });
+  const labels = [
+    "J'accepte la politique de confidentialité *",
+    "J'ai lu et j'accepte le traitement de mes données personnelles",
+    "J'accepte la politique de confidentialité et de recevoir des offres par e-mail",
+    "J'accepte que mon CV soit conservé dans le vivier pour de futures offres",
+    'I have read the privacy policy',
+    "J'accepte le traitement de mes données conformément au RGPD",
+    "J'accepte les conditions générales d'utilisation et la politique de confidentialité",
+    "J'accepte de recevoir des alertes emploi (données personnelles)",
+    "J'accepte que mes données personnelles soient conservées pour d'autres offres",
+    'J’accepte les cookies et la politique de confidentialité',
+    'Je suis disponible le week-end',
+  ];
+  const roles = normalizeFields(generic, { fields: labels.map(box) }).map((f) => f.role);
+  assert.deepEqual(roles, ['consentement', 'consentement', 'engagement', 'engagement', 'consentement', 'consentement',
+    'engagement', 'engagement', 'engagement', 'autre', 'autre']);
+  assert.equal(isFormConsent("J'accepte la politique de confidentialité"), true);
+  assert.equal(isRecruitmentConsent("J'accepte la politique de confidentialité"), false); // the step stays strict
 });

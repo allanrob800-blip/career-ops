@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Commercial terrain - Exemple</title>
+<meta name="generator" content="Flatchr">
+</head>
+<body>
+<!-- Test page: the traits of a Flatchr form seen in the dry run (form rendered by script in a window after
+     « Postuler », phone without a name, two drop zones, an « Etes-vous agent public ? » question). -->
+<main>
+  <h1>Commercial terrain</h1>
+  <p>Exemple recrute un commercial terrain.</p>
+  <button type="button" id="postuler">Postuler</button>
+  <div id="fenetre" role="dialog" hidden></div>
+</main>
+<script>
+  const FORM = `
+  <form id="candidature" action="/flatchr-candidature" method="post">
+    <div class="champ"><label for="f-prenom">Prénom *</label><input id="f-prenom" name="firstname" required></div>
+    <div class="champ"><label for="f-nom">Nom *</label><input id="f-nom" name="lastname" required></div>
+    <div class="champ"><label for="f-email">E-mail *</label><input id="f-email" type="email" name="email" required></div>
+    <div class="champ"><label for="f-tel">Téléphone *</label><input id="f-tel" type="tel" required></div>
+    <div class="zone"><input type="file" accept=".pdf" style="display:none"><span>Déposez votre CV *</span></div>
+    <div class="zone"><input type="file" accept=".pdf" style="display:none"><span>Déposez votre lettre de motivation</span></div>
+    <div class="champ">
+      <label>Etes-vous agent public ? *</label>
+      <div><label><input type="radio" name="agent_public" value="oui"> Oui</label><label><input type="radio" name="agent_public" value="non"> Non</label></div>
+    </div>
+    <div class="champ"><input id="f-rgpd" type="checkbox" required><label for="f-rgpd">J'accepte le traitement de mes données personnelles par Exemple pour ce recrutement *</label></div>
+    <button type="submit">Postuler</button>
+  </form>`;
+  document.getElementById('postuler').addEventListener('click', () => {
+    setTimeout(() => {
+      const w = document.getElementById('fenetre');
+      w.hidden = false;
+      w.innerHTML = FORM;
+      const form = document.getElementById('candidature');
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        await fetch('/flatchr-candidature', { method: 'POST', body: new FormData(form) });
+        w.innerHTML = '<p>Votre candidature a bien été envoyée.</p>';
+      });
+    }, 300);
+  });
+</script>
+</body>
+</html>

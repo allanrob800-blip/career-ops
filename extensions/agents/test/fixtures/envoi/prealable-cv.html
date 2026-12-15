@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><title>Commercial terrain - Exemple</title></head>
+<body>
+<!-- Test page: the CV is asked first; the application form shows only after it is sent. -->
+<main>
+  <h1>Commercial terrain</h1>
+  <div id="etape">
+    <form id="etape-cv" action="/cv-upload" method="post" enctype="multipart/form-data">
+      <p><label for="cv">Votre CV *</label><input id="cv" type="file" name="cv" accept=".pdf" required></p>
+      <p><button type="submit">Continuer</button></p>
+    </form>
+  </div>
+</main>
+<script>
+  const FORM = `
+  <form id="candidature" action="/candidature" method="post">
+    <p><label for="prenom">Prénom *</label><input id="prenom" name="prenom" required></p>
+    <p><label for="nom">Nom *</label><input id="nom" name="nom" required></p>
+    <p><label for="email">E-mail *</label><input id="email" type="email" name="email" required></p>
+    <p><label for="tel">Téléphone</label><input id="tel" type="tel" name="telephone"></p>
+    <p><button type="submit">Envoyer ma candidature</button></p>
+  </form>`;
+  const step = document.getElementById('etape-cv');
+  step.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await fetch('/cv-upload', { method: 'POST', body: new FormData(step) });
+    document.getElementById('etape').innerHTML = FORM;
+  });
+</script>
+</body>
+</html>

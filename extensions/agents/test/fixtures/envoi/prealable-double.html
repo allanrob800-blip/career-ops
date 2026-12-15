@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><title>Commercial terrain - Exemple</title></head>
+<body>
+<!-- Test page: two preliminary steps (consent, then the CV) before the form. One step at most is done. -->
+<main>
+  <h1>Commercial terrain</h1>
+  <div id="etape">
+    <form id="etape-rgpd" action="/consentement" method="post">
+      <p><input id="rgpd" type="checkbox" name="rgpd" value="1" required><label for="rgpd">J'accepte le traitement de mes données personnelles par Exemple pour ce recrutement *</label></p>
+      <p><button type="submit">Continuer</button></p>
+    </form>
+  </div>
+</main>
+<script>
+  const STEP2 = `
+  <form id="etape-cv" action="/cv-upload" method="post" enctype="multipart/form-data">
+    <p><label for="cv">Votre CV *</label><input id="cv" type="file" name="cv" accept=".pdf" required></p>
+    <p><button type="submit">Continuer</button></p>
+  </form>`;
+  document.getElementById('etape-rgpd').addEventListener('submit', (e) => {
+    e.preventDefault();
+    document.getElementById('etape').innerHTML = STEP2;
+    document.getElementById('etape-cv').addEventListener('submit', (f) => f.preventDefault());
+  });
+</script>
+</body>
+</html>

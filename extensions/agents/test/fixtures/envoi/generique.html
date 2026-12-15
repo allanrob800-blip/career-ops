@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><title>Commercial terrain H/F - Exemple</title></head>
+<body>
+<!-- Test page: an ordinary HTML form (civility as radio buttons without a question label, availability and salary
+     ranges as lists). -->
+<main>
+  <h1>Commercial terrain H/F</h1>
+  <div class="description"><p>Exemple recrute un commercial terrain.</p></div>
+  <form class="candidature" action="/candidature" method="post" enctype="multipart/form-data">
+    <div class="ligne"><div class="choix"><div class="radios">
+      <input type="radio" id="civ-mme" name="civilite" value="Madame" required><label for="civ-mme">Madame</label>
+      <input type="radio" id="civ-m" name="civilite" value="Monsieur"><label for="civ-m">Monsieur</label>
+    </div></div></div>
+    <p><label for="prenom">Prénom *</label><input id="prenom" name="prenom" required></p>
+    <p><label for="nom">Nom *</label><input id="nom" name="nom" required></p>
+    <p><label for="email">E-mail *</label><input id="email" type="email" name="email" required></p>
+    <p><label for="tel">Téléphone</label><input id="tel" type="tel" name="telephone"></p>
+    <p><label for="dispo">Disponibilité *</label><select id="dispo" name="disponibilite" required>
+      <option value=""></option><option>Immédiate</option><option>1 mois</option><option>2 mois</option><option>3 mois</option><option>+ 3 mois</option>
+    </select></p>
+    <p><label for="salaire">Prétentions salariales *</label><select id="salaire" name="salaire" required>
+      <option value=""></option><option>Inférieur à 15 000€</option><option>15 000€ - 20 000€</option><option>20 000€ - 25 000€</option>
+      <option>25 000€ - 30 000€</option><option>30 000€ - 35 000€</option><option>35 000€ - 40 000€</option><option>40 000€ - 45 000€</option>
+      <option>Supérieur à 45 000€</option>
+    </select></p>
+    <p><label for="cv">CV *</label><input id="cv" type="file" name="cv" accept=".pdf" required></p>
+    <p><label for="message">Message</label><textarea id="message" name="message"></textarea></p>
+    <p><input id="rgpd" type="checkbox" name="rgpd" value="1" required><label for="rgpd">J'accepte la politique de confidentialité d'Exemple *</label></p>
+    <p><button type="submit">Envoyer ma candidature</button></p>
+  </form>
+</main>
+</body>
+</html>

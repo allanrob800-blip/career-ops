@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Commercial terrain - Exemple</title>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "JobPosting", "title": "Commercial terrain", "hiringOrganization": {"@type": "Organization", "name": "Exemple"}}</script>
+</head>
+<body>
+<!-- Test page: the traits of a Teamtailor form seen in the dry run (form marker job-application-form, candidate[...]
+     names, « Requis » marks, a required consent box, an optional future-offers box, a « Localisations » question). -->
+<header><nav><a href="/">Exemple</a> <a href="/offres">Nos offres</a></nav></header>
+<main>
+  <h1>Commercial terrain</h1>
+  <p>Exemple recrute un commercial terrain pour développer sa clientèle.</p>
+  <form id="job-application-form" class="job-application-form" action="/applications" method="post" enctype="multipart/form-data">
+    <div class="field"><label for="first_name">Prénom <span>Requis</span></label><input id="first_name" name="candidate[first_name]" required></div>
+    <div class="field"><label for="last_name">Nom <span>Requis</span></label><input id="last_name" name="candidate[last_name]" required></div>
+    <div class="field"><label for="email">E-mail <span>Requis</span></label><input id="email" type="email" name="candidate[email]" required></div>
+    <div class="field"><label for="phone">Téléphone</label><input id="phone" type="tel" name="candidate[phone]"></div>
+    <div class="field"><label for="resume">CV <span>Requis</span></label><input id="resume" type="file" name="candidate[resume]" accept=".pdf,.doc,.docx" required></div>
+    <div class="field"><label for="cover">Lettre de motivation</label><textarea id="cover" name="candidate[cover_letter]"></textarea></div>
+    <fieldset>
+      <legend>Localisations <span>Requis</span></legend>
+      <label><input type="checkbox" name="candidate[locations][]" value="1" aria-required="true"> Exemple-Ville</label>
+      <label><input type="checkbox" name="candidate[locations][]" value="2" aria-required="true"> Exemple-sur-Mer</label>
+    </fieldset>
+    <div class="field"><input id="consent" type="checkbox" name="candidate[consent_given]" value="1" required><label for="consent">J'accepte qu'Exemple traite mes données personnelles dans le cadre de ce recrutement, selon sa politique de confidentialité. <span>Requis</span></label></div>
+    <div class="field"><input id="future" type="checkbox" name="candidate[future_jobs_consent]" value="1"><label for="future">J'accepte qu'Exemple conserve ma candidature pour de futures opportunités.</label></div>
+    <button type="submit">Envoyer ma candidature</button>
+  </form>
+</main>
+<script>
+  // A page script that posts to another host (an audience counter): `inspect` lets it pass and records the host.
+  const beacon = new URLSearchParams(location.search).get('beacon');
+  if (beacon) fetch(`${beacon}/collect`, { method: 'POST', mode: 'no-cors', body: 'vue' }).catch(() => {});
+</script>
+</body>
+</html>

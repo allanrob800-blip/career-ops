@@ -257,9 +257,9 @@ function linkedinUrl(v) {
   return isLinkedInProfileUrl(u) ? u : null;
 }
 
-// data/form-kit.json ({schema:1, values:{notice?, salary_sentence?, mobility?}}): the answers entered in the page.
+// data/form-kit.json ({schema:1, values:{notice?, salary_sentence?, mobility?, agent_public?}}): the answers entered in the page.
 // Absent or unreadable: {}.
-const FORM_KIT_KEYS = ['notice', 'salary_sentence', 'mobility'];
+const FORM_KIT_KEYS = ['notice', 'salary_sentence', 'mobility', 'agent_public'];
 function formKitValues(text) {
   let doc = null;
   try { doc = JSON.parse(String(text ?? '')); } catch { return {}; }
@@ -272,7 +272,7 @@ function formKitValues(text) {
 // snapshot.kit: [{key, label, value}], the facts the candidate retypes in application forms, read from the
 // profile (candidate, cover_letter.notice_period_days, form_kit) and, over it, data/form-kit.json. An absent field
 // is left out; an unreadable profile gives [].
-function buildKit(profileYaml, formKitJson) {
+export function buildKit(profileYaml, formKitJson) {
   const doc = profileDoc(profileYaml);
   if (!doc) return [];
   const c = isObj(doc.candidate) ? doc.candidate : {};
@@ -283,6 +283,7 @@ function buildKit(profileYaml, formKitJson) {
   const sp = full ? full.indexOf(' ') : -1;
   add('first_name', 'Prénom', full ? (sp < 0 ? full : full.slice(0, sp)) : null);
   add('last_name', 'Nom', sp < 0 ? null : full.slice(sp + 1));
+  add('civilite', 'Civilité', kitText(isObj(doc.form_kit) ? doc.form_kit.civilite : null));
   add('email', 'E-mail', kitText(c.email));
   const phone = kitText(c.phone);
   add('phone', 'Téléphone', phone);
@@ -304,6 +305,7 @@ function buildKit(profileYaml, formKitJson) {
   add('salary_digits', 'Salaire (chiffres)', kitText(k.salary_digits));
   add('salary_sentence', 'Phrase salaire', kitText(k.salary_sentence));
   add('mobility', 'Mobilité', kitText(k.mobility));
+  add('agent_public', 'Agent public', kitText(k.agent_public));
   return out;
 }
 

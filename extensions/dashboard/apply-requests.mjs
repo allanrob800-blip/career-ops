@@ -77,7 +77,7 @@ const SORT_VERDICT = { remettre: 'garde', ecarter: 'ecarte' };
 const URL_MAX = 500;
 // « Analyser cette offre » (a posting URL, optionally the pasted text) and the form-kit answers entered in the page.
 const TEXT_MAX = 20000;
-const KIT_KEYS = ['notice', 'salary_sentence', 'mobility'];
+const KIT_KEYS = ['notice', 'salary_sentence', 'mobility', 'agent_public'];
 const KIT_VALUE_MAX = 300;
 const SOUCIS = ['routine_echec', 'routine_absente', 'donnees_anciennes'];
 const CORRECTION_ID = /^c-[a-z0-9-]{8,32}$/;
@@ -113,7 +113,7 @@ export function validate(data) {
       if (/[\u0000-\u0008\u000B-\u001F\u007F]/.test(data.text)) return 'text contains control characters';
     }
   } else if (data.type === 'kit') {
-    if (!KIT_KEYS.includes(data.key)) return 'key must be notice, salary_sentence or mobility';
+    if (!KIT_KEYS.includes(data.key)) return 'key must be notice, salary_sentence, mobility or agent_public';
     if (typeof data.value !== 'string' || data.value.trim().length < 1 || data.value.length > KIT_VALUE_MAX || CONTROL_CHARS.test(data.value)) {
       return 'value must be 1 to 300 characters on one line';
     }

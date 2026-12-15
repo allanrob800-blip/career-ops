@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSnapshot, loadMatch, parseCvAssets } from '../lib/snapshot.mjs';
+import { buildSnapshot, buildKit, loadMatch, parseCvAssets } from '../lib/snapshot.mjs';
 import { loadFixtureInput } from './helpers.mjs';
 
 const STATES = ['Evaluated', 'Speculative', 'Applied', 'Responded', 'Assessment', 'Interview', 'Offer', 'Hired', 'Rejected', 'Discarded', 'SKIP'];
@@ -481,6 +481,21 @@ test('kit: entries in order from the fixture profile', () => {
   assert.equal(k.consent_data, 'Oui');
   assert.equal(k.consent_offers, 'Non');
   assert.equal(k.salary_digits, '42000');
+});
+
+test('kit carries civilite and agent_public', () => {
+  const yaml = 'candidate:\n  full_name: "Camille Test"\n  email: "camille@example.com"\nform_kit:\n  civilite: "Madame"\n  agent_public: "Non"\n';
+  const k = buildSnapshot(withProfile(yaml)).kit;
+  assert.deepEqual(k.map((e) => e.key), ['first_name', 'last_name', 'civilite', 'email', 'agent_public']);
+  assert.deepEqual(k.find((e) => e.key === 'civilite'), { key: 'civilite', label: 'Civilité', value: 'Madame' });
+  assert.deepEqual(k.find((e) => e.key === 'agent_public'), { key: 'agent_public', label: 'Agent public', value: 'Non' });
+  // data/form-kit.json wins over the profile for agent_public; civilite is read from the profile only
+  const over = buildSnapshot({ ...withProfile(yaml), formKitJson: JSON.stringify({ schema: 1, values: { agent_public: 'Oui', civilite: 'Monsieur' } }) }).kit;
+  assert.equal(over.find((e) => e.key === 'agent_public').value, 'Oui');
+  assert.equal(over.find((e) => e.key === 'civilite').value, 'Madame');
+  // buildKit is exported and gives the same list
+  assert.deepEqual(buildKit(yaml, null), k);
+  assert.deepEqual(buildKit('', null), []);
 });
 
 test('kit: a non-French phone has no phone_intl; no form_kit keeps the candidate entries only', () => {

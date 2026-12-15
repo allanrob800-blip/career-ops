@@ -1055,6 +1055,13 @@ test('kit writes form-kit.json newest wins', () => {
   assert.deepEqual(readKit(), { schema: 1, values: { notice: 'deux mois', mobility: 'Île-de-France', salary_sentence: 'Selon le poste' } });
 });
 
+test('kit request accepts agent_public', () => {
+  const { results } = run([kit('ap', 'agent_public', 'Non')]);
+  assert.equal(results[0].state, 'applied');
+  assert.deepEqual(readKit(), { schema: 1, values: { agent_public: 'Non' } });
+  assert.equal(run([kit('civ', 'civilite', 'Madame')]).results[0].state, 'rejected');
+});
+
 test('kit refuses unknown key, empty, multi-line and over-long values', () => {
   const { results } = run([
     kit('a', 'email', 'x@y.test'), kit('b', 'notice', ''), kit('c', 'notice', 'a\nb'),

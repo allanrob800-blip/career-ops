@@ -13,7 +13,8 @@
 // Only entries whose data.state is exactly "pending" are considered. They run in created_at order, then id.
 // The dossier requests of one run (why, retouche, valider, devalider, contacte) change one in-memory store, written once
 // at the end (not in --dry-run). preparer writes data/prep-requests.json and relance data/follow-ups.md, likewise once.
-// A preparer request with force_unconfirmed: true (« Préparer quand même », a strict boolean; any other value is ignored)
+// A preparer request with force_unconfirmed: true (the page sends it for an offer seen only on an aggregator; a strict
+// boolean, any other value is ignored)
 // lifts the « unconfirmed at employer » refusal only, and the flag is stored with the request, tied to the posting key
 // of the row's URL (force_url_key, url-key.mjs postingKey).
 // remettre / ecarter write data/cap-offres.json (par_candidat) and remettre_url adds a line to data/pipeline.md, likewise once.
@@ -245,7 +246,7 @@ function prepSession(writeReg = writePrepRequests) {
   return {
     /**
      * Why select-for-prep would still leave this row out once requested (everything but the score floor), in French,
-     * or null. The routine's own rules are reused, not copied. force (« Préparer quand même ») lifts the aggregator
+     * or null. The routine's own rules are reused, not copied. force (force_unconfirmed) lifts the aggregator
      * check only, as select-for-prep does for a forced entry.
      */
     unpreparable(ref, force = false) {
@@ -298,7 +299,7 @@ const PREP_REFUSAL = {
   'legitimacy Suspicious': 'annonce jugée suspecte : la routine ne la préparera pas',
   'tri ecarte': "offre écartée : remets-la d'abord",
   'tri a_verifier': "offre à vérifier : garde-la d'abord",
-  'unconfirmed at employer': "annonce non confirmée chez l'employeur : utilise « Préparer quand même »",
+  'unconfirmed at employer': "annonce non confirmée chez l'employeur : recharge la page, puis réessaie",
 };
 const FOLLOWUPS_HEADER = '# Follow-ups\n\n| # | App# | Date | Company | Role | Channel | Contact | Notes |\n|---|------|------|---------|------|---------|---------|-------|\n';
 const cell = (v) => String(v ?? '').replace(/[|\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -634,7 +635,7 @@ async function applyOne(entry, dryRun, { dossiers, prep, followups, cap, pipelin
     const d = dossiers.dossier(data.ref);
     if (d && PREPARED.has(d.state)) return reject('dossier already prepared');
     let unprepared;
-    // « Préparer quand même »: only the strict boolean true counts; any other value is ignored, never an error.
+    // force_unconfirmed: only the strict boolean true counts; any other value is ignored, never an error.
     try { unprepared = prep.unpreparable(data.ref, data.force_unconfirmed === true); } catch (e) { unprepared = short(`cannot read the tracker or reports: ${e.message}`); }
     if (unprepared) return reject(unprepared);
     prep.apply(data);

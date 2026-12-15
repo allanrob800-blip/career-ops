@@ -52,7 +52,7 @@ test('writePrepRequests: creates data/ when missing and refuses another shape', 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-// « Préparer quand même »: force_unconfirmed is kept only as a strict boolean.
+// force_unconfirmed (a dossier asked for an unconfirmed offer) is kept only as a strict boolean.
 test('readPrepRequests: force_unconfirmed is kept when boolean, dropped otherwise (the entry stays)', () => {
   const doc = { schema: 1, items: {
     2: { requested_at: '2026-12-01T08:00:00Z', force_unconfirmed: true },

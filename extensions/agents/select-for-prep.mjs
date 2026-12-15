@@ -44,8 +44,8 @@ function preparedOn(dossiers, today) {
 
 // Why an Evaluated row is not prepared today, or null when it may be. Checks run in this order; the first that
 // fails is reported.
-// A requested row (the candidate pressed « Préparer le dossier ») skips the score floor only. A forced one (« Préparer
-// quand même », force_unconfirmed in data/prep-requests.json) also skips the aggregator check, and only that one.
+// A requested row (the candidate pressed « Préparer le dossier ») skips the score floor only. A forced one (an unconfirmed
+// offer the candidate asked for: force_unconfirmed in data/prep-requests.json) also skips the aggregator check, and only that one.
 // row.tri_verdict: the effective tri verdict ('garde' | 'a_verifier' | 'ecarte' | null), set by loadInput.
 export function exclusion(row, legitimacyByReport, dossiers, isRequested, forceUnconfirmed = false) {
   if (typeof row.score !== 'number' || Number.isNaN(row.score)) return 'no score';
@@ -59,7 +59,7 @@ export function exclusion(row, legitimacyByReport, dossiers, isRequested, forceU
   if (!Number.isInteger(row.report_num)) return 'no evaluation report';
   if (isSuspicious(legitimacyByReport.get(row.report_num))) return 'legitimacy Suspicious';
   // AGENTS.md "Aggregator Listings": a listing sourced from an aggregator is not a real opening until the employer
-  // says so (ruling R15). The candidate may still ask for it, knowingly (« Préparer quand même »).
+  // says so (ruling R15). The candidate may still ask for it, knowingly (force_unconfirmed).
   if (forceUnconfirmed !== true && isUnconfirmed(row)) return 'unconfirmed at employer';
   return null;
 }
@@ -73,7 +73,7 @@ export function exclusion(row, legitimacyByReport, dossiers, isRequested, forceU
  * requested (optional): Map(tracker num → requested_at ISO). Those rows skip the 4.0 floor only (every other
  * exclusion applies), come first by requested_at then number, and still count against the daily cap. When given,
  * every candidate and skipped entry carries `requested: boolean`.
- * forced (optional): Map(tracker num → force_url_key) of the requests made with « Préparer quand même »
+ * forced (optional): Map(tracker num → force_url_key) of the requests made for an unconfirmed offer
  * (force_unconfirmed). A requested row in it whose current URL has that posting key (url-key.mjs postingKey) skips the
  * aggregator check only; its candidate carries `unconfirmed: true` when its URL is an aggregator listing. A missing or
  * different key (another offer at that number), or a number that was not requested, changes nothing.

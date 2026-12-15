@@ -681,10 +681,10 @@ test('preparer is rejected when the routine would still leave the row out (Suspi
   assert.match(none.reason, /sans rapport/);
 });
 
-// ---- « Préparer quand même »: an aggregator listing (unconfirmed at the employer), prepared on the candidate's word ----
+// ---- an aggregator listing (unconfirmed at the employer), prepared on the candidate's word (force_unconfirmed) ----
 const AGG = 'https://fr.indeed.com/viewjob?jk=0123456789abcdef';
 const AGG_KEY = 'indeed.com:0123456789abcdef'; // url-key.mjs postingKey(AGG)
-const UNCONFIRMED = "annonce non confirmée chez l'employeur : utilise « Préparer quand même »";
+const UNCONFIRMED = "annonce non confirmée chez l'employeur : recharge la page, puis réessaie";
 // Row 4 evaluated, its report pointing at an aggregator listing.
 const aggregatorRow4 = () => {
   evaluateRow4();

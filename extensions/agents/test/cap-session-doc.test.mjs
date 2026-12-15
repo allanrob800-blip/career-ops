@@ -289,7 +289,7 @@ test('F4, M1, M3: Markdown under extensions is protected; notification texts; qu
   assert.ok(section(dep, '## Fin').includes('**Une entrée par souci**'), 'one corrections entry per souci');
 });
 
-test('« Préparer quand même »: an unconfirmed candidate goes to expert-cv-lettre with the aggregator instruction, and its own reply', () => {
+test('an unconfirmed candidate (asked by the candidate) goes to expert-cv-lettre with the aggregator instruction, and its own reply', () => {
   const body = section(read(DOC), '## Préparer, retoucher, réécrire');
   for (const s of ['`unconfirmed: true`', "vue seulement sur un site d'annonces", "ne disent pas que le poste a été trouvé sur le site de l'employeur",
     "« Dossier prêt (annonce non confirmée chez l'employeur) : {poste} chez {entreprise} »"]) {
@@ -305,5 +305,9 @@ test('« Préparer quand même »: an unconfirmed candidate goes to expert-cv-le
   const dash = read('extensions/dashboard/README.md');
   assert.ok(dash.includes('`force_unconfirmed`'), 'dashboard README: the request field');
   assert.ok(dash.includes('`unconfirmed`'), 'dashboard README: the snapshot field');
-  assert.ok(dash.includes('« Préparer quand même »'));
+  assert.ok(dash.includes("annonce non confirmée chez l'employeur : recharge la page, puis réessaie"), 'dashboard README: the refusal text');
+  // the one-tap decision: no « Préparer quand même » button or question is documented any more
+  for (const [name, text] of [['cap-session.md', read(DOC)], ['agents README', readme], ['dashboard README', dash]]) {
+    assert.ok(!text.includes('Préparer quand même'), `${name} still mentions « Préparer quand même »`);
+  }
 });

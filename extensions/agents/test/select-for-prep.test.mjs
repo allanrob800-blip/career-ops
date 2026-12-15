@@ -435,7 +435,7 @@ test('CLI --session lists the requested rows with no cap; it refuses --max, --le
   }
 }));
 
-// --- « Préparer quand même »: a requested aggregator listing the candidate chose to prepare anyway ---
+// --- force_unconfirmed: a requested aggregator listing the candidate chose to prepare anyway ---
 const AGG = 'https://fr.indeed.com/viewjob?jk=0123456789abcdef';
 const AGG_KEY = postingKey(AGG);
 const forcedOf = (...nums) => new Map(nums.map((n) => [n, AGG_KEY]));

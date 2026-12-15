@@ -343,7 +343,7 @@
 
   // « J'ai contacté » (contacte), « Préparer le dossier » (preparer), « J'ai relancé » (relance): no text, only the ref.
   // Claude refuses the ones that cannot apply (no contact, a row not sent) and says why in the request.
-  // extra: fields added to the body (« Préparer quand même »: force_unconfirmed); spread first, so it never replaces
+  // extra: fields added to the body (force_unconfirmed, for an unconfirmed offer); spread first, so it never replaces
   // type, ref, created_at or state. The dedupe does not look at it.
   const noTextRequest = (type) => (ref, extra) => {
     try { checkRef(ref); } catch (e) { return Promise.reject(e); }
@@ -356,7 +356,7 @@
   // contacte and relance take the ref only: a second argument is dropped.
   const contactedRequest = noTextRequest('contacte');
   const requestContacted = (ref) => contactedRequest(ref);
-  // opts.force === true (« Préparer quand même »: an offer seen only on an aggregator, prepared on the candidate's word)
+  // opts.force === true (an offer seen only on an aggregator, prepared on the candidate's word)
   // adds force_unconfirmed: true; anything else writes the plain request.
   const prepareRequest = noTextRequest('preparer');
   const requestPrepare = (ref, opts) => prepareRequest(ref, isObj(opts) && opts.force === true ? { force_unconfirmed: true } : undefined);

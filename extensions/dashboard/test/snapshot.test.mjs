@@ -635,7 +635,7 @@ test('prep_requested_at comes from input.prepRequests', () => {
   }
 });
 
-// « Préparer quand même »: an Evaluated row whose URL is an aggregator listing is unconfirmed at the employer
+// an Evaluated row whose URL is an aggregator listing is unconfirmed at the employer
 test('apps[i].unconfirmed: true only for an Evaluated row whose URL is an aggregator listing', () => {
   const AGG = 'https://fr.indeed.com/viewjob?jk=0123456789abcdef';
   const base = buildSnapshot(loadFixtureInput(NOW));

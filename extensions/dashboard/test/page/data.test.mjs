@@ -566,7 +566,7 @@ test('requestContacted / requestPrepare / requestRelance refuse a bad ref and wr
   } finally { await p.close(); }
 });
 
-// « Préparer quand même »: requestPrepare(num, { force: true }) adds force_unconfirmed: true, and nothing else changes
+// an unconfirmed offer: requestPrepare(num, { force: true }) adds force_unconfirmed: true, and nothing else changes
 test('requestPrepare(num, { force: true }) writes force_unconfirmed: true; any other opts writes the plain body; same dedupe', async () => {
   const p = await open({ ...gen('g1', 9) });
   try {

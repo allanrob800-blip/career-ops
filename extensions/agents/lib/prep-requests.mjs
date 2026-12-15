@@ -1,6 +1,6 @@
 // data/prep-requests.json:
 //   { schema: 1, items: { "<tracker num>": { requested_at: ISO, force_unconfirmed?: boolean, force_url_key?: string } } },
-// the « Préparer le dossier » requests of the candidate. force_unconfirmed: true is « Préparer quand même », an
+// the « Préparer le dossier » requests of the candidate. force_unconfirmed: true marks an
 // aggregator listing the candidate chose to prepare although it is not confirmed at the employer; force_url_key is the
 // posting key (url-key.mjs postingKey) of the URL it was asked for, so the flag never carries over to another offer
 // at the same tracker number. Read by the dashboard snapshot (export.mjs) and by select-for-prep.

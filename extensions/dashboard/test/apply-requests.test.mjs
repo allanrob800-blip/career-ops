@@ -681,6 +681,104 @@ test('preparer is rejected when the routine would still leave the row out (Suspi
   assert.match(none.reason, /sans rapport/);
 });
 
+// ---- an aggregator listing (unconfirmed at the employer), prepared on the candidate's word (force_unconfirmed) ----
+const AGG = 'https://fr.indeed.com/viewjob?jk=0123456789abcdef';
+const AGG_KEY = 'indeed.com:0123456789abcdef'; // url-key.mjs postingKey(AGG)
+const UNCONFIRMED = "annonce non confirmée chez l'employeur : recharge la page, puis réessaie";
+// Row 4 evaluated, its report pointing at an aggregator listing.
+const aggregatorRow4 = () => {
+  evaluateRow4();
+  const report = join(root(), 'reports/001-acme-pm.md');
+  writeFileSync(report, readFileSync(report, 'utf8').replace('**URL:** https://jobs.acme.fr/offres/product-manager-42', `**URL:** ${AGG}`));
+  assert.match(readFileSync(report, 'utf8'), /fr\.indeed\.com/);
+};
+
+test('preparer on an aggregator listing: refused without force_unconfirmed, with the new text; nothing written', () => {
+  aggregatorRow4();
+  const before = readFileSync(prepFile(), 'utf8');
+  const r = run([preparer('p1', 4)]).results[0];
+  assert.equal(r.state, 'rejected');
+  assert.equal(r.reason, UNCONFIRMED);
+  assert.equal(readFileSync(prepFile(), 'utf8'), before);
+});
+
+test('preparer with force_unconfirmed: true on an aggregator listing is applied and the flag is stored', () => {
+  aggregatorRow4();
+  const r = run([preparer('p1', 4, { created_at: '2026-11-27T09:00:00Z', force_unconfirmed: true })]).results[0];
+  assert.equal(r.state, 'applied', r.reason);
+  assert.deepEqual(readPrep().items['4'], { requested_at: '2026-11-27T09:00:00Z', force_unconfirmed: true, force_url_key: AGG_KEY });
+  assert.deepEqual(readPrep().items['1'], { requested_at: '2026-11-26T08:15:00Z' }, 'other entries untouched');
+  // a later forced request keeps the first date
+  assert.equal(run([preparer('p2', 4, { created_at: '2026-11-28T09:00:00Z', force_unconfirmed: true })]).results[0].state, 'applied');
+  assert.deepEqual(readPrep().items['4'], { requested_at: '2026-11-27T09:00:00Z', force_unconfirmed: true, force_url_key: AGG_KEY });
+});
+
+test('preparer with force_unconfirmed over an earlier plain entry adds the flag and keeps the date', () => {
+  aggregatorRow4();
+  writeFileSync(prepFile(), JSON.stringify({ schema: 1, items: { 4: { requested_at: '2026-11-20T09:00:00Z' } } }));
+  assert.equal(run([preparer('p1', 4, { force_unconfirmed: true })]).results[0].state, 'applied');
+  assert.deepEqual(readPrep().items['4'], { requested_at: '2026-11-20T09:00:00Z', force_unconfirmed: true, force_url_key: AGG_KEY });
+});
+
+test('preparer with force_unconfirmed over a forced entry of another posting re-ties the flag to the current URL', () => {
+  aggregatorRow4();
+  writeFileSync(prepFile(), JSON.stringify({ schema: 1, items: { 4: { requested_at: '2026-11-20T09:00:00Z', force_unconfirmed: true, force_url_key: 'indeed.com:fedcba9876543210' } } }));
+  assert.equal(run([preparer('p1', 4, { force_unconfirmed: true })]).results[0].state, 'applied');
+  assert.deepEqual(readPrep().items['4'], { requested_at: '2026-11-20T09:00:00Z', force_unconfirmed: true, force_url_key: AGG_KEY });
+});
+
+test('preparer with force_unconfirmed is still refused when another exclusion holds (Suspicious, tri ecarte, no report, dossier ready)', () => {
+  aggregatorRow4();
+  const report = join(root(), 'reports/001-acme-pm.md');
+  const original = readFileSync(report, 'utf8');
+  writeFileSync(report, original.replace('**Legitimacy:** High Confidence', '**Legitimacy:** Suspicious'));
+  const sus = run([preparer('p1', 4, { force_unconfirmed: true })]).results[0];
+  assert.equal(sus.state, 'rejected');
+  assert.match(sus.reason, /suspecte/);
+  writeFileSync(report, original);
+  const capFile4 = join(root(), 'data/cap-offres.json');
+  const capBefore = readFileSync(capFile4, 'utf8');
+  const cap = JSON.parse(capBefore);
+  cap.items['4'] = { ...cap.items['1'], tri: { ...cap.items['1'].tri, verdict: 'ecarte' } };
+  writeFileSync(capFile4, JSON.stringify(cap));
+  const tri = run([preparer('p2', 4, { force_unconfirmed: true })]).results[0];
+  assert.equal(tri.state, 'rejected');
+  assert.match(tri.reason, /écartée/);
+  writeFileSync(capFile4, capBefore);
+  const s = readStore();
+  s.dossiers['4'] = { ...s.dossiers['1'] };
+  writeFileSync(dossiersFile(), JSON.stringify(s));
+  assert.equal(run([preparer('p3', 4, { force_unconfirmed: true })]).results[0].reason, 'dossier already prepared');
+  delete s.dossiers['4'];
+  writeFileSync(dossiersFile(), JSON.stringify(s));
+  writeFileSync(join(root(), 'data/applications.md'), readTracker().replace(/(\| 4 \|[^\n]*?)\| \[1\]\(reports\/001-acme-pm\.md\) \|/, '$1| — |'));
+  const none = run([preparer('p4', 4, { force_unconfirmed: true })]).results[0];
+  assert.equal(none.state, 'rejected');
+  assert.match(none.reason, /sans rapport/);
+  assert.equal(readPrep().items['4'], undefined, 'no refused request is stored');
+});
+
+test('preparer: a force_unconfirmed that is not the boolean true is ignored (refused as unconfirmed, never stored)', () => {
+  aggregatorRow4();
+  for (const [i, v] of ['true', 1, 'yes', null, {}, [true], false].entries()) {
+    const r = run([preparer(`p${i}`, 4, { force_unconfirmed: v })]).results[0];
+    assert.equal(r.state, 'rejected', JSON.stringify(v));
+    assert.equal(r.reason, UNCONFIRMED, JSON.stringify(v));
+  }
+  assert.equal(readPrep().items['4'], undefined);
+});
+
+test('contract: the body CapData.requestPrepare(num, { force: true }) writes is applied on an aggregator listing', async () => {
+  aggregatorRow4();
+  const written = await pageBodies(async (CapData) => { await CapData.requestPrepare(4, { force: true }); });
+  assert.equal(written.length, 1);
+  assert.equal(written[0].body.force_unconfirmed, true);
+  const res = run(lines(written.map((w) => ({ id: w.id, data: w.body }))));
+  assert.deepEqual(res.results.map((r) => r.state), ['applied'], JSON.stringify(res.results));
+  assert.equal(readPrep().items['4'].force_unconfirmed, true);
+  assert.equal(readPrep().items['4'].force_url_key, AGG_KEY);
+});
+
 test('an unreadable follow-ups.md rejects the relance with its reason; the status request and the write-back still happen', async () => {
   rmSync(followupsFile());
   mkdirSync(followupsFile()); // a directory: readFileSync throws EISDIR

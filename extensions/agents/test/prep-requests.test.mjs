@@ -51,3 +51,39 @@ test('writePrepRequests: creates data/ when missing and refuses another shape', 
     assert.deepEqual(readdirSync(join(root, 'data')), ['prep-requests.json']);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+// force_unconfirmed (a dossier asked for an unconfirmed offer) is kept only as a strict boolean.
+test('readPrepRequests: force_unconfirmed is kept when boolean, dropped otherwise (the entry stays)', () => {
+  const doc = { schema: 1, items: {
+    2: { requested_at: '2026-12-01T08:00:00Z', force_unconfirmed: true },
+    3: { requested_at: '2026-12-01T08:00:00Z', force_unconfirmed: false },
+    4: { requested_at: '2026-12-01T08:00:00Z', force_unconfirmed: 'true' },
+    5: { requested_at: '2026-12-01T08:00:00Z', force_unconfirmed: 1 },
+    6: { requested_at: '2026-12-01T08:00:00Z', force_unconfirmed: null, other: 'x' },
+  } };
+  withRoot(JSON.stringify(doc), (r) => assert.deepEqual(readPrepRequests(r), { schema: 1, items: {
+    2: { requested_at: '2026-12-01T08:00:00Z', force_unconfirmed: true },
+    3: { requested_at: '2026-12-01T08:00:00Z', force_unconfirmed: false },
+    4: { requested_at: '2026-12-01T08:00:00Z' },
+    5: { requested_at: '2026-12-01T08:00:00Z' },
+    6: { requested_at: '2026-12-01T08:00:00Z' },
+  } }));
+});
+
+test('readPrepRequests: force_url_key is kept only as a non-empty string', () => {
+  const at = '2026-12-01T08:00:00Z';
+  const doc = { schema: 1, items: {
+    2: { requested_at: at, force_unconfirmed: true, force_url_key: 'indeed.com:0123456789abcdef' },
+    3: { requested_at: at, force_unconfirmed: true, force_url_key: '' },
+    4: { requested_at: at, force_unconfirmed: true, force_url_key: 42 },
+    5: { requested_at: at, force_unconfirmed: true, force_url_key: ['indeed.com:x'] },
+    6: { requested_at: at, force_url_key: null },
+  } };
+  withRoot(JSON.stringify(doc), (r) => assert.deepEqual(readPrepRequests(r), { schema: 1, items: {
+    2: { requested_at: at, force_unconfirmed: true, force_url_key: 'indeed.com:0123456789abcdef' },
+    3: { requested_at: at, force_unconfirmed: true },
+    4: { requested_at: at, force_unconfirmed: true },
+    5: { requested_at: at, force_unconfirmed: true },
+    6: { requested_at: at },
+  } }));
+});

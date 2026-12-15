@@ -318,6 +318,7 @@ h1 { font: 800 34px/1.15 var(--font); letter-spacing: -.02em; overflow-wrap: any
 .fiche-req:focus { outline: none; }
 .fiche-req:focus-visible { outline: 3px solid var(--acc); }
 .fiche-req.is-refused { color: var(--alert); }
+.fiche-note { padding: 0 4px; font: 500 14px/1.35 var(--font); color: var(--muted); overflow-wrap: anywhere; }
 .fiche-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .fiche-status .pill { max-width: none; font-size: 14px; }
 .fiche-status .pill-neutral { background: var(--group); } /* the neutral tint is the sheet's own ground */

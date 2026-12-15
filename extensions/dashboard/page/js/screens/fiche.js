@@ -4,7 +4,8 @@
  *   head     company tile, role, company, score;
  *   facts    location (« hybride » / « télétravail » when the posting says so), contract (only when the snapshot has
  *            one), salary or « Salaire non publié », the posting's age;
- *   actions  by state: no dossier « Préparer le dossier » (under 4/5, a question first); a ready dossier « Valider »
+ *   actions  by state: no dossier « Préparer le dossier » (under 4/5, a question first; an offer seen only on an
+ *            aggregator, unconfirmed, has a note above it and its request carries force: true); a ready dossier « Valider »
  *            and « Retoucher »; validated « J'ai postulé » and « Annuler la validation »; sent the status and its date,
  *            « Mettre à jour » (Entretien, Refus, Offre, Abandon), then « Relancer » when a follow-up is due; a request
  *            on its way: CapUI.requestLine (« Demandé », « Envoyée à Claude », « En cours », « Refusée : raison »). Every request goes through CapWake (« Ce sera fait à la routine de demain matin »
@@ -141,6 +142,10 @@
     return `<div class="fiche-confirm"><p>${esc(`Note ${fmtScore(s)}/5, sous ton seuil de 4 : préparer quand même ?`)}</p>
       ${row(btn('prepare-yes', 'Préparer'), btn('prepare-no', 'Annuler', 'btn-soft'))}</div>`;
   }
+  // An offer seen only on an aggregator (snapshot unconfirmed): a note above the button. The candidate's tap is his
+  // choice, so no extra question; the request carries force: true (force_unconfirmed), which the server requires.
+  const UNCONFIRMED_NOTE = 'Annonce vue seulement sur un site d\'annonces, pas sur le site de l\'employeur : elle est peut-être déjà pourvue.';
+  const prepareOpts = (a) => (a && a.unconfirmed === true ? { force: true } : undefined);
   function retoucheHtml(sh) {
     return `<form class="fiche-form" data-key="retouche" novalidate>
       <label class="fiche-label" for="${sh.idp}-retouche">Ce qu'il faut retoucher</label>
@@ -162,8 +167,9 @@
       const pr = latestReq(num, state, ['preparer']);
       if (pr && pr.state !== 'rejected') return lineHtml(pr);
       if (a.prep_requested_at) return lineHtml(null, BUSY);
-      if (sh.ui.confirm && score(a) != null) return confirmHtml(score(a));
-      return row(btn('prepare', 'Préparer le dossier')) + (pr ? lineHtml(pr) : '');
+      const note = a.unconfirmed === true ? `<p class="fiche-note">${esc(UNCONFIRMED_NOTE)}</p>` : '';
+      if (sh.ui.confirm && score(a) != null) return note + confirmHtml(score(a));
+      return note + row(btn('prepare', 'Préparer le dossier')) + (pr ? lineHtml(pr) : '');
     }
     const rt = latestReq(num, state, ['retouche']);
     if (rt && (rt.state === 'pending' || (rt.state === 'applied' && !(String(d.prepared_at || '') > String(rt.applied_at || ''))))) return lineHtml(rt);
@@ -408,10 +414,10 @@
     switch (b.dataset.act) {
       case 'prepare':
         if (score(a) != null && score(a) < 4) { sh.ui.confirm = true; paint(sh); focusIn(sh, '[data-act=prepare-yes]'); return; }
-        run(sh, 'preparer', () => CapData.requestPrepare(num), b);
+        run(sh, 'preparer', () => CapData.requestPrepare(num, prepareOpts(a)), b);
         return;
       case 'prepare-yes':
-        run(sh, 'preparer', () => CapData.requestPrepare(num), b).then(() => { sh.ui.confirm = false; paint(sh); });
+        run(sh, 'preparer', () => CapData.requestPrepare(num, prepareOpts(a)), b).then(() => { sh.ui.confirm = false; paint(sh); });
         return;
       case 'prepare-no': sh.ui.confirm = false; paint(sh); focusIn(sh, '[data-act=prepare]'); return;
       case 'validate': if (d) run(sh, 'valider', () => CapData.requestValidate(num, d.prepared_at), b); return;

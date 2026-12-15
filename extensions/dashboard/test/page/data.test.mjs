@@ -566,6 +566,53 @@ test('requestContacted / requestPrepare / requestRelance refuse a bad ref and wr
   } finally { await p.close(); }
 });
 
+// an unconfirmed offer: requestPrepare(num, { force: true }) adds force_unconfirmed: true, and nothing else changes
+test('requestPrepare(num, { force: true }) writes force_unconfirmed: true; any other opts writes the plain body; same dedupe', async () => {
+  const p = await open({ ...gen('g1', 9) });
+  try {
+    await settle(p);
+    const out = await p.page.evaluate(async () => {
+      const db = await claude.use('db');
+      const a = await CapData.requestPrepare(2, { force: true });
+      const again = await CapData.requestPrepare(2, { force: true });
+      const plainAfter = await CapData.requestPrepare(2);
+      for (const [ref, opts] of [[3, undefined], [4, null], [5, { force: 'true' }], [6, { force: 1 }], [7, { force: false }], [8, 'force'], [9, {}]]) await CapData.requestPrepare(ref, opts);
+      const docs = (await db.collection('requests').get()).docs.map((d) => ({ id: d.id, ...d.data() }));
+      return { a: a.id, again: again.id, plainAfter: plainAfter.id, docs };
+    });
+    assert.equal(out.again, out.a, 'a second request of the same row is the same pending request');
+    assert.equal(out.plainAfter, out.a, 'the dedupe does not look at the flag');
+    const by = Object.fromEntries(out.docs.map((d) => [d.ref, d]));
+    assert.equal(out.docs.length, 8);
+    assert.deepEqual(Object.keys(by[2]).filter((k) => k !== 'id').sort(), ['created_at', 'force_unconfirmed', 'ref', 'state', 'type']);
+    assert.equal(by[2].force_unconfirmed, true);
+    for (const ref of [3, 4, 5, 6, 7, 8, 9]) {
+      assert.deepEqual(Object.keys(by[ref]).filter((k) => k !== 'id').sort(), ['created_at', 'ref', 'state', 'type'], String(ref));
+    }
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('no-text requests: a second argument never changes type or ref (contacte and relance take none, preparer only its flag)', async () => {
+  const p = await open({ ...gen('g1', 9) });
+  try {
+    await settle(p);
+    const docs = await p.page.evaluate(async () => {
+      const hostile = { type: 'status', ref: 99, to_status: 'Applied', from_status: 'Evaluated', state: 'applied', force_unconfirmed: true };
+      await CapData.requestContacted(2, hostile);
+      await CapData.requestRelance(3, hostile);
+      await CapData.requestPrepare(4, { ...hostile, force: true });
+      return (await (await claude.use('db')).collection('requests').get()).docs.map((d) => d.data());
+    });
+    const by = Object.fromEntries(docs.map((d) => [d.type, d]));
+    assert.deepEqual(docs.map((d) => [d.type, d.ref, d.state]).sort(), [['contacte', 2, 'pending'], ['preparer', 4, 'pending'], ['relance', 3, 'pending']]);
+    assert.deepEqual(Object.keys(by.contacte).sort(), ['created_at', 'ref', 'state', 'type']);
+    assert.deepEqual(Object.keys(by.relance).sort(), ['created_at', 'ref', 'state', 'type']);
+    assert.deepEqual(Object.keys(by.preparer).sort(), ['created_at', 'force_unconfirmed', 'ref', 'state', 'type']);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
 // ---- Task 10: the last visit (settings/visite) and the sort requests (remettre, ecarter, remettre_url) ----
 const reqBodies = (p) => p.page.evaluate(async () => (await (await claude.use('db')).collection('requests').get()).docs.map((d) => d.data()));
 

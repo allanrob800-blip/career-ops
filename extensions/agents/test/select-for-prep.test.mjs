@@ -433,3 +433,60 @@ test('CLI --session lists the requested rows with no cap; it refuses --max, --le
     assert.throws(() => run(args, root), (e) => e.status === 1, args.join(' '));
   }
 }));
+
+// --- « Préparer quand même »: a requested aggregator listing the candidate chose to prepare anyway ---
+const AGG = 'https://fr.indeed.com/viewjob?jk=0123456789abcdef';
+
+test('selectForPrep: a forced request skips only the aggregator check; its candidate carries unconfirmed: true', () => {
+  const rows = [row(1, { url: AGG, score: 3.6 }), row(2, { url: AGG }), row(3)];
+  const requested = req([1, '2026-12-03T08:00:00Z'], [2, '2026-12-03T09:00:00Z'], [3, '2026-12-03T10:00:00Z']);
+  for (const session of [false, true]) {
+    const r = selectForPrep({ rows, legitimacyByReport: new Map(), store: store(), max: 5, requested, forced: new Set([1]), session });
+    assert.deepEqual(r.candidates.map(pick), [1, 3], `session ${session}`);
+    assert.deepEqual(r.candidates[0], { num: 1, report_num: 1, company: row(1).company, role: row(1).role, score: 3.6, url: AGG, requested: true, unconfirmed: true });
+    assert.equal(Object.hasOwn(r.candidates[1], 'unconfirmed'), false, 'a confirmed candidate has no unconfirmed field');
+    assert.deepEqual(r.skipped, [{ num: 2, reason: 'unconfirmed at employer', requested: true }], 'not forced: excluded as before');
+  }
+});
+
+test('selectForPrep: a forced request keeps every other exclusion, in the same order (tri ecarte, Suspicious, no report, pret)', () => {
+  const rows = [
+    row(1, { url: AGG, tri_verdict: 'ecarte' }),
+    row(2, { url: AGG }),
+    row(3, { url: AGG, report_num: null }),
+    row(4, { url: AGG }),
+    row(5, { url: AGG, score: null }),
+  ];
+  const requested = req(...rows.map((r) => [r.num, '2026-12-03T08:00:00Z']));
+  const r = selectForPrep({
+    rows, legitimacyByReport: new Map([[2, 'Suspicious']]), store: store({ 4: { state: 'pret' } }), max: 9, requested, forced: new Set([1, 2, 3, 4, 5]),
+  });
+  assert.deepEqual(r.candidates, []);
+  assert.deepEqual(r.skipped.map((s) => s.reason), ['tri ecarte', 'legitimacy Suspicious', 'no evaluation report', 'dossier ready (pret)', 'no score']);
+});
+
+test('selectForPrep: forced on a row that was not requested, or with no aggregator URL, changes nothing', () => {
+  const rows = [row(1, { url: AGG }), row(2)];
+  const r = selectForPrep({ rows, legitimacyByReport: new Map(), store: store(), max: 5, requested: req([2, '2026-12-03T08:00:00Z']), forced: new Set([1, 2]) });
+  assert.deepEqual(r.candidates.map(pick), [2]);
+  assert.equal(Object.hasOwn(r.candidates[0], 'unconfirmed'), false);
+  assert.deepEqual(r.skipped, [{ num: 1, reason: 'unconfirmed at employer', requested: false }]);
+});
+
+test('CLI (routine and --session) reads force_unconfirmed from data/prep-requests.json', () => withRoot((root) => {
+  edit(join(root, 'reports', '001-altair-conseil.md'), '**URL:** https://jobs.altair-conseil.example/offres/chef-de-projet-data', `**URL:** ${AGG}`);
+  const file = join(root, 'data', 'prep-requests.json');
+  writeFileSync(file, JSON.stringify({ schema: 1, items: { 1: { requested_at: '2026-12-03T08:00:00Z' } } }));
+  for (const args of [[], ['--session']]) {
+    assert.deepEqual(JSON.parse(run(args, root)).skipped.find((s) => s.num === 1), { num: 1, reason: 'unconfirmed at employer', requested: true }, args.join(' '));
+  }
+  writeFileSync(file, JSON.stringify({ schema: 1, items: { 1: { requested_at: '2026-12-03T08:00:00Z', force_unconfirmed: 'yes' } } }));
+  assert.equal(JSON.parse(run(['--session'], root)).skipped.find((s) => s.num === 1).reason, 'unconfirmed at employer', 'not a boolean: ignored');
+  writeFileSync(file, JSON.stringify({ schema: 1, items: { 1: { requested_at: '2026-12-03T08:00:00Z', force_unconfirmed: true } } }));
+  for (const args of [[], ['--session']]) {
+    const c = JSON.parse(run(args, root)).candidates.find((x) => x.num === 1);
+    assert.ok(c, args.join(' '));
+    assert.equal(c.unconfirmed, true);
+    assert.equal(c.url, AGG);
+  }
+}));

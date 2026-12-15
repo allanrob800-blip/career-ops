@@ -283,6 +283,106 @@ test('prepare under 4 asks confirmation first', async () => {
   } finally { await q.close(); }
 });
 
+// ---- « Préparer quand même »: an offer seen only on an aggregator (snapshot unconfirmed: true) ----
+const NOTE_UNCONFIRMED = "Annonce vue seulement sur un site d'annonces, pas sur le site de l'employeur : elle est peut-être déjà pourvue.";
+const ASK_UNCONFIRMED = "Préparer le dossier même si l'annonce n'est pas confirmée chez l'employeur ?";
+const unconfirmedDocs = (score = 4.2) => docsWith((d) => patchApp(d, 1, { dossier: null, score, cv_pages: [], prep_requested_at: null, unconfirmed: true }));
+const focused = (p) => p.page.evaluate(() => document.activeElement?.dataset.act);
+
+test('an unconfirmed offer: the note and « Préparer quand même », a confirmation, then a forced request', async () => {
+  for (const device of [PHONE, DESKTOP]) {
+    const p = await open({ docs: unconfirmedDocs(), device });
+    try {
+      const dlg = await sheet(p, 1);
+      const acts = dlg.locator('[data-sec=actions]');
+      assert.equal(await acts.locator('.fiche-note').innerText(), NOTE_UNCONFIRMED);
+      assert.deepEqual(await acts.locator('button').allInnerTexts(), ['Préparer quand même']);
+      assert.equal(await act(dlg, 'prepare').count(), 0, 'no « Préparer le dossier »');
+      // the note comes first, then the button
+      assert.ok(await acts.evaluate((el) => {
+        const n = el.querySelector('.fiche-note'), b = el.querySelector('[data-act=prepare-force]');
+        return !!(n.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+      }));
+      assert.equal(await act(dlg, 'prepare-force').getAttribute('class'), 'btn btn-acc', 'the same style as « Préparer le dossier »');
+      assert.deepEqual(await p.page.evaluate(tooSmall, '#app-detail [data-sec=actions]'), []);
+      await shot(p, `fiche-${device.width}-non-confirmee`);
+      // a tap asks first; nothing is written before the answer
+      await act(dlg, 'prepare-force').click();
+      const ask = acts.locator('.fiche-confirm');
+      await ask.waitFor();
+      assert.equal(await ask.locator('p').innerText(), ASK_UNCONFIRMED);
+      assert.deepEqual(await ask.locator('button').allInnerTexts(), ['Préparer quand même', 'Annuler']);
+      assert.deepEqual(await p.page.evaluate(tooSmall, '#app-detail [data-sec=actions]'), []);
+      assert.deepEqual(await reqs(p), []);
+      assert.equal(await focused(p), 'prepare-force-yes');
+      await shot(p, `fiche-${device.width}-non-confirmee-question`);
+      // « Annuler »: back to the note and the button
+      await act(dlg, 'prepare-no').click();
+      await act(dlg, 'prepare-force').waitFor();
+      assert.equal(await focused(p), 'prepare-force');
+      assert.equal(await acts.locator('.fiche-note').count(), 1);
+      assert.deepEqual(await reqs(p), []);
+      // confirmed: one request, force_unconfirmed: true
+      await act(dlg, 'prepare-force').click();
+      await act(dlg, 'prepare-force-yes').evaluate((b) => { b.click(); b.click(); });
+      await line(dlg).filter({ hasText: 'Envoyée à Claude' }).waitFor();
+      const rs = await reqs(p);
+      assert.deepEqual(rs.map((r) => [r.type, r.ref, r.force_unconfirmed, r.state]), [['preparer', 1, true, 'pending']]);
+      assert.deepEqual(await sent(p), [`Cap : nouvelle demande ${rs[0].id}`]);
+      assert.equal(await act(dlg, 'prepare-force').count(), 0, 'the button gives way to the state of the request');
+      assert.equal(await acts.locator('.fiche-confirm').count(), 0);
+      assert.deepEqual(p.errors, []);
+    } finally { await p.close(); }
+  }
+});
+
+test('an unconfirmed offer under 4/5 asks one question only, the unconfirmed one', async () => {
+  const p = await open({ docs: unconfirmedDocs(3.6) });
+  try {
+    const dlg = await sheet(p, 1);
+    await act(dlg, 'prepare-force').click();
+    const ask = dlg.locator('[data-sec=actions] .fiche-confirm');
+    await ask.waitFor();
+    assert.equal(await ask.locator('p').innerText(), ASK_UNCONFIRMED);
+    assert.equal(await act(dlg, 'prepare-yes').count(), 0, 'no score question');
+    await act(dlg, 'prepare-force-yes').click();
+    await line(dlg).filter({ hasText: 'Envoyée à Claude' }).waitFor();
+    const rs = await reqs(p);
+    assert.deepEqual(rs.map((r) => [r.type, r.ref, r.force_unconfirmed]), [['preparer', 1, true]]);
+    assert.equal(await dlg.locator('.fiche-confirm').count(), 0);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('a confirmed offer keeps « Préparer le dossier », with no note, and its request carries no flag', async () => {
+  const p = await open({ docs: docsWith((d) => patchApp(d, 1, { dossier: null, score: 4.2, cv_pages: [], prep_requested_at: null, unconfirmed: false })) });
+  try {
+    const dlg = await sheet(p, 1);
+    assert.deepEqual(await dlg.locator('[data-sec=actions] button').allInnerTexts(), ['Préparer le dossier']);
+    assert.equal(await dlg.locator('[data-sec=actions] .fiche-note').count(), 0);
+    await act(dlg, 'prepare').click();
+    await line(dlg).waitFor();
+    const rs = await reqs(p);
+    assert.deepEqual(rs.map((r) => [r.type, r.ref]), [['preparer', 1]]);
+    assert.equal(Object.hasOwn(rs[0], 'force_unconfirmed'), false);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
+test('an unconfirmed offer refused before: the note, « Préparer quand même » and the refusal line', async () => {
+  const docs = unconfirmedDocs();
+  docs['requests/x1'] = { type: 'preparer', ref: 1, created_at: '2026-11-27T08:00:00.000Z', state: 'rejected', applied_at: '2026-11-27T08:30:00.000Z',
+    reason: "annonce non confirmée chez l'employeur : utilise « Préparer quand même »" };
+  const p = await open({ docs });
+  try {
+    const dlg = await sheet(p, 1);
+    assert.equal(await dlg.locator('[data-sec=actions] .fiche-note').innerText(), NOTE_UNCONFIRMED);
+    assert.equal(await act(dlg, 'prepare-force').count(), 1);
+    assert.equal(await line(dlg).innerText(), "Refusée : annonce non confirmée chez l'employeur : utilise « Préparer quand même »");
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
 test('form rows copy and missing value writes kit', async () => {
   const docs = readyDocs();
   appOf(docs, 1).dossier.answers.push({ q: 'Pourquoi nous ?', a: 'Votre produit sert les équipes de terrain. Je veux y contribuer.', a_short: 'Le produit.', origin: null });

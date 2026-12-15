@@ -13,6 +13,8 @@
 // Only entries whose data.state is exactly "pending" are considered. They run in created_at order, then id.
 // The dossier requests of one run (why, retouche, valider, devalider, contacte) change one in-memory store, written once
 // at the end (not in --dry-run). preparer writes data/prep-requests.json and relance data/follow-ups.md, likewise once.
+// A preparer request with force_unconfirmed: true (« Préparer quand même », a strict boolean; any other value is ignored)
+// lifts the « unconfirmed at employer » refusal only, and the flag is stored with the request.
 // remettre / ecarter write data/cap-offres.json (par_candidat) and remettre_url adds a line to data/pipeline.md, likewise once.
 // analyser writes data/cap-analyses.json (the page's « Analyser cette offre », worked off by the Cap session) and kit
 // data/form-kit.json (answers shown in the form kit), likewise once.
@@ -241,18 +243,26 @@ function prepSession(writeReg = writePrepRequests) {
   return {
     /**
      * Why select-for-prep would still leave this row out once requested (everything but the score floor), in French,
-     * or null. The routine's own rules are reused, not copied.
+     * or null. The routine's own rules are reused, not copied. force (« Préparer quand même ») lifts the aggregator
+     * check only, as select-for-prep does for a forced entry.
      */
-    unpreparable(ref) {
+    unpreparable(ref, force = false) {
       if (!input) input = loadInput(getCareerOpsRoot());
       const r = input.rows.find((x) => x.num === ref);
-      const why = r ? exclusion(r, input.legitimacyByReport, {}, true) : null;
+      const why = r ? exclusion(r, input.legitimacyByReport, {}, true, force === true) : null;
       return why ? (PREP_REFUSAL[why] ?? `la routine ne préparera pas cette offre (${why})`) : null;
     },
+    // force_unconfirmed is stored only as the boolean true; a forced request over an earlier entry adds the flag and
+    // keeps the first date.
     apply(data) {
       if (!reg) { root = getCareerOpsRoot(); reg = readPrepRequests(root); }
-      if (!Object.hasOwn(reg.items, String(data.ref))) {
-        reg.items[String(data.ref)] = { requested_at: data.created_at };
+      const key = String(data.ref);
+      const force = data.force_unconfirmed === true;
+      if (!Object.hasOwn(reg.items, key)) {
+        reg.items[key] = { requested_at: data.created_at, ...(force ? { force_unconfirmed: true } : {}) };
+        changed = true;
+      } else if (force && reg.items[key].force_unconfirmed !== true) {
+        reg.items[key] = { ...reg.items[key], force_unconfirmed: true };
         changed = true;
       }
     },
@@ -274,7 +284,7 @@ const PREP_REFUSAL = {
   'legitimacy Suspicious': 'annonce jugée suspecte : la routine ne la préparera pas',
   'tri ecarte': "offre écartée : remets-la d'abord",
   'tri a_verifier': "offre à vérifier : garde-la d'abord",
-  'unconfirmed at employer': "annonce non confirmée chez l'employeur : la routine ne la préparera pas",
+  'unconfirmed at employer': "annonce non confirmée chez l'employeur : utilise « Préparer quand même »",
 };
 const FOLLOWUPS_HEADER = '# Follow-ups\n\n| # | App# | Date | Company | Role | Channel | Contact | Notes |\n|---|------|------|---------|------|---------|---------|-------|\n';
 const cell = (v) => String(v ?? '').replace(/[|\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -610,7 +620,8 @@ async function applyOne(entry, dryRun, { dossiers, prep, followups, cap, pipelin
     const d = dossiers.dossier(data.ref);
     if (d && PREPARED.has(d.state)) return reject('dossier already prepared');
     let unprepared;
-    try { unprepared = prep.unpreparable(data.ref); } catch (e) { unprepared = short(`cannot read the tracker or reports: ${e.message}`); }
+    // « Préparer quand même »: only the strict boolean true counts; any other value is ignored, never an error.
+    try { unprepared = prep.unpreparable(data.ref, data.force_unconfirmed === true); } catch (e) { unprepared = short(`cannot read the tracker or reports: ${e.message}`); }
     if (unprepared) return reject(unprepared);
     prep.apply(data);
     return done();

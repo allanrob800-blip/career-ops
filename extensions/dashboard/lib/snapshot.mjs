@@ -462,6 +462,8 @@ export function buildSnapshot(input) {
       via: viaOf(row.via),
       salary: rep ? rep.salary : null,
       prep_requested_at: prepRequestedAt(prepRequests, row.num),
+      // An offer seen only on an aggregator, not at the employer (the select-for-prep test): « Préparer quand même ».
+      unconfirmed: status === 'Evaluated' && typeof url === 'string' && isAggregatorUrl(url),
       ...cvFor(cvAssets[String(row.num)], cvHashes),
       dossier: dossierFor(input.dossiers, row.num, input.strategies, cvAssets[String(row.num)], cvHashes, status),
       tri: triFor(capItem(row.num), status),

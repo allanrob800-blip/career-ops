@@ -635,6 +635,26 @@ test('prep_requested_at comes from input.prepRequests', () => {
   }
 });
 
+// « Préparer quand même »: an Evaluated row whose URL is an aggregator listing is unconfirmed at the employer
+test('apps[i].unconfirmed: true only for an Evaluated row whose URL is an aggregator listing', () => {
+  const AGG = 'https://fr.indeed.com/viewjob?jk=0123456789abcdef';
+  const base = buildSnapshot(loadFixtureInput(NOW));
+  assert.ok(base.apps.every((a) => a.unconfirmed === false), 'employer URLs and no URL: false');
+  const input = loadFixtureInput(NOW);
+  input.reports = input.reports.map((r) => ({ ...r, content: r.content.replace('**URL:** https://jobs.acme.fr/offres/product-manager-42', `**URL:** ${AGG}`) }));
+  // row 3 (Applied) points at an aggregator too: a row already sent is never flagged
+  input.trackerContent = input.trackerContent.replace('| 3 | 2026-11-21 | Cobalt SAS | Engineering Manager | 4.0/5 | Applied | ✅ | — |',
+    '| 3 | 2026-11-21 | Cobalt SAS | Engineering Manager | 4.0/5 | Applied | ✅ | [1](reports/001-acme-pm.md) |');
+  assert.match(input.trackerContent, /\| 3 \|[^\n]*001-acme-pm/);
+  const s = buildSnapshot(input);
+  const a1 = s.apps.find((a) => a.num === 1);
+  assert.equal(a1.url, AGG);
+  assert.equal(a1.unconfirmed, true);
+  assert.equal(s.apps.find((a) => a.num === 3).url, AGG);
+  assert.equal(s.apps.find((a) => a.num === 3).unconfirmed, false);
+  assert.ok(s.apps.filter((a) => a.num !== 1).every((a) => a.unconfirmed === false));
+});
+
 // ---- final review: location, bounded urls, via and salary ----
 test('apps[i].location: scan-history location by posting key, the tracker cell first, one line bounded to 120', () => {
   const s = buildSnapshot(loadFixtureInput(NOW));

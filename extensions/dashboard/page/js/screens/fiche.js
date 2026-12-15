@@ -4,7 +4,8 @@
  *   head     company tile, role, company, score;
  *   facts    location (« hybride » / « télétravail » when the posting says so), contract (only when the snapshot has
  *            one), salary or « Salaire non publié », the posting's age;
- *   actions  by state: no dossier « Préparer le dossier » (under 4/5, a question first); a ready dossier « Valider »
+ *   actions  by state: no dossier « Préparer le dossier » (under 4/5, a question first), or for an offer seen only on an
+ *            aggregator (unconfirmed) a note and « Préparer quand même » (always a question first, the only one); a ready dossier « Valider »
  *            and « Retoucher »; validated « J'ai postulé » and « Annuler la validation »; sent the status and its date,
  *            « Mettre à jour » (Entretien, Refus, Offre, Abandon), then « Relancer » when a follow-up is due; a request
  *            on its way: CapUI.requestLine (« Demandé », « Envoyée à Claude », « En cours », « Refusée : raison »). Every request goes through CapWake (« Ce sera fait à la routine de demain matin »
@@ -141,6 +142,15 @@
     return `<div class="fiche-confirm"><p>${esc(`Note ${fmtScore(s)}/5, sous ton seuil de 4 : préparer quand même ?`)}</p>
       ${row(btn('prepare-yes', 'Préparer'), btn('prepare-no', 'Annuler', 'btn-soft'))}</div>`;
   }
+  // « Préparer quand même »: an offer seen only on an aggregator (snapshot unconfirmed). Its question stands for the
+  // score one too: an offer under 4/5 and unconfirmed is asked once.
+  const UNCONFIRMED_NOTE = 'Annonce vue seulement sur un site d\'annonces, pas sur le site de l\'employeur : elle est peut-être déjà pourvue.';
+  const UNCONFIRMED_ASK = 'Préparer le dossier même si l\'annonce n\'est pas confirmée chez l\'employeur ?';
+  function confirmUnconfirmedHtml() {
+    return `<div class="fiche-confirm"><p>${esc(UNCONFIRMED_ASK)}</p>
+      ${row(btn('prepare-force-yes', 'Préparer quand même'), btn('prepare-no', 'Annuler', 'btn-soft'))}</div>`;
+  }
+  const unconfirmedHtml = () => `<p class="fiche-note">${esc(UNCONFIRMED_NOTE)}</p>${row(btn('prepare-force', 'Préparer quand même'))}`;
   function retoucheHtml(sh) {
     return `<form class="fiche-form" data-key="retouche" novalidate>
       <label class="fiche-label" for="${sh.idp}-retouche">Ce qu'il faut retoucher</label>
@@ -162,8 +172,10 @@
       const pr = latestReq(num, state, ['preparer']);
       if (pr && pr.state !== 'rejected') return lineHtml(pr);
       if (a.prep_requested_at) return lineHtml(null, BUSY);
+      const refused = pr ? lineHtml(pr) : '';
+      if (a.unconfirmed === true) return (sh.ui.confirm ? confirmUnconfirmedHtml() : unconfirmedHtml()) + refused;
       if (sh.ui.confirm && score(a) != null) return confirmHtml(score(a));
-      return row(btn('prepare', 'Préparer le dossier')) + (pr ? lineHtml(pr) : '');
+      return row(btn('prepare', 'Préparer le dossier')) + refused;
     }
     const rt = latestReq(num, state, ['retouche']);
     if (rt && (rt.state === 'pending' || (rt.state === 'applied' && !(String(d.prepared_at || '') > String(rt.applied_at || ''))))) return lineHtml(rt);
@@ -413,7 +425,11 @@
       case 'prepare-yes':
         run(sh, 'preparer', () => CapData.requestPrepare(num), b).then(() => { sh.ui.confirm = false; paint(sh); });
         return;
-      case 'prepare-no': sh.ui.confirm = false; paint(sh); focusIn(sh, '[data-act=prepare]'); return;
+      case 'prepare-force': sh.ui.confirm = true; paint(sh); focusIn(sh, '[data-act=prepare-force-yes]'); return;
+      case 'prepare-force-yes':
+        run(sh, 'preparer', () => CapData.requestPrepare(num, { force: true }), b).then(() => { sh.ui.confirm = false; paint(sh); });
+        return;
+      case 'prepare-no': sh.ui.confirm = false; paint(sh); focusIn(sh, '[data-act=prepare], [data-act=prepare-force]'); return;
       case 'validate': if (d) run(sh, 'valider', () => CapData.requestValidate(num, d.prepared_at), b); return;
       case 'unvalidate': run(sh, 'valider', () => CapData.requestUnvalidate(num), b); return;
       case 'retouche': sh.ui.retouche = true; paint(sh); focusIn(sh, `#${sh.idp}-retouche`); return;

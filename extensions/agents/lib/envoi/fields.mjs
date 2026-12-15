@@ -12,16 +12,20 @@ const CONSENT = /donn[ée]es personnelles|politique de confidentialit[ée]|trait
 // Typographic apostrophes are read as straight ones, so « d’autres offres » is an engagement too.
 const straight = (s) => String(s ?? '').replace(/[‘’ʼ]/g, "'");
 
-// The consent must name the application: a word of the application, or the processing of the candidate's data.
-// A bare « consent » or « politique de confidentialité » (a cookie banner, a site-wide notice) is not enough.
-const APPLICATION = /candidature|recrutement|postuler|application|recruitment|traitement de (mes|vos) donn[ée]es/i;
+// The step's consent must name the application itself. Data-processing wording alone, a bare « consent » or
+// « politique de confidentialité » (a cookie banner, a site-wide notice) is not enough.
+const APPLICATION = /candidature|recrutement|postuler|application|recruitment/i;
 const COOKIE = /cookie|traceur/i;
 
 // Engagements beyond the brief's list: talent pool, job alerts, commercial offers, other or future offers, terms
 // of use of a service. Together with ENGAGEMENT, they make a box an engagement whatever else it says.
 const MORE_ENGAGEMENT = /vivier|talent ?pool|alertes?\b|job alerts?|offres commerciales|commercial offers|conditions g[ée]n[ée]rales|terms (of use|of service|and conditions)|autres offres|other (jobs|offers|positions|opportunit)|future (jobs|offers|positions|opportunit)/i;
-/** True when the label commits the candidate beyond this application (never ticked by the sender). */
-export const isEngagement = (label) => { const l = straight(label); return ENGAGEMENT.test(l) || MORE_ENGAGEMENT.test(l); };
+// Commitments a data clause can carry beyond this application: an account, keeping the data (or for how long),
+// being contacted again, sharing (group, affiliates), visibility to other recruiters, a transfer outside the EU,
+// joining a community. Fails closed: a retention clause « pour ma candidature » stops the send too.
+const COMMITMENT = /cr[ée]ation d'un compte|cr[ée]er (un|mon|votre) compte|\baccounts?\b|conserv|\bkeep|\bkept\b|\bretain|retention|\b\d+\s*(mois|ans|ann[ée]es|months?|years?)\b|recontact|contact[ée]|\bcontacted\b|partag|\bgroupe?\b|filiales?|\bentit[ée]s\b|group companies|affiliates?|\bshar(e|ed|ing)\b|visible|other recruiters|autres recruteurs|transf[ée]r|hors de l'union|outside the e|communaut[ée]|community/i;
+/** True when the label commits the candidate beyond this application (never ticked by the sender). Shared by both consent rules. */
+export const isEngagement = (label) => { const l = straight(label); return ENGAGEMENT.test(l) || MORE_ENGAGEMENT.test(l) || COMMITMENT.test(l); };
 
 /**
  * The preliminary step's consent (strict): consent to the processing of data that names the application, never a
@@ -46,6 +50,8 @@ export function isFormConsent(label) {
 }
 
 export const CV = /\bcv\b|curriculum|r[ée]sum[ée]|resume/i;
+// A name, e-mail or phone that belongs to something or someone else than the candidate.
+const OTHER_THING = /entreprise|soci[ée]t[ée]|employeur|\bcompany|employer|[ée]cole|\bschool|[ée]tablissement|\bformation|dipl[ôo]me|\bdegree|\bpostes?\b|job title|r[ée]f[ée]rent|referee|\bparrain|marraine|cooptation|referr|utilisateur|user ?name|contact d'urgence|emergency|\bmanager|responsable/i;
 export const LETTER = /lettre de motivation|cover letter|motivation/i;
 const MESSAGE = /^(votre )?message|commentaire|laissez un message|message pour/i;
 const EMAIL = /e-?mail|courriel/i;
@@ -82,7 +88,8 @@ function roleOf(raw, label) {
   if (type === 'checkbox') {
     const text = straight([label, ...options].join(' '));
     if (isEngagement(text)) return 'engagement';
-    if (options.length <= 1 && isFormConsent(text)) return 'consentement';
+    // Only a required box is the consent of this application; an optional one is left alone.
+    if (options.length <= 1 && raw.required && isFormConsent(text)) return 'consentement';
     return 'autre';
   }
   if (type === 'file') {
@@ -94,6 +101,8 @@ function roleOf(raw, label) {
     if (CIVILITY.test(label) || CIVILITY.test(name) || (options.length >= 2 && options.filter((x) => stripStar(x)).every((x) => CIVILITY_OPTION.test(stripStar(x))))) return 'civilite';
     return 'autre';
   }
+  // An identity role only for the candidate's own details: « Nom de l'entreprise », « E-mail du référent »… are not.
+  if (OTHER_THING.test(label) || (!label && OTHER_THING.test(name))) return LETTER.test(label) ? 'lettre' : MESSAGE.test(label) ? 'message' : 'autre';
   if (type === 'email' || EMAIL.test(label) || /e-?mail/i.test(name)) return 'email';
   if (type === 'tel' || PHONE.test(label) || /(^|[^a-z])(phone|tel|telephone|mobile)([^a-z]|$)/i.test(name)) return 'telephone';
   if (FIRST.test(label) || FIRST.test(name)) return 'prenom';

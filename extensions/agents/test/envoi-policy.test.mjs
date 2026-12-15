@@ -153,7 +153,6 @@ test('isRecruitmentConsent keeps recruitment consent and refuses newsletters, pa
     "J'accepte qu'Exemple traite mes données personnelles dans le cadre de ce recrutement",
     "J'ai lu la politique de confidentialité d'Exemple pour ma candidature",
     'J’accepte le traitement de mes données pour ma candidature',
-    "J'accepte le traitement de mes données personnelles",
     'I consent to Exemple processing my application',
   ]) assert.equal(isRecruitmentConsent(l), true, l);
   for (const l of [
@@ -164,7 +163,8 @@ test('isRecruitmentConsent keeps recruitment consent and refuses newsletters, pa
     'Exemple peut vous proposer d’autres offres (traitement de vos données)',
     'Je consens à recevoir des offres d’emploi qui correspondent à mon profil',
     'I consent to third-party marketing',
-    // The application is not named: a site-wide notice or a cookie banner.
+    // The application is not named: data-processing wording alone, a site-wide notice or a cookie banner.
+    "J'accepte le traitement de mes données personnelles",
     "J'ai lu la politique de confidentialité d'Exemple",
     'I consent',
     "J'accepte le dépôt de cookies et le traitement de mes données personnelles pour ma candidature",
@@ -286,4 +286,64 @@ test('inside the application form, a personal-data box is consentement unless it
     'engagement', 'engagement', 'engagement', 'autre', 'autre']);
   assert.equal(isFormConsent("J'accepte la politique de confidentialité"), true);
   assert.equal(isRecruitmentConsent("J'accepte la politique de confidentialité"), false); // the step stays strict
+});
+
+// R1, R2: labels that commit the candidate to more than this application.
+const COMMITMENTS = [
+  "J'accepte le traitement de mes données personnelles et la création d'un compte candidat",
+  'I consent to Exemple keeping my application for 24 months',
+  "J'accepte que mes données personnelles soient partagées avec les sociétés du groupe Exemple",
+  "J'accepte que mes données personnelles soient conservées pendant 2 ans afin d'être recontacté(e)",
+  'I consent to my profile being visible to other recruiters',
+  "J'accepte d'être contacté(e) par téléphone par Exemple (politique de confidentialité)",
+  "J'accepte que mes données personnelles soient transférées hors de l'Union européenne",
+  "J'accepte la politique de confidentialité et de rejoindre la communauté Exemple",
+  'I consent to my application data being shared with Exemple affiliates for this application',
+  "J'accepte la conservation de mes données pour le traitement de ma candidature",
+];
+
+test('a label that commits to more than this application is never consent, in both rules', () => {
+  const [, , generic] = ADAPTERS;
+  for (const l of COMMITMENTS) {
+    assert.equal(isRecruitmentConsent(l), false, `step: ${l}`);
+    assert.equal(isFormConsent(l), false, `form: ${l}`);
+    const [f] = normalizeFields(generic, { fields: [{ label: l, type: 'checkbox', required: true }] });
+    assert.equal(f.role, 'engagement', `role: ${l}`);
+    // A consent-first page worded so is no consent step.
+    const step = { form: { isForm: true, submitCount: 1, submitMark: '0', hasEmail: false, hasPassword: false, hasFile: false, fillable: 1, fields: [{ label: l, type: 'checkbox', required: true }] } };
+    assert.notEqual(prealableOf(step).kind, 'consentement', `prealable: ${l}`);
+  }
+  // The step rule needs a word about the application itself.
+  assert.equal(isRecruitmentConsent("J'accepte le traitement de mes données personnelles par Exemple pour ce recrutement"), true);
+  assert.equal(isRecruitmentConsent("J'accepte le traitement de mes données personnelles par Exemple"), false);
+});
+
+test('a personal-data box is consentement only when required; the round 2 labels keep their role', () => {
+  const [, , generic] = ADAPTERS;
+  const role = (label, required) => normalizeFields(generic, { fields: [{ label, type: 'checkbox', required }] })[0].role;
+  assert.equal(role("J'accepte la politique de confidentialité", false), 'autre');
+  assert.equal(role("J'accepte le traitement de mes données personnelles pour ma candidature", false), 'autre');
+  assert.equal(role("J'accepte la politique de confidentialité", true), 'consentement');
+  assert.equal(role("J'ai lu et j'accepte le traitement de mes données personnelles", true), 'consentement');
+  assert.equal(role("J'accepte la politique de confidentialité et de recevoir des offres par e-mail", true), 'engagement');
+  assert.equal(role("J'accepte que mon CV soit conservé dans le vivier pour de futures offres", true), 'engagement');
+  // An optional engagement is still an engagement (never ticked).
+  assert.equal(role("J'accepte de recevoir la newsletter", false), 'engagement');
+});
+
+test('identity roles only for the candidate: a name, e-mail or phone of something else is autre', () => {
+  const [, , generic] = ADAPTERS;
+  const roles = (fields) => normalizeFields(generic, { fields: fields.map(([label, type = 'text', name]) => ({ label, type, required: true, ...(name ? { name } : {}) })) }).map((f) => f.role);
+  assert.deepEqual(roles([
+    ["Nom de l'entreprise"], ['Nom de votre société'], ['Nom de votre employeur actuel'], ['Company name'],
+    ["Nom de l'école"], ["Nom de l'établissement"], ['Intitulé de la formation'], ['Nom du diplôme'],
+    ['Nom du poste'], ['Job title'], ['Nom du référent'], ['E-mail du référent', 'email'], ['Prénom du parrain'],
+    ['Nom de la personne (cooptation)'], ["Nom d'utilisateur"], ['Username'], ["Téléphone du contact d'urgence", 'tel'],
+    ['Nom de votre manager'], ['Nom du responsable hiérarchique'],
+    ['', 'text', 'company_name'],
+  ]), Array(20).fill('autre'));
+  assert.deepEqual(roles([
+    ['Prénom'], ['Nom'], ['Nom de famille'], ['E-mail', 'email'], ['Téléphone portable', 'tel'], ['First name'], ['Last name'],
+    ['', 'text', 'candidate[first_name]'], ['', 'text', 'candidate[last_name]'],
+  ]), ['prenom', 'nom', 'nom', 'email', 'telephone', 'prenom', 'nom', 'prenom', 'nom']);
 });

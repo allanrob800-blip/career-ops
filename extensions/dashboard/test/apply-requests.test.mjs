@@ -683,6 +683,7 @@ test('preparer is rejected when the routine would still leave the row out (Suspi
 
 // ---- « Préparer quand même »: an aggregator listing (unconfirmed at the employer), prepared on the candidate's word ----
 const AGG = 'https://fr.indeed.com/viewjob?jk=0123456789abcdef';
+const AGG_KEY = 'indeed.com:0123456789abcdef'; // url-key.mjs postingKey(AGG)
 const UNCONFIRMED = "annonce non confirmée chez l'employeur : utilise « Préparer quand même »";
 // Row 4 evaluated, its report pointing at an aggregator listing.
 const aggregatorRow4 = () => {
@@ -705,18 +706,25 @@ test('preparer with force_unconfirmed: true on an aggregator listing is applied 
   aggregatorRow4();
   const r = run([preparer('p1', 4, { created_at: '2026-11-27T09:00:00Z', force_unconfirmed: true })]).results[0];
   assert.equal(r.state, 'applied', r.reason);
-  assert.deepEqual(readPrep().items['4'], { requested_at: '2026-11-27T09:00:00Z', force_unconfirmed: true });
+  assert.deepEqual(readPrep().items['4'], { requested_at: '2026-11-27T09:00:00Z', force_unconfirmed: true, force_url_key: AGG_KEY });
   assert.deepEqual(readPrep().items['1'], { requested_at: '2026-11-26T08:15:00Z' }, 'other entries untouched');
   // a later forced request keeps the first date
   assert.equal(run([preparer('p2', 4, { created_at: '2026-11-28T09:00:00Z', force_unconfirmed: true })]).results[0].state, 'applied');
-  assert.deepEqual(readPrep().items['4'], { requested_at: '2026-11-27T09:00:00Z', force_unconfirmed: true });
+  assert.deepEqual(readPrep().items['4'], { requested_at: '2026-11-27T09:00:00Z', force_unconfirmed: true, force_url_key: AGG_KEY });
 });
 
 test('preparer with force_unconfirmed over an earlier plain entry adds the flag and keeps the date', () => {
   aggregatorRow4();
   writeFileSync(prepFile(), JSON.stringify({ schema: 1, items: { 4: { requested_at: '2026-11-20T09:00:00Z' } } }));
   assert.equal(run([preparer('p1', 4, { force_unconfirmed: true })]).results[0].state, 'applied');
-  assert.deepEqual(readPrep().items['4'], { requested_at: '2026-11-20T09:00:00Z', force_unconfirmed: true });
+  assert.deepEqual(readPrep().items['4'], { requested_at: '2026-11-20T09:00:00Z', force_unconfirmed: true, force_url_key: AGG_KEY });
+});
+
+test('preparer with force_unconfirmed over a forced entry of another posting re-ties the flag to the current URL', () => {
+  aggregatorRow4();
+  writeFileSync(prepFile(), JSON.stringify({ schema: 1, items: { 4: { requested_at: '2026-11-20T09:00:00Z', force_unconfirmed: true, force_url_key: 'indeed.com:fedcba9876543210' } } }));
+  assert.equal(run([preparer('p1', 4, { force_unconfirmed: true })]).results[0].state, 'applied');
+  assert.deepEqual(readPrep().items['4'], { requested_at: '2026-11-20T09:00:00Z', force_unconfirmed: true, force_url_key: AGG_KEY });
 });
 
 test('preparer with force_unconfirmed is still refused when another exclusion holds (Suspicious, tri ecarte, no report, dossier ready)', () => {
@@ -768,6 +776,7 @@ test('contract: the body CapData.requestPrepare(num, { force: true }) writes is 
   const res = run(lines(written.map((w) => ({ id: w.id, data: w.body }))));
   assert.deepEqual(res.results.map((r) => r.state), ['applied'], JSON.stringify(res.results));
   assert.equal(readPrep().items['4'].force_unconfirmed, true);
+  assert.equal(readPrep().items['4'].force_url_key, AGG_KEY);
 });
 
 test('an unreadable follow-ups.md rejects the relance with its reason; the status request and the write-back still happen', async () => {

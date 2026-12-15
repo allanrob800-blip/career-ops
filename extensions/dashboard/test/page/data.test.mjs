@@ -593,6 +593,26 @@ test('requestPrepare(num, { force: true }) writes force_unconfirmed: true; any o
   } finally { await p.close(); }
 });
 
+test('no-text requests: a second argument never changes type or ref (contacte and relance take none, preparer only its flag)', async () => {
+  const p = await open({ ...gen('g1', 9) });
+  try {
+    await settle(p);
+    const docs = await p.page.evaluate(async () => {
+      const hostile = { type: 'status', ref: 99, to_status: 'Applied', from_status: 'Evaluated', state: 'applied', force_unconfirmed: true };
+      await CapData.requestContacted(2, hostile);
+      await CapData.requestRelance(3, hostile);
+      await CapData.requestPrepare(4, { ...hostile, force: true });
+      return (await (await claude.use('db')).collection('requests').get()).docs.map((d) => d.data());
+    });
+    const by = Object.fromEntries(docs.map((d) => [d.type, d]));
+    assert.deepEqual(docs.map((d) => [d.type, d.ref, d.state]).sort(), [['contacte', 2, 'pending'], ['preparer', 4, 'pending'], ['relance', 3, 'pending']]);
+    assert.deepEqual(Object.keys(by.contacte).sort(), ['created_at', 'ref', 'state', 'type']);
+    assert.deepEqual(Object.keys(by.relance).sort(), ['created_at', 'ref', 'state', 'type']);
+    assert.deepEqual(Object.keys(by.preparer).sort(), ['created_at', 'force_unconfirmed', 'ref', 'state', 'type']);
+    assert.deepEqual(p.errors, []);
+  } finally { await p.close(); }
+});
+
 // ---- Task 10: the last visit (settings/visite) and the sort requests (remettre, ecarter, remettre_url) ----
 const reqBodies = (p) => p.page.evaluate(async () => (await (await claude.use('db')).collection('requests').get()).docs.map((d) => d.data()));
 

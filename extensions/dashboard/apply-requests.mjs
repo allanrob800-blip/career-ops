@@ -14,7 +14,8 @@
 // The dossier requests of one run (why, retouche, valider, devalider, contacte) change one in-memory store, written once
 // at the end (not in --dry-run). preparer writes data/prep-requests.json and relance data/follow-ups.md, likewise once.
 // A preparer request with force_unconfirmed: true (« Préparer quand même », a strict boolean; any other value is ignored)
-// lifts the « unconfirmed at employer » refusal only, and the flag is stored with the request.
+// lifts the « unconfirmed at employer » refusal only, and the flag is stored with the request, tied to the posting key
+// of the row's URL (force_url_key, url-key.mjs postingKey).
 // remettre / ecarter write data/cap-offres.json (par_candidat) and remettre_url adds a line to data/pipeline.md, likewise once.
 // analyser writes data/cap-analyses.json (the page's « Analyser cette offre », worked off by the Cap session) and kit
 // data/form-kit.json (answers shown in the form kit), likewise once.
@@ -43,6 +44,7 @@ import { readCapAnalyses, writeCapAnalyses } from '../agents/lib/cap-analyses.mj
 import { readCorrections } from '../agents/lib/corrections.mjs';
 import { readQueue, writeQueue, enqueue, REQUEST_ID } from '../agents/lib/depannage-queue.mjs';
 import { exclusion, loadInput } from '../agents/select-for-prep.mjs';
+import { postingKey } from '../../url-key.mjs';
 
 const execFileP = promisify(execFile);
 const PROJECT_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -252,17 +254,29 @@ function prepSession(writeReg = writePrepRequests) {
       const why = r ? exclusion(r, input.legitimacyByReport, {}, true, force === true) : null;
       return why ? (PREP_REFUSAL[why] ?? `la routine ne préparera pas cette offre (${why})`) : null;
     },
-    // force_unconfirmed is stored only as the boolean true; a forced request over an earlier entry adds the flag and
-    // keeps the first date.
+    /** The posting key of the row's URL, as select-for-prep reads it (report first, then tracker), or null. */
+    urlKey(ref) {
+      if (!input) input = loadInput(getCareerOpsRoot());
+      const r = input.rows.find((x) => x.num === ref);
+      return r && typeof r.url === 'string' ? (postingKey(r.url) || null) : null;
+    },
+    // force_unconfirmed is stored only as the boolean true, with force_url_key, the posting key of the row's current
+    // URL (select-for-prep honours the flag only while the URL keeps that key). A forced request over an earlier entry
+    // sets both and keeps the first date.
     apply(data) {
       if (!reg) { root = getCareerOpsRoot(); reg = readPrepRequests(root); }
       const key = String(data.ref);
-      const force = data.force_unconfirmed === true;
+      let force = {};
+      if (data.force_unconfirmed === true) {
+        const urlKey = this.urlKey(data.ref);
+        force = { force_unconfirmed: true, ...(urlKey ? { force_url_key: urlKey } : {}) };
+      }
       if (!Object.hasOwn(reg.items, key)) {
-        reg.items[key] = { requested_at: data.created_at, ...(force ? { force_unconfirmed: true } : {}) };
+        reg.items[key] = { requested_at: data.created_at, ...force };
         changed = true;
-      } else if (force && reg.items[key].force_unconfirmed !== true) {
-        reg.items[key] = { ...reg.items[key], force_unconfirmed: true };
+      } else if (force.force_unconfirmed && (reg.items[key].force_unconfirmed !== true || reg.items[key].force_url_key !== force.force_url_key)) {
+        const { force_url_key: _old, ...rest } = reg.items[key];
+        reg.items[key] = { ...rest, ...force };
         changed = true;
       }
     },

@@ -6,6 +6,7 @@ import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { selectForPrep, selectLetters, selectWhyMissing, loadInput } from '../select-for-prep.mjs';
+import { postingKey } from '../../../url-key.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURE_ROOT = join(HERE, 'fixtures', 'root');
@@ -436,12 +437,14 @@ test('CLI --session lists the requested rows with no cap; it refuses --max, --le
 
 // --- « Préparer quand même »: a requested aggregator listing the candidate chose to prepare anyway ---
 const AGG = 'https://fr.indeed.com/viewjob?jk=0123456789abcdef';
+const AGG_KEY = postingKey(AGG);
+const forcedOf = (...nums) => new Map(nums.map((n) => [n, AGG_KEY]));
 
 test('selectForPrep: a forced request skips only the aggregator check; its candidate carries unconfirmed: true', () => {
   const rows = [row(1, { url: AGG, score: 3.6 }), row(2, { url: AGG }), row(3)];
   const requested = req([1, '2026-12-03T08:00:00Z'], [2, '2026-12-03T09:00:00Z'], [3, '2026-12-03T10:00:00Z']);
   for (const session of [false, true]) {
-    const r = selectForPrep({ rows, legitimacyByReport: new Map(), store: store(), max: 5, requested, forced: new Set([1]), session });
+    const r = selectForPrep({ rows, legitimacyByReport: new Map(), store: store(), max: 5, requested, forced: forcedOf(1), session });
     assert.deepEqual(r.candidates.map(pick), [1, 3], `session ${session}`);
     assert.deepEqual(r.candidates[0], { num: 1, report_num: 1, company: row(1).company, role: row(1).role, score: 3.6, url: AGG, requested: true, unconfirmed: true });
     assert.equal(Object.hasOwn(r.candidates[1], 'unconfirmed'), false, 'a confirmed candidate has no unconfirmed field');
@@ -459,7 +462,7 @@ test('selectForPrep: a forced request keeps every other exclusion, in the same o
   ];
   const requested = req(...rows.map((r) => [r.num, '2026-12-03T08:00:00Z']));
   const r = selectForPrep({
-    rows, legitimacyByReport: new Map([[2, 'Suspicious']]), store: store({ 4: { state: 'pret' } }), max: 9, requested, forced: new Set([1, 2, 3, 4, 5]),
+    rows, legitimacyByReport: new Map([[2, 'Suspicious']]), store: store({ 4: { state: 'pret' } }), max: 9, requested, forced: forcedOf(1, 2, 3, 4, 5),
   });
   assert.deepEqual(r.candidates, []);
   assert.deepEqual(r.skipped.map((s) => s.reason), ['tri ecarte', 'legitimacy Suspicious', 'no evaluation report', 'dossier ready (pret)', 'no score']);
@@ -467,7 +470,7 @@ test('selectForPrep: a forced request keeps every other exclusion, in the same o
 
 test('selectForPrep: forced on a row that was not requested, or with no aggregator URL, changes nothing', () => {
   const rows = [row(1, { url: AGG }), row(2)];
-  const r = selectForPrep({ rows, legitimacyByReport: new Map(), store: store(), max: 5, requested: req([2, '2026-12-03T08:00:00Z']), forced: new Set([1, 2]) });
+  const r = selectForPrep({ rows, legitimacyByReport: new Map(), store: store(), max: 5, requested: req([2, '2026-12-03T08:00:00Z']), forced: forcedOf(1, 2) });
   assert.deepEqual(r.candidates.map(pick), [2]);
   assert.equal(Object.hasOwn(r.candidates[0], 'unconfirmed'), false);
   assert.deepEqual(r.skipped, [{ num: 1, reason: 'unconfirmed at employer', requested: false }]);
@@ -483,10 +486,35 @@ test('CLI (routine and --session) reads force_unconfirmed from data/prep-request
   writeFileSync(file, JSON.stringify({ schema: 1, items: { 1: { requested_at: '2026-12-03T08:00:00Z', force_unconfirmed: 'yes' } } }));
   assert.equal(JSON.parse(run(['--session'], root)).skipped.find((s) => s.num === 1).reason, 'unconfirmed at employer', 'not a boolean: ignored');
   writeFileSync(file, JSON.stringify({ schema: 1, items: { 1: { requested_at: '2026-12-03T08:00:00Z', force_unconfirmed: true } } }));
+  assert.equal(JSON.parse(run(['--session'], root)).skipped.find((s) => s.num === 1).reason, 'unconfirmed at employer', 'no force_url_key: not forced');
+  writeFileSync(file, JSON.stringify({ schema: 1, items: { 1: { requested_at: '2026-12-03T08:00:00Z', force_unconfirmed: true, force_url_key: AGG_KEY } } }));
   for (const args of [[], ['--session']]) {
     const c = JSON.parse(run(args, root)).candidates.find((x) => x.num === 1);
     assert.ok(c, args.join(' '));
     assert.equal(c.unconfirmed, true);
     assert.equal(c.url, AGG);
+  }
+}));
+
+// --- the forced flag is tied to the posting: force_url_key must be the key of the row's current URL ---
+test('selectForPrep: forced only while the row URL has the stored key; a different URL or a missing key is excluded', () => {
+  const OTHER = 'https://www.linkedin.com/jobs/view/4000000001';
+  const rows = [row(1, { url: AGG }), row(2, { url: OTHER }), row(3, { url: AGG }), row(4, { url: AGG })];
+  const requested = req(...rows.map((r) => [r.num, '2026-12-03T08:00:00Z']));
+  const forced = new Map([[1, AGG_KEY], [2, AGG_KEY], [3, ''], [4, undefined]]);
+  for (const session of [false, true]) {
+    const r = selectForPrep({ rows, legitimacyByReport: new Map(), store: store(), max: 9, requested, forced, session });
+    assert.deepEqual(r.candidates.map((c) => [c.num, c.unconfirmed]), [[1, true]], `session ${session}`);
+    assert.deepEqual(r.skipped.map((s) => [s.num, s.reason]), [[2, 'unconfirmed at employer'], [3, 'unconfirmed at employer'], [4, 'unconfirmed at employer']]);
+  }
+});
+
+test('CLI: a forced entry whose key names another posting does not carry over to the row now at that number', () => withRoot((root) => {
+  edit(join(root, 'reports', '001-altair-conseil.md'), '**URL:** https://jobs.altair-conseil.example/offres/chef-de-projet-data', `**URL:** ${AGG}`);
+  writeFileSync(join(root, 'data', 'prep-requests.json'), JSON.stringify({ schema: 1, items: {
+    1: { requested_at: '2026-12-03T08:00:00Z', force_unconfirmed: true, force_url_key: postingKey('https://fr.indeed.com/viewjob?jk=fedcba9876543210') },
+  } }));
+  for (const args of [[], ['--session']]) {
+    assert.deepEqual(JSON.parse(run(args, root)).skipped.find((s) => s.num === 1), { num: 1, reason: 'unconfirmed at employer', requested: true }, args.join(' '));
   }
 }));

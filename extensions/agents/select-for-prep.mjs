@@ -15,7 +15,7 @@ import { summarizeReport } from '../dashboard/lib/report-summary.mjs';
 import { readDossiers } from './lib/dossiers.mjs';
 import { readPrepRequests } from './lib/prep-requests.mjs';
 import { readCapOffres, effectiveVerdict } from './lib/cap-offres.mjs';
-import { isAggregatorUrl } from '../../url-key.mjs';
+import { isAggregatorUrl, postingKey } from '../../url-key.mjs';
 
 export const MIN_SCORE = 4.0;
 export const DEFAULT_MAX = 3;
@@ -73,9 +73,10 @@ export function exclusion(row, legitimacyByReport, dossiers, isRequested, forceU
  * requested (optional): Map(tracker num → requested_at ISO). Those rows skip the 4.0 floor only (every other
  * exclusion applies), come first by requested_at then number, and still count against the daily cap. When given,
  * every candidate and skipped entry carries `requested: boolean`.
- * forced (optional): Set(tracker num) of the requests made with « Préparer quand même » (force_unconfirmed). A requested
- * row in it skips the aggregator check only; its candidate carries `unconfirmed: true` when its URL is an aggregator
- * listing. A forced number that was not requested changes nothing.
+ * forced (optional): Map(tracker num → force_url_key) of the requests made with « Préparer quand même »
+ * (force_unconfirmed). A requested row in it whose current URL has that posting key (url-key.mjs postingKey) skips the
+ * aggregator check only; its candidate carries `unconfirmed: true` when its URL is an aggregator listing. A missing or
+ * different key (another offer at that number), or a number that was not requested, changes nothing.
  * session (optional, the Cap session): only the rows the candidate asked for are listed, the requested rows and those
  * whose dossier is `a_refaire` (a retouche); no daily cap (`max` and `today` are ignored); every other rule holds.
  * rows: [{num, status, score: number|null, company, role, url, report_num: number|null}].
@@ -92,13 +93,17 @@ export function selectForPrep({ rows, legitimacyByReport, store, max = DEFAULT_M
   const reqMap = requested instanceof Map ? requested : null;
   const reqAt = (num) => (reqMap?.has(num) ? Date.parse(reqMap.get(num)) : null);
   const flag = (num, o) => (reqMap ? { ...o, requested: reqMap.has(num) } : o);
-  const isForced = (num) => reqMap?.has(num) === true && forced instanceof Set && forced.has(num);
+  const isForced = (row) => {
+    if (reqMap?.has(row.num) !== true || !(forced instanceof Map)) return false;
+    const key = forced.get(row.num);
+    return typeof key === 'string' && key !== '' && typeof row.url === 'string' && postingKey(row.url) === key;
+  };
   const kept = [];
   const skipped = [];
   for (const row of rows ?? []) {
     if (row.status !== 'Evaluated') continue;
     if (session && !reqMap?.has(row.num) && !(isObj(dossiers[String(row.num)]) && dossiers[String(row.num)].state === 'a_refaire')) continue;
-    const reason = exclusion(row, legit, dossiers, reqMap?.has(row.num) === true, isForced(row.num));
+    const reason = exclusion(row, legit, dossiers, reqMap?.has(row.num) === true, isForced(row));
     if (reason) skipped.push(flag(row.num, { num: row.num, reason }));
     else kept.push(row);
   }
@@ -116,7 +121,7 @@ export function selectForPrep({ rows, legitimacyByReport, store, max = DEFAULT_M
   const candidates = kept.slice(0, cap).map((row) => {
     const { num, report_num, company, role, score, url } = row;
     const c = flag(num, { num, report_num, company, role, score, url: url ?? null });
-    return isForced(num) && isUnconfirmed(row) ? { ...c, unconfirmed: true } : c;
+    return isForced(row) && isUnconfirmed(row) ? { ...c, unconfirmed: true } : c;
   });
   return { candidates, skipped };
 }
@@ -239,7 +244,7 @@ if (isMainModule(import.meta.url)) {
       return selectForPrep({
         ...loadInput(root), store, max: opts.max, today: parisDay(new Date()), session: opts.session,
         requested: new Map(items.map(([n, v]) => [Number(n), v.requested_at])),
-        forced: new Set(items.filter(([, v]) => v.force_unconfirmed === true).map(([n]) => Number(n))),
+        forced: new Map(items.filter(([, v]) => v.force_unconfirmed === true && v.force_url_key).map(([n, v]) => [Number(n), v.force_url_key])),
       });
     })();
   process.stdout.write(`${JSON.stringify(out, null, 2)}\n`);

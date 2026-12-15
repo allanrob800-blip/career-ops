@@ -343,21 +343,25 @@
 
   // « J'ai contacté » (contacte), « Préparer le dossier » (preparer), « J'ai relancé » (relance): no text, only the ref.
   // Claude refuses the ones that cannot apply (no contact, a row not sent) and says why in the request.
-  // extra: fields added to the body (« Préparer quand même »: force_unconfirmed); the dedupe does not look at them.
+  // extra: fields added to the body (« Préparer quand même »: force_unconfirmed); spread first, so it never replaces
+  // type, ref, created_at or state. The dedupe does not look at it.
   const noTextRequest = (type) => (ref, extra) => {
     try { checkRef(ref); } catch (e) { return Promise.reject(e); }
     return getDb().then((d) => serial(`wake:${type}:${ref}`, async () => {
       const dup = recentPending((b) => b.type === type && b.ref === ref);
       if (dup) return { id: dup.id };
-      return writeRequest(d, { type, ref, ...extra, created_at: stamp(), state: 'pending' });
+      return writeRequest(d, { ...extra, type, ref, created_at: stamp(), state: 'pending' });
     }));
   };
-  const requestContacted = noTextRequest('contacte');
+  // contacte and relance take the ref only: a second argument is dropped.
+  const contactedRequest = noTextRequest('contacte');
+  const requestContacted = (ref) => contactedRequest(ref);
   // opts.force === true (« Préparer quand même »: an offer seen only on an aggregator, prepared on the candidate's word)
   // adds force_unconfirmed: true; anything else writes the plain request.
   const prepareRequest = noTextRequest('preparer');
   const requestPrepare = (ref, opts) => prepareRequest(ref, isObj(opts) && opts.force === true ? { force_unconfirmed: true } : undefined);
-  const requestRelance = noTextRequest('relance');
+  const relanceRequest = noTextRequest('relance');
+  const requestRelance = (ref) => relanceRequest(ref);
 
   // The latest still-pending request of a row among the given types, this page's own included: {at, type}, or null.
   function latestPending(ref, types) {

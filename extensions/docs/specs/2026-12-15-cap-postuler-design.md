@@ -97,7 +97,7 @@ Un formulaire est simple quand **tout** ce qui suit est vrai. Un seul point faux
 
 ### 2. Demande `postuler` (`apply-requests.mjs`)
 
-`{type: 'postuler', ref, prepared_at}`. Appliquée seulement si : la ligne est `Evaluated`, le dossier est `pret`, son `prepared_at` est celui de la demande (le candidat a vu ce dossier-là), aucun envoi n'est déjà en file ou fait pour ce numéro, le quota du jour n'est pas atteint. Elle pose `validated_at` et ajoute une entrée à la file. Refus sinon, avec la raison.
+`{type: 'postuler', ref, prepared_at}`. Appliquée seulement si : la ligne est `Evaluated`, le dossier est `pret`, son `prepared_at` est celui de la demande (le candidat a vu ce dossier-là), aucun envoi n'est déjà en file ou fait pour ce numéro, le quota du jour n'est pas atteint. Elle ajoute une entrée à la file, sans toucher à `validated_at` (voir « Précisions »). Refus sinon, avec la raison.
 
 ### 3. File `data/envois.json` (couche utilisateur)
 
@@ -113,7 +113,7 @@ La session Cap, une fois la demande appliquée et career-data poussé, déclench
 
 Une entrée `demande` à la fois, la plus ancienne d'abord, 3 au plus par déclenchement.
 
-1. Verrou partagé (`cap-session.mjs lock --who session`), `pull`, entrée passée `en_cours`.
+1. Verrou partagé, pris sous son propre nom (`cap-session.mjs lock --who envoi`), `pull`, entrée passée `en_cours`.
 2. **Inspecter** : `node extensions/agents/envoi.mjs inspect --num N`. Le script ouvre l'URL du rapport, vérifie que l'offre est en ligne, suit le bouton « Postuler » de la page, et rend la description du formulaire : hôte, champs (libellé, type, obligatoire, choix), présence d'une connexion ou d'un captcha, capture d'écran. Il ne tape rien.
 3. **Associer** : la session écrit un fichier d'association, champ par champ, vers une source de la liste fermée. Elle n'écrit jamais de texte libre dans ce fichier.
 4. **Envoyer** : `node extensions/agents/envoi.mjs submit --num N --mapping <fichier>`. Le script refuse une association incomplète ou hors liste, rouvre le formulaire, vérifie qu'il est identique à l'inspection, remplit, prend la capture « avant », revérifie l'absence de captcha, clique sur le bouton d'envoi, attend la preuve, prend la capture « après ».
@@ -138,6 +138,21 @@ Un champ obligatoire sans source : l'envoi s'arrête, état `a_la_main`, raison 
 ### 7. Preuve
 
 `envoyee` exige une preuve après le clic : une page ou un message de confirmation reconnu (changement d'adresse vers une page de remerciement, ou texte de confirmation dans la page), et aucune erreur de formulaire affichée. Sans preuve : `incertain`. Le script ne reclique jamais : un double envoi est pire qu'un doute.
+
+## Précisions (relecture de constructeur, 2026-12-15)
+
+Ces points sont tranchés par l'auteur de la conception, pas par le candidat. Ils sont listés au candidat à la validation.
+
+- **Verrou.**
+  - La session d'envoi est un troisième teneur du verrou : `envoi`, à côté de `routine` et `session`. Un teneur ne reprend jamais le verrou d'un autre.
+  - La session Cap déclenche « Cap envoi » à la toute fin de son « Fin de travail », verrou rendu et poussé.
+  - Verrou tenu à l'arrivée de la session d'envoi : elle se programme un rappel dans 10 minutes, trois fois au plus, puis laisse l'entrée en `demande`.
+- **Mac.** La demande `postuler` ne pose pas `validated_at`. L'agent `candidature` du Mac ignore un dossier dont l'entrée de la file est `demande`, `en_cours` ou `incertain` (risque de double envoi). Un dossier `a_la_main` est traité sur le Mac comme un dossier validé : le candidat a demandé son envoi.
+- **Demande appliquée par la routine.** Quand la page n'a pas pu réveiller la session, la routine applique la demande à son étape 2 et, à son étape 10, déclenche « Cap envoi » si la file a une entrée `demande`. Déclencher n'est pas envoyer. Une entrée `demande` de plus de 24 heures n'est plus envoyée : elle passe `a_la_main`, raison « demande trop ancienne ».
+- **Champs à choix** (liste déroulante, boutons radio, question oui/non). La session peut choisir une des options du formulaire seulement quand elle redit une valeur d'une source de la liste fermée. L'association note la source et l'option choisie ; le script vérifie que l'option existe dans le formulaire. Les faits souvent demandés et absents du kit (droit de travailler en France, niveau d'anglais, permis, années d'expérience) deviennent des clés du kit, que le candidat remplit une fois sur la page. La liste exacte de ces clés sort de l'essai à blanc.
+- **Requêtes du navigateur.** Un `GET` est permis vers tout hôte. Toute autre méthode n'est permise que vers l'hôte de l'offre, l'hôte du formulaire, et les hôtes d'envoi de fichier propres à chaque ATS reconnu (liste dans le code, avec ses tests). Le reste est bloqué ; un formulaire qui en dépend finit `a_la_main`. L'essai à blanc relève aussi les hôtes vers lesquels le formulaire envoie.
+- **Nouvel essai.** Une raison passagère (page injoignable, délai dépassé, verrou tenu trop longtemps) ou une question sans réponse rend le bouton « Postuler » : trois essais au plus par dossier. Une raison définitive (site exclu, compte, captcha, offre fermée) ne le rend pas.
+- **Fichiers du système.** `AGENTS.md`, `modes/apply.md` et `modes/_shared.md` ne sont pas modifiés (approche A, et une mise à jour les écraserait). `envoi.md` se suffit : il ne charge pas le mode `apply` en entier, et les étapes utiles (identité de l'offre, réponses notées dans le rapport) sont faites par le script. L'exception est dans `modes/_custom.md` du candidat, que toute session lit. Risque connu : une session d'envoi peut quand même refuser de lancer l'envoi au nom de « Ethical Use ». Le premier envoi réel le dira ; dans ce cas l'entrée finit `a_la_main`, et rien n'est perdu.
 
 ## Garde-fous du réseau ouvert
 
